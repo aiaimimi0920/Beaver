@@ -126,3 +126,79 @@ fn legacy_recorded_checkpoint_paths_remain_readable_and_pinned() -> Result<()> {
     assert_eq!(fs::read_dir(directory)?.count(), 3);
     Ok(())
 }
+
+#[test]
+fn checkpoint_pruning_checks_all_history_before_removing_any_file() -> Result<()> {
+    let fixture = fixture::Fixture::new()?;
+    let directory = fixture.root.join("checkpoint-history");
+    fs::create_dir(&directory)?;
+    let names = ["archive", "unused-0", "unused-1", "unused-2", "unused-3"];
+    for (index, name) in names.iter().enumerate() {
+        let path = directory.join(format!("{name}.blend"));
+        fs::write(&path, name.as_bytes())?;
+        fs::OpenOptions::new().write(true).open(path)?.set_times(
+            fs::FileTimes::new().set_modified(
+                SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + index as u64),
+            ),
+        )?;
+    }
+
+    let mut archived = fixture.state()?;
+    archived.task_id = "archived-sibling".into();
+    archived.checkpoint = Some(
+        directory
+            .join("archive.blend")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let mut malformed = serde_json::to_value(&archived)?;
+    malformed["revision"] = json!("invalid-revision");
+    // The valid pin is visited first; an unrelated older row must still fail.
+    fixture
+        .store
+        .put("asset-task", "older-bad-row", &malformed)?;
+    asset_task::save(&fixture.store, &archived)?;
+    let writer = rusqlite::Connection::open(fixture.root.join("beaver.sqlite"))?;
+    writer.execute_batch(
+        "INSERT INTO entities(kind,id,value) VALUES('task','bad-queued-task',x'3132');",
+    )?;
+    let prune = || asset_checkpoint::prune(&fixture.store, &fixture.files, &fixture.id, &directory);
+    let intact = || -> Result<()> {
+        for name in names {
+            assert_eq!(
+                fs::read(directory.join(format!("{name}.blend")))?,
+                name.as_bytes()
+            );
+        }
+        Ok(())
+    };
+    let error = prune().unwrap_err();
+    assert!(error.to_string().contains("invalid-revision"), "{error}");
+    intact()?;
+    fixture.store.remove("asset-task", "older-bad-row")?;
+
+    let error = prune().unwrap_err();
+    assert!(error.to_string().contains("Invalid column type"), "{error}");
+    intact()?;
+    for (value, expected) in [("CAST(x'80' AS TEXT)", "utf-8"), ("'['", "EOF")] {
+        writer.execute_batch(&format!(
+            "UPDATE entities SET value={value} WHERE kind='task' AND id='bad-queued-task';"
+        ))?;
+        let error = prune().unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+        intact()?;
+    }
+    fixture.store.remove("task", "bad-queued-task")?;
+
+    prune()?;
+    for name in [names[0], names[3], names[4]] {
+        assert_eq!(
+            fs::read(directory.join(format!("{name}.blend")))?,
+            name.as_bytes()
+        );
+    }
+    for name in [names[1], names[2]] {
+        assert!(!directory.join(format!("{name}.blend")).exists());
+    }
+    Ok(())
+}

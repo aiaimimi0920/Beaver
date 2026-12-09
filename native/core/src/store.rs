@@ -69,11 +69,22 @@ impl Store {
 
     /// List entities together with their database keys for identity validation.
     pub fn list_with_ids<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<(String, T)>> {
+        let mut entities = Vec::new();
+        self.visit_entities(kind, |id, value| entities.push((id, value)))?;
+        Ok(entities)
+    }
+
+    /// Decode each entity in list order without retaining the full history.
+    /// Visitors collect in-memory projections only; a later row can still fail.
+    pub(crate) fn visit_entities<T: DeserializeOwned>(
+        &self,
+        kind: &str,
+        mut visit: impl FnMut(String, T),
+    ) -> Result<()> {
         let mut statement = self
             .connection
             .prepare("SELECT id,value FROM entities WHERE kind=? ORDER BY rowid DESC")?;
         let mut rows = statement.query([kind])?;
-        let mut entities = Vec::new();
         while let Some(row) = rows.next()? {
             let id = row.get::<_, String>(0)?;
             // Deserialize while the row's text is valid, before stepping again.
@@ -82,9 +93,9 @@ impl Store {
                 Ok(text) => serde_json::from_str(text)?,
                 Err(_) => serde_json::from_str(&row.get::<_, String>(1)?)?,
             };
-            entities.push((id, value));
+            visit(id, value);
         }
-        Ok(entities)
+        Ok(())
     }
 
     pub fn put<T: Serialize>(&self, kind: &str, id: &str, value: &T) -> Result<()> {

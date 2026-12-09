@@ -32,7 +32,15 @@ pub(super) fn failure_detail(code: i32, text: &str) -> Option<String> {
                 .skip(index + 1)
                 .take(TRAILING_LINES)
                 .take_while(|line| is_stack_entry(line))
-                .find_map(source_location)
+                .find_map(|line| {
+                    source_location(line).or_else(|| {
+                        if headline.starts_with("SHADER ERROR:") {
+                            embedded_shader_location(line)
+                        } else {
+                            None
+                        }
+                    })
+                })
         });
         let mut detail: String = headline
             .split("\x1b[0m")
@@ -99,6 +107,30 @@ fn source_location(line: &str) -> Option<&str> {
     Some(&line[prefix.len() + 1..])
 }
 
+fn embedded_shader_location(line: &str) -> Option<&str> {
+    // Godot's shader compiler reports an embedded resource and a line within
+    // the shader text, not a line in the parent scene file.
+    const FRAME: &str = "at: (null) (";
+    let location = line.strip_prefix(FRAME)?.strip_suffix(')')?;
+    let (resource, number) = location.strip_prefix("res://")?.rsplit_once(':')?;
+    let (path, subresource) = resource.split_once("::")?;
+    if resource.len() > PATH_BYTES
+        || !path.ends_with(".tscn")
+        || path.contains(['\\', ':', '"', '%', '<', '>', '|', '?', '*'])
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        || subresource.is_empty()
+        || !subresource
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || !number.bytes().all(|b| b.is_ascii_digit())
+        || number.parse::<u32>().ok()? == 0
+    {
+        return None;
+    }
+    Some(location)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +181,53 @@ mod tests {
             HEADLINE_CHARS + " (res://main.gd:9)".len()
         );
         assert!(detail.ends_with(" (res://main.gd:9)"));
+    }
+
+    #[test]
+    fn embedded_shader_detail_keeps_the_qualified_source_location() {
+        let headline = "SHADER ERROR: Unknown identifier in expression";
+        let frame = "  at: (null) (res://scene/UI & Hue (layout).tscn::Shader_theme_1:4)";
+        assert_eq!(
+            failure_detail(0, &format!("{headline}\n{frame}")).unwrap(),
+            format!("{headline} (res://scene/UI & Hue (layout).tscn::Shader_theme_1:4)")
+        );
+        let ordinary = "  at: (null) (res://scene/tint.gdshaderinc:2)";
+        assert_eq!(
+            failure_detail(0, &format!("{headline}\n{ordinary}")).unwrap(),
+            format!("{headline} (res://scene/tint.gdshaderinc:2)")
+        );
+    }
+
+    #[test]
+    fn embedded_shader_detail_rejects_invalid_or_unrelated_frames() {
+        let headline = "SHADER ERROR: Compiler failed";
+        let oversized = format!("at: (null) (res://{}.tscn::Shader:1)", "x".repeat(255));
+        for frame in [
+            "at: (null) (res://../scene.tscn::Shader:1)",
+            "at: (null) (res://scene\\main.tscn::Shader:1)",
+            "at: (null) (res://%2e%2e/main.tscn::Shader:1)",
+            "at: (null) (res://scene/\"main\".tscn::Shader:1)",
+            "at: (null) (res://scene/main.tscn::Shader:0)",
+            "at: (null) (res://scene/main.tscn::Shader:+1)",
+            "at: (null) (res://scene/main.tscn::Shader:4294967296)",
+            "at: (null) (res://scene/main.tscn::Shader::Part:2)",
+            "at: (null) (res://scene/main.tres::Shader:1)",
+            "at: (null) (res://scene/main.tscn::Shader\nShader:1)",
+            "at: (null) (user://scene/main.tscn::Shader:1)",
+            "at: _ready (res://scene/main.tscn::Shader:1)",
+            "arbitrary output\nat: (null) (res://scene/main.tscn::Shader:1)",
+            &oversized,
+        ] {
+            assert_eq!(
+                failure_detail(0, &format!("{headline}\n{frame}")).as_deref(),
+                Some(headline),
+                "{frame:?}",
+            );
+        }
+        let script = "SCRIPT ERROR: Not a shader\n  at: (null) (res://scene/main.tscn::Shader:1)";
+        assert_eq!(
+            failure_detail(0, script).as_deref(),
+            Some("SCRIPT ERROR: Not a shader")
+        );
     }
 }

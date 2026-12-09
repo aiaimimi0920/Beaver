@@ -239,6 +239,7 @@ export function AssetTaskWindow({ id }: { id: string }) {
                     )}
                     <TaskConversation
                       key={conversation.id}
+                      paneVisible={tab === "conversation"}
                       task={conversation}
                       tasks={state.tasks}
                       run={run}

@@ -92,7 +92,10 @@ export function PagedEditor({
     const element = ref.current;
     if (!element) return;
     const observer = new ResizeObserver(() => {
-      const measured = Math.max(1, Math.floor((element.clientWidth - 24) / 16));
+      const width = element.clientWidth;
+      // Preserve the real viewport and caret projection while the tab is hidden.
+      if (!width) return;
+      const measured = Math.max(1, Math.floor((width - 24) / 16));
       const source = latest.current;
       if (composition.current) {
         composition.current.columns = measured;

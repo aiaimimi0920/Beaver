@@ -107,6 +107,47 @@ async fn successful_request_is_replayed_without_side_effects_and_conflicts_are_r
 }
 
 #[tokio::test]
+async fn file_read_receipts_keep_success_failure_and_replay_evidence() -> Result<()> {
+    let f = Fixture::new()?;
+    let file = f.live.workspace.join("guide.md");
+    let text = "# 角色设定\nA quoted \"name\" and a \\ path.\r\n".repeat(4096);
+    fs::write(&file, &text)?;
+    let digest = crate::files::file_hash(&file)?.unwrap();
+    let read = |id, revision| RunRequest {
+        arguments: json!({"tool":"file.read","arguments":{"path":"guide.md"}}),
+        ..f.request(id, revision, "unused", "unused")
+    };
+    let request = read("first-read", 0);
+    let first = f.registry.tool(request.clone()).await?;
+    assert_eq!(first["status"], "succeeded");
+    assert_eq!(
+        first["result"],
+        json!({"path":"guide.md","content":text,"bytes":text.len(),"sha256":digest}),
+    );
+    let recorded = |id| f.registry.receipt(&f.live.task_id, &f.live.run_id, id);
+    assert_eq!(recorded("first-read")?, first);
+
+    fs::write(&file, "new text")?;
+    assert_eq!(f.registry.tool(request).await?, first);
+    let fresh = f.registry.tool(read("fresh-read", 1)).await?;
+    assert_eq!(fresh["status"], "succeeded");
+    assert_eq!(fresh["result"]["content"], "new text");
+
+    fs::write(&file, [0xff])?;
+    let request = read("bad-read", 2);
+    let failure = f.registry.tool(request.clone()).await?;
+    assert_eq!(failure["status"], "failed");
+    assert_eq!(failure["error"], "file.read requires UTF-8 text");
+    assert!(failure.get("result").is_none());
+    assert_eq!(recorded("bad-read")?, failure);
+    fs::write(&file, "valid again")?;
+    assert_eq!(f.registry.tool(request).await?, failure);
+    assert_eq!(recorded("first-read")?, first);
+    assert_eq!(f.registry.context(&f.live.task_id)?["revision"], 3);
+    Ok(())
+}
+
+#[tokio::test]
 async fn concurrent_new_requests_consume_a_revision_only_once() -> Result<()> {
     let f = Fixture::new()?;
     let (a, b) = tokio::join!(

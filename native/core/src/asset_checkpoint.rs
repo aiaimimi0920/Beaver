@@ -1,9 +1,10 @@
 use crate::{asset_preview::Client, asset_reference, asset_task, files::Files, store::Store};
 use anyhow::{Context, Result};
+use serde_json::Value;
 use std::{
     collections::HashSet,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -15,44 +16,37 @@ pub fn prune(store: &Store, files: &Files, task_id: &str, directory: &Path) -> R
     }
     let directory = fs::canonicalize(directory)?;
     let mut pinned = HashSet::new();
-    for state in store.list::<asset_task::State>("asset-task")? {
-        for path in state
-            .checkpoint
-            .iter()
-            .chain(state.feedback.iter().filter_map(|f| f.checkpoint.as_ref()))
-            .chain(
-                state
-                    .work
-                    .attempts
-                    .iter()
-                    .flat_map(|a| a.checkpoint.iter().chain(a.end_checkpoint.iter())),
-            )
-        {
-            if let Ok(path) = files
-                .resolve_checkpoint(path)
-                .and_then(|p| Ok(fs::canonicalize(p)?))
-            {
-                pinned.insert(path);
-            }
-        }
-    }
+    // Retain only checkpoint locators, not the full feedback and work history.
+    // Complete both original typed scans before any removal, and release each
+    // SQLite cursor before resolving that table's paths.
+    let mut locations = Vec::new();
+    store.visit_entities::<asset_task::State>("asset-task", |_, state| {
+        locations.extend(state.checkpoint);
+        locations.extend(state.feedback.into_iter().filter_map(|f| f.checkpoint));
+        locations.extend(
+            state
+                .work
+                .attempts
+                .into_iter()
+                .flat_map(|a| a.checkpoint.into_iter().chain(a.end_checkpoint)),
+        );
+    })?;
+    pin(files, locations, &mut pinned);
+
     // Follow-ups can be queued before their asset state has been initialized.
-    for task in store.list::<serde_json::Value>("task")? {
-        for recorded in [
-            task["assetRestore"].as_str(),
-            task["assetFeedbackSeed"]["checkpoint"].as_str(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if let Ok(path) = files
-                .resolve_checkpoint(recorded)
-                .and_then(|p| Ok(fs::canonicalize(p)?))
-            {
-                pinned.insert(path);
-            }
+    let mut locations = Vec::new();
+    store.visit_entities::<Value>("task", |_, mut task| {
+        if let Some(Value::String(path)) = task.get_mut("assetRestore").map(Value::take) {
+            locations.push(path);
         }
-    }
+        if let Some(Value::String(path)) = task
+            .pointer_mut("/assetFeedbackSeed/checkpoint")
+            .map(Value::take)
+        {
+            locations.push(path);
+        }
+    })?;
+    pin(files, locations, &mut pinned);
     let mut unused = Vec::new();
     for entry in fs::read_dir(&directory)? {
         let entry = entry?;
@@ -68,6 +62,17 @@ pub fn prune(store: &Store, files: &Files, task_id: &str, directory: &Path) -> R
         fs::remove_file(path)?;
     }
     Ok(())
+}
+
+fn pin(files: &Files, locations: Vec<String>, pinned: &mut HashSet<PathBuf>) {
+    for recorded in locations {
+        if let Ok(path) = files
+            .resolve_checkpoint(&recorded)
+            .and_then(|path| Ok(fs::canonicalize(path)?))
+        {
+            pinned.insert(path);
+        }
+    }
 }
 
 pub async fn save(store: &Arc<Mutex<Store>>, files: &Files, client: &Client) -> Result<String> {

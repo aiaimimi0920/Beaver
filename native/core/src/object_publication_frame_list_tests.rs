@@ -14,10 +14,14 @@ pub(super) fn observe_archive_row() {
     READS.with(|reads| reads.set(reads.get() + 1));
 }
 
+pub(crate) fn observe_archive_rows<T>(work: impl FnOnce() -> T) -> (T, usize) {
+    let before = READS.with(Cell::get);
+    let result = work();
+    (result, READS.with(Cell::get) - before)
+}
+
 fn list(store: &mut Store) -> (Result<Vec<Value>>, usize) {
-    READS.with(|reads| reads.set(0));
-    let result = store.transaction(|db| list_available(db, "p", "object", "version"));
-    (result, READS.with(Cell::get))
+    observe_archive_rows(|| store.transaction(|db| list_available(db, "p", "object", "version")))
 }
 
 fn frame(run: &str, second: u8) -> Result<Value> {

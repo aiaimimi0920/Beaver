@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { Task } from "../shared/types";
 import { call } from "./api";
 import {
@@ -11,6 +17,7 @@ import {
 export function useLegacyTaskHistory(
   task: Pick<Task, "id" | "projectId" | "status" | "updatedAt">,
   showHistory: boolean,
+  paneVisible = true,
 ) {
   const { id, projectId, status, updatedAt } = task;
   const history = useMemo(
@@ -23,9 +30,10 @@ export function useLegacyTaskHistory(
       ),
     [id, projectId],
   );
-  const [visible, setVisible] = useState(
+  const [windowVisible, setWindowVisible] = useState(
     () => typeof document === "undefined" || !document.hidden,
   );
+  const visible = paneVisible && windowVisible;
   const state = useSyncExternalStore(
     history.subscribe,
     history.getSnapshot,
@@ -33,7 +41,7 @@ export function useLegacyTaskHistory(
   );
 
   useEffect(() => {
-    const visibilityChanged = () => setVisible(!document.hidden);
+    const visibilityChanged = () => setWindowVisible(!document.hidden);
     const reconnect = () => {
       if (!document.hidden) void history.reconnect();
     };
@@ -49,7 +57,9 @@ export function useLegacyTaskHistory(
   }, [history]);
 
   const running = status === "running";
-  useEffect(() => {
+  // The pane stays mounted for its draft. Stop accepting old reads when its
+  // visibility commits, before they can update a hidden conversation.
+  useLayoutEffect(() => {
     void history.observe({
       visible: visible && !document.hidden,
       running,

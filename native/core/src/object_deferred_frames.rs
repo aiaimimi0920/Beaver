@@ -10,8 +10,13 @@ use rusqlite::{params, Connection};
 use serde_json::Value;
 
 pub(crate) fn resolve(db: &Connection, source: &Attempt, reference: &Reference) -> Result<Value> {
+    let item = frames::load(db, &source.preparation.project_id, reference)?;
+    verify_attempt(&item, source)?;
+    Ok(item)
+}
+
+fn verify_attempt(item: &Value, source: &Attempt) -> Result<()> {
     let project = &source.preparation.project_id;
-    let item = frames::load(db, project, reference)?;
     let target: Request = serde_json::from_value(item["source"]["target"].clone())?;
     let output = source
         .output
@@ -26,7 +31,7 @@ pub(crate) fn resolve(db: &Connection, source: &Attempt, reference: &Reference) 
             && item["source"]["sourceDigest"] == crate::framework_checks::digest(output)?,
         "PREVIEW_FEEDBACK_ATTEMPT_MISMATCH"
     );
-    Ok(item)
+    Ok(())
 }
 
 pub fn list(
@@ -60,8 +65,6 @@ pub fn list(
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        refs.iter()
-            .map(|reference| resolve(db, &source, reference))
-            .collect()
+        frames::load_in_order(db, project, &refs, |item| verify_attempt(item, &source))
     })
 }

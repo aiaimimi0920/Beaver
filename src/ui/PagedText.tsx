@@ -17,14 +17,17 @@ export function PagedText({
     const observer = new ResizeObserver(() => {
       const el = ref.current;
       if (!el) return;
+      const { clientWidth: width, clientHeight: height } = el;
+      // A hidden pane reports zero size, not a one-character reading area.
+      if (!width || !height) return;
       const css = getComputedStyle(el);
       const columns = Math.max(
         1,
-        Math.floor((el.clientWidth - 4) / (parseFloat(css.fontSize) * 1.2)),
+        Math.floor((width - 4) / (parseFloat(css.fontSize) * 1.2)),
       );
       const rows = Math.max(
         1,
-        Math.floor((el.clientHeight - 4) / parseFloat(css.lineHeight)),
+        Math.floor((height - 4) / parseFloat(css.lineHeight)),
       );
       setSize((previous) =>
         Object.is(previous.columns, columns) && Object.is(previous.rows, rows)

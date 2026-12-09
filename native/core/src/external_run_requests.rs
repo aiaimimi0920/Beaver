@@ -62,19 +62,20 @@ impl ExternalRegistry {
                     receipt["progress"] = progress.clone();
                 }
             }
-            match &result {
-                Ok((value, _)) => {
+            // Never return a retryable operation error after side effects. The receipt
+            // is the definitive failed/successful result; persistence failure is unknown.
+            let outcome = match result {
+                Ok((value, outcome)) => {
                     receipt["status"] = json!("succeeded");
-                    receipt["result"] = value.clone();
+                    receipt["result"] = value;
+                    outcome
                 }
                 Err(error) => {
                     receipt["status"] = json!("failed");
                     receipt["error"] = json!(error.to_string());
+                    None
                 }
-            }
-            // Never return a retryable operation error after side effects. The receipt
-            // is the definitive failed/successful result; persistence failure is unknown.
-            let outcome = result.ok().and_then(|(_, outcome)| outcome);
+            };
             {
                 let mut store = live
                     .store

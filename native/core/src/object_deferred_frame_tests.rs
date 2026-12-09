@@ -163,3 +163,108 @@ fn publication_deferred_frames_validate_binding_and_retry_without_mutation() -> 
     );
     Ok(())
 }
+
+// Re-sign only synthetic receipts after adjusting their recorded metadata.
+fn revise_frame(mut frame: Value, seconds: usize) -> Result<Value> {
+    frame["savedAt"] = json!(format!("2026-09-26T00:00:{seconds:02}Z"));
+    resign_frame(frame)
+}
+
+fn resign_frame(mut frame: Value) -> Result<Value> {
+    frame.as_object_mut().unwrap().remove("id");
+    frame["id"] = json!(crate::framework_checks::digest(&frame)?);
+    Ok(frame)
+}
+
+#[test]
+fn deferred_recent_frame_list_reuses_archives_without_skipping_exact_verification() -> Result<()> {
+    use followup::frames::{observe_archive_rows, Reference};
+
+    let f = fixture()?;
+    let (_, mut request) = image_feedback(&f)?;
+    let attempt = request.review.target.attempt_id.clone();
+    let mut middle_request = request.clone();
+    let original = attach(&f, &mut request)?;
+    let archive_a = original["runId"].as_str().unwrap();
+    let middle = revise_frame(attach_named(&f, &mut middle_request, "middle-preview")?, 8)?;
+    let frames = (0..8)
+        .map(|index| revise_frame(original.clone(), index * 2 + 1))
+        .collect::<Result<Vec<_>>>()?;
+    let store = f.runtime.store();
+    let put = |archive: &str, values: &[Value]| {
+        store
+            .lock()
+            .unwrap()
+            .put("objectPreviewFrames", archive, &values)
+    };
+    let list = || deferred::frames::list(&f.runtime, "project-1", &attempt, None);
+    let exact = |frame: &Value| {
+        let reference = Reference {
+            run_id: frame["runId"].as_str().unwrap().into(),
+            frame_id: frame["id"].as_str().unwrap().into(),
+        };
+        deferred::frames::list(&f.runtime, "project-1", &attempt, Some(&reference))
+    };
+
+    // Start all eight in one archive. Each exact read still verifies the
+    // same untouched original receipt and its PNG and frozen output scope.
+    put(archive_a, &frames)?;
+    put("middle-preview", &[])?;
+    let (actual, reads) = observe_archive_rows(list);
+    let mut ordered = frames.clone();
+    ordered.reverse();
+    assert_eq!(reads, 1);
+    assert_eq!(serde_json::to_vec(&actual?)?, serde_json::to_vec(&ordered)?);
+    for item in &ordered {
+        assert_eq!(exact(item)?, vec![item.clone()]);
+    }
+
+    // An intervening run must stay interleaved, not be moved by grouping.
+    put("middle-preview", &[middle.clone()])?;
+    ordered.insert(4, middle);
+    ordered.truncate(8);
+    let (actual, reads) = observe_archive_rows(list);
+    assert_eq!(reads, 3);
+    assert_eq!(serde_json::to_vec(&actual?)?, serde_json::to_vec(&ordered)?);
+    put("middle-preview", &[])?;
+
+    // The first matching ID remains authoritative even when a legacy archive
+    // has a later, altered duplicate. Do not validate the duplicate instead.
+    let mut duplicate = frames[0].clone();
+    duplicate["savedAt"] = json!("2026-09-26T00:00:19Z");
+    duplicate["selection"]["prompt"] = json!("not the first record");
+    let mut repeated = frames[..7].to_vec();
+    repeated.push(duplicate);
+    put(archive_a, &repeated)?;
+    let actual = list()?;
+    assert_eq!(actual[0], frames[0]);
+    assert_eq!(actual[7], frames[0]);
+    assert_eq!(exact(&frames[0])?, vec![frames[0].clone()]);
+
+    let mut damaged = frames.clone();
+    damaged[3]["frame"]["sha256"] = json!("bad");
+    let mut foreign_scope = damaged[4].clone();
+    foreign_scope["source"]["sourceDigest"] = json!("another-output");
+    damaged[4] = resign_frame(foreign_scope)?;
+    put(archive_a, &damaged)?;
+    assert_eq!(
+        list().unwrap_err().to_string(),
+        exact(&damaged[4]).unwrap_err().to_string()
+    );
+    assert_eq!(
+        list().unwrap_err().to_string(),
+        "PREVIEW_FEEDBACK_ATTEMPT_MISMATCH"
+    );
+    damaged[4] = frames[4].clone();
+    put(archive_a, &damaged)?;
+    assert_eq!(
+        list().unwrap_err().to_string(),
+        "PREVIEW_FRAME_HASH_MISMATCH"
+    );
+    assert_eq!(
+        exact(&damaged[3]).unwrap_err().to_string(),
+        "PREVIEW_FRAME_HASH_MISMATCH"
+    );
+    assert_eq!(exact(&frames[7])?, vec![frames[7].clone()]);
+    Ok(())
+}

@@ -153,8 +153,21 @@ fn list_available(
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    load_in_order(db, project, &references, |item| {
+        verify_target(item, object, version)
+    })
+}
+
+/// Load consecutive references to one archive together without reordering
+/// validation or carrying any materialized archive beyond this transaction.
+pub(crate) fn load_in_order(
+    db: &Connection,
+    project: &str,
+    references: &[Reference],
+    verify_scope: impl Fn(&Value) -> Result<()>,
+) -> Result<Vec<Value>> {
     let mut result = Vec::new();
-    let mut remaining = references.as_slice();
+    let mut remaining = references;
     while let Some(first) = remaining.first() {
         let count = remaining
             .iter()
@@ -162,9 +175,11 @@ fn list_available(
             .count();
         let (group, rest) = remaining.split_at(count);
         if group.len() == 1 {
-            result.push(resolve(db, project, object, version, first)?);
+            let item = load(db, project, first)?;
+            verify_scope(&item)?;
+            result.push(item);
         } else {
-            append_group(db, project, object, version, group, &mut result)?;
+            append_group(db, project, group, &verify_scope, &mut result)?;
         }
         remaining = rest;
     }
@@ -176,9 +191,8 @@ fn list_available(
 fn append_group(
     db: &Connection,
     project: &str,
-    object: &str,
-    version: &str,
     references: &[Reference],
+    verify_scope: &impl Fn(&Value) -> Result<()>,
     result: &mut Vec<Value>,
 ) -> Result<()> {
     let first = &references[0];
@@ -205,7 +219,7 @@ fn append_group(
             std::mem::take(entry)
         };
         verify_item(db, project, reference, &item)?;
-        verify_target(&item, object, version)?;
+        verify_scope(&item)?;
         result.push(item);
     }
     Ok(())
@@ -214,6 +228,9 @@ fn append_group(
 #[cfg(test)]
 #[path = "object_publication_frame_list_tests.rs"]
 mod list_tests;
+
+#[cfg(test)]
+pub(crate) use list_tests::observe_archive_rows;
 
 #[cfg(test)]
 thread_local! {

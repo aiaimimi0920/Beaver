@@ -24,12 +24,14 @@ import {
 export function TaskConversation({
   task,
   tasks,
+  paneVisible = true,
   run,
   back,
   open,
 }: {
   task: Task;
   tasks: Task[];
+  paneVisible?: boolean;
   run: Run;
   back: () => void;
   open: (id: string) => void;
@@ -72,7 +74,7 @@ export function TaskConversation({
   const question =
     pending?.questions[Math.min(questionIndex, pending.questions.length - 1)];
   const showHistory = tabReadsTaskHistory(tab, !!pending);
-  const history = useLegacyTaskHistory(task, showHistory);
+  const history = useLegacyTaskHistory(task, showHistory, paneVisible);
   const { events } = history;
   useEffect(() => {
     if (lastPending.current !== pending?.id) {
