@@ -1,4 +1,5 @@
 import type { WindowState } from "../shared/window";
+import { createNativeChangeFeed } from "./native-change-feed";
 import { nativeTitlebarCommand } from "./native-titlebar";
 
 interface NativeApi {
@@ -61,6 +62,8 @@ if (native && !window.beaver) {
       native.core.invoke<WindowState>("beaver_window", { command }),
     onWindowState: (listener) =>
       listen<WindowState>("beaver:window-state", listener),
-    subscribe: (listener) => listen("beaver:changed", listener),
+    subscribe: createNativeChangeFeed((listener) =>
+      listen("beaver:changed", listener),
+    ),
   };
 }

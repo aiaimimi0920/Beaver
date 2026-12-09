@@ -9,6 +9,8 @@ use std::{
     sync::Arc,
 };
 
+#[path = "files_blob_io.rs"]
+mod blob_io;
 #[path = "files_task_paths.rs"]
 mod task_paths;
 
@@ -324,18 +326,7 @@ impl Files {
             };
         };
         let blob = self.blob(hash)?;
-        if file_hash(&blob)?.as_deref() != Some(hash) {
-            bail!("快照内容缺失或损坏");
-        }
-        let parent = destination.parent().context("文件没有父目录")?;
-        fs::create_dir_all(parent)?;
-        let mut temporary = tempfile::Builder::new()
-            .prefix(".beaver-write-")
-            .tempfile_in(parent)?;
-        io::copy(&mut File::open(blob)?, &mut temporary)?;
-        temporary.as_file().sync_all()?;
-        temporary.persist(&destination).map_err(|e| e.error)?;
-        Ok(())
+        blob_io::restore(&blob, &destination, hash)
     }
 }
 

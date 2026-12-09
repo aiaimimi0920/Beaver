@@ -83,7 +83,9 @@ pub(crate) async fn call(
             input,
         )
         .map_err(|error| error.to_string())?;
-        let _ = app.emit("beaver:changed", ());
+        if crate::business_effects::planning_notifies(&method) {
+            let _ = app.emit("beaver:changed", ());
+        }
         return Ok(result);
     }
     if method == "objectTask.suggestTitle" {

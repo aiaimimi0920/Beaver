@@ -169,6 +169,7 @@ pub fn preview(runtime: &ProjectRuntime, request: &ReviewTarget) -> Result<Previ
         storage::require_task_idle(db, &request.project_id, &request.target.task_id)?;
         prepare::load(runtime, db, request)
     })?;
+    prepare::require_owned_content(&preview)?;
     files::verify_retained_input(runtime, &source, &preview)?;
     Ok(preview)
 }
@@ -203,6 +204,7 @@ pub(crate) fn execute_with(
         None => {
             let (source, review, preview) =
                 transact(runtime, |db| prepare::load(runtime, db, &request.review()))?;
+            prepare::require_owned_content(&preview)?;
             prepare::approve(request, &preview)?;
             transact(runtime, |db| relocation::validate(db, request, &preview))?;
             files::verify_retained_input(runtime, &source, &preview)?;
@@ -237,6 +239,7 @@ pub(crate) fn execute_with(
         checkpoint("prepared")?;
         transact(runtime, |db| storage::validate_current(runtime, db, &saved))?;
         if retrying {
+            prepare::require_owned_content(&saved.operation.preview)?;
             files::verify_retained_input(runtime, &saved.source, &saved.operation.preview)?;
         }
         files::apply(runtime, &mut saved, &checkpoint)?;

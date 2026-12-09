@@ -1,5 +1,6 @@
 use super::{
-    model::{CodeCase, CodeReport, Run},
+    code_report::{read_report_file, verify_report, ReportEvidence},
+    model::{CodeReport, Run},
     sandbox::{check_output, engine_path, Sandbox},
     GUT_VERSION,
 };
@@ -9,6 +10,7 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{fs, path::Path, sync::atomic::AtomicBool};
 
 pub use super::code_report::parse_report;
@@ -45,16 +47,13 @@ pub fn directories(config: &Value, exists: impl Fn(&str) -> bool) -> Result<Vec<
     Ok(dirs)
 }
 
-pub(super) fn read_report(report: &Path, output: &Output) -> Result<Vec<CodeCase>> {
-    fs::read_to_string(report)
-        .context("GUT did not produce a complete report")
-        .and_then(|xml| parse_report(&xml))
-        .or_else(|report_error| {
-            if let Err(engine_error) = check_output(output) {
-                bail!("{engine_error}; {report_error}");
-            }
-            Err(report_error)
-        })
+pub(super) fn read_report(report: &Path, output: &Output) -> Result<ReportEvidence> {
+    read_report_file(report).or_else(|report_error| {
+        if let Err(engine_error) = check_output(output) {
+            bail!("{engine_error}; {report_error}");
+        }
+        Err(report_error)
+    })
 }
 
 pub fn execute(
@@ -79,7 +78,7 @@ pub fn execute(
         .as_u64()
         .unwrap_or(300)
         .clamp(10, 1800);
-    let report = sandbox.output.join("gut.xml");
+    let report = safe_path(&sandbox.output, "gut.xml")?;
     let directory = format!(
         "-gdir={}",
         dirs.iter()
@@ -110,7 +109,12 @@ pub fn execute(
     )?;
     fs::write(sandbox.output.join("gut.log"), &output.text)?;
     run.log.push_str(&output.text);
-    let cases = read_report(&report, &output)?;
+    // Recheck the local path after the test program has finished writing the report.
+    let ReportEvidence {
+        cases,
+        reported_issues,
+        sha256: report_sha256,
+    } = read_report(&safe_path(&sandbox.output, "gut.xml")?, &output)?;
     let passed = cases
         .iter()
         .filter(|c| c.status == "pass" && c.assertions > 0)
@@ -127,15 +131,18 @@ pub fn execute(
         passed,
         failed,
         skipped,
-        report_sha256: crate::files::file_hash(&report)?.context("GUT report missing")?,
-        output_sha256: crate::files::file_hash(&sandbox.output.join("gut.log"))?
-            .context("GUT log missing")?,
+        report_sha256,
+        output_sha256: format!("{:x}", Sha256::digest(output.text.as_bytes())),
         exit_code: Some(output.code),
     });
     check_output(&output)?;
     if passed == 0 || failed > 0 || skipped > 0 {
         bail!("GUT: {passed} passed, {failed} failed, {skipped} skipped; all required tests must execute assertions and pass");
     }
+    ensure!(
+        !reported_issues,
+        "GUT reported failed assertions, errors or pending results outside the testcase rows"
+    );
     run.verdict = "autoPassed".into();
     Ok(())
 }
@@ -171,19 +178,16 @@ pub fn validate(files: &Files, run: &Run) -> Result<()> {
     ensure!(green(run), "Required GUT cases have not all passed");
     let report = run.code.as_ref().unwrap();
     let output = super::repository::run_dir(files, &run.id)?;
-    for (name, hash) in [
-        ("gut.xml", &report.report_sha256),
-        ("gut.log", &report.output_sha256),
-    ] {
-        ensure!(
-            crate::files::file_hash(&safe_path(&output, name)?)?.as_ref() == Some(hash),
-            "GUT artifact changed or is missing: {name}"
-        );
-    }
     ensure!(
-        parse_report(&fs::read_to_string(safe_path(&output, "gut.xml")?)?)? == report.cases,
-        "GUT cases differ from the recorded report"
+        crate::files::file_hash(&safe_path(&output, "gut.log")?)?.as_ref()
+            == Some(&report.output_sha256),
+        "GUT artifact changed or is missing: gut.log"
     );
+    verify_report(
+        &safe_path(&output, "gut.xml")?,
+        &report.report_sha256,
+        &report.cases,
+    )?;
     let config: Value = match run.snapshot.get("beaver.validation.json") {
         Some(hash) => serde_json::from_slice(&fs::read(files.blob(hash)?)?)?,
         None => Value::Null,

@@ -84,6 +84,14 @@ fn script(mode: &str) -> Vec<Value> {
             "beaver_ask_user",
             json!({"questions":[fixture::question("style", 90)]}),
         )],
+        "repeat-question" => vec![
+            call(
+                100,
+                "beaver_ask_user",
+                json!({"questions":[fixture::question("style", 90)]}),
+            ),
+            call(101, "beaver_propose_object_tasks", proposal),
+        ],
         "automatic" => vec![
             call(
                 100,

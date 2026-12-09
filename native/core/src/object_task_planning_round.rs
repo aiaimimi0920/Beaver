@@ -10,8 +10,52 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 pub enum Questions {
-    Automatic(BTreeMap<String, String>),
+    Answered(AnsweredQuestions),
     Waiting,
+}
+
+#[derive(Default)]
+pub struct AnsweredQuestions {
+    answers: BTreeMap<String, String>,
+    sources: BTreeMap<String, AssumptionSource>,
+    replayed: Vec<String>,
+}
+
+impl AnsweredQuestions {
+    fn add(&mut self, decision: &Decision, replay: bool) {
+        let id = decision.question["id"]
+            .as_str()
+            .expect("validated question");
+        self.answers.insert(id.into(), decision.answer.clone());
+        self.sources.insert(id.into(), decision.source.clone());
+        if replay {
+            self.replayed.push(id.into());
+        }
+    }
+
+    pub(crate) fn reply(&self) -> Value {
+        let source = if self
+            .sources
+            .values()
+            .all(|source| *source == AssumptionSource::Automatic)
+        {
+            "automatic"
+        } else if self
+            .sources
+            .values()
+            .all(|source| *source == AssumptionSource::User)
+        {
+            "user"
+        } else {
+            "mixed"
+        };
+        let mut reply = json!({"answers":self.answers,"source":source});
+        if !self.replayed.is_empty() {
+            reply["sources"] = json!(self.sources);
+            reply["replayedQuestionIds"] = json!(self.replayed);
+        }
+        reply
+    }
 }
 
 pub fn context(runtime: &ProjectRuntime, key: &RoundKey) -> Result<Value> {
@@ -66,21 +110,44 @@ pub fn questions(runtime: &ProjectRuntime, key: &RoundKey, input: &Value) -> Res
         .collect::<std::result::Result<_, _>>()?;
     repository::transact(runtime, &key.project_id, |db| {
         let mut record = repository::active(db, &key.project_id, &key.session_id, &key.round_id)?;
-        ensure!(
-            record.session.decisions.len() + questions.len() <= 36,
-            "OBJECT_PLANNING_QUESTION_LIMIT"
-        );
-        let mut answers = BTreeMap::new();
+        let mut answers = AnsweredQuestions::default();
+        let mut changed = false;
         for question in questions {
+            // Only replay the latest answer for this ID if the complete
+            // normalized question still matches. Never reuse an older answer
+            // after the model changes the question or its choices under an ID.
+            if let Some(decision) = record
+                .session
+                .decisions
+                .iter()
+                .rev()
+                .find(|decision| decision.question["id"] == question["id"])
+                .filter(|decision| {
+                    decision.question == question
+                        && matches!(
+                            decision.source,
+                            AssumptionSource::User | AssumptionSource::Automatic
+                        )
+                })
+            {
+                answers.add(decision, true);
+                continue;
+            }
+            ensure!(
+                record.session.decisions.len() + record.session.questions.len() < 36,
+                "OBJECT_PLANNING_QUESTION_LIMIT"
+            );
+            changed = true;
             if crate::autonomy::automatic(record.session.input.ask_ratio, &question)? {
                 let answer = crate::autonomy::recommendation(&question)?.to_owned();
-                answers.insert(question["id"].as_str().unwrap().to_owned(), answer.clone());
-                record.session.decisions.push(Decision {
+                let decision = Decision {
                     id: uuid::Uuid::new_v4().to_string(),
                     question,
                     answer,
                     source: AssumptionSource::Automatic,
-                });
+                };
+                answers.add(&decision, false);
+                record.session.decisions.push(decision);
             } else {
                 record.session.questions.push(question);
             }
@@ -89,11 +156,13 @@ pub fn questions(runtime: &ProjectRuntime, key: &RoundKey, input: &Value) -> Res
         if waiting {
             record.session.status = Status::AwaitingInput;
         }
-        repository::save(db, &mut record)?;
+        if changed {
+            repository::save(db, &mut record)?;
+        }
         Ok(if waiting {
             Questions::Waiting
         } else {
-            Questions::Automatic(answers)
+            Questions::Answered(answers)
         })
     })
 }

@@ -4,7 +4,7 @@ use crate::{
     object_run_recovery::resume,
     project_runtime::ProjectRuntime,
     scheduler_runtime::{RuntimeSource, TaskRuntime},
-    scheduler_work::Finished,
+    scheduler_work::{object_key, Finished},
 };
 use std::{
     collections::HashMap,
@@ -60,7 +60,7 @@ pub(super) struct Context<'a> {
 fn runtime(
     context: &Context<'_>,
     project: &ProjectRuntime,
-    request: &resume::Request,
+    key: &str,
 ) -> Result<TaskRuntime, String> {
     if context.closing.load(Ordering::SeqCst) {
         return Err("OBJECT_RECOVERY_SCHEDULER_STOPPED".into());
@@ -68,7 +68,7 @@ fn runtime(
     if context.objects.is_none() {
         return Err("OBJECT_ATTEMPT_EXECUTOR_UNAVAILABLE".into());
     }
-    if context.active.contains_key(&request.target.task_id) {
+    if context.active.contains_key(key) {
         return Err("OBJECT_RECOVERY_WRITER_ACTIVE".into());
     }
     if context.active.len() >= (context.limit)()? {
@@ -99,7 +99,10 @@ pub(super) fn handle(Request(project, request, reply): Request, context: Context
         }
         Ok(None) => {}
     }
-    let selected = runtime(&context, &project, &request);
+    // Resumed attempts must share the same ownership key as first dispatch,
+    // queries and interrupts. Raw medium IDs can repeat across projects.
+    let id = object_key(&request.project_id, &request.target.task_id);
+    let selected = runtime(&context, &project, &id);
     let selected = match selected {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -127,7 +130,6 @@ pub(super) fn handle(Request(project, request, reply): Request, context: Context
             return;
         }
     };
-    let id = request.target.task_id.clone();
     let (controls, input) = mpsc::channel(16);
     let cancelled = Arc::new(AtomicBool::new(false));
     context.active.insert(

@@ -1,6 +1,11 @@
-use super::code::{directories, parse_report, read_report};
+use super::{
+    code::{directories, parse_report, read_report},
+    code_report::{read_report_source, verify_report},
+};
 use crate::process::Output;
 use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::io::{Cursor, Read};
 
 fn report(case: &str) -> String {
     format!("<testsuites tests=\"1\"><testsuite>{case}</testsuite></testsuites>")
@@ -34,6 +39,8 @@ fn report_must_be_complete_and_counts_must_match() {
         "<testsuites tests=\"2\"><testsuite><testcase/></testsuite></testsuites>",
         "<testcase/>",
         "<testsuites tests=\"1\"><testcase/></testsuites>",
+        "<testsuites tests=\"1\"><testsuite tests=\"2\"><testcase/></testsuite></testsuites>",
+        "<testsuites tests=\"1\"><testsuite><testcase/></testsuite></testsuites>trailing text",
     ] {
         assert!(parse_report(xml).is_err(), "{xml}");
     }
@@ -42,6 +49,92 @@ fn report_must_be_complete_and_counts_must_match() {
     );
     assert_eq!(parse_report(&xml).unwrap()[0].message, "expected 2 < 3");
     assert!(parse_report(&(xml.clone() + &xml)).is_err());
+}
+
+#[test]
+fn formatted_junit_assertion_retains_standard_entities() {
+    let xml = report(concat!(
+        "<testcase status=\"fail\">",
+        "<failure>预期 2 &lt; 3 &amp; &#x56FE; &#32;</failure>",
+        "</testcase>"
+    ));
+    assert_eq!(parse_report(&xml).unwrap()[0].message, "预期 2 < 3 & 图  ");
+    assert!(parse_report(&xml.replace("&lt;", "&unknown;")).is_err());
+}
+
+#[test]
+fn streaming_gut_receipt_hashes_one_bounded_read_of_original_bytes() -> anyhow::Result<()> {
+    struct Chunked<R>(R);
+    impl<R: Read> Read for Chunked<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let size = buf.len().min(7);
+            self.0.read(&mut buf[..size])
+        }
+    }
+
+    let xml = format!(
+        "\u{feff}{}\r\n{}",
+        report("<testcase name=\"测试\" status=\"pass\" assertions=\"1\"/>"),
+        " ".repeat(18_000)
+    );
+    let mut source = Cursor::new(xml.as_bytes());
+    let evidence = read_report_source(Chunked(&mut source), xml.len())?;
+    assert_eq!(evidence.cases[0].name, "测试");
+    assert_eq!(evidence.sha256, format!("{:x}", Sha256::digest(&xml)));
+    assert_eq!(source.position(), xml.len() as u64);
+
+    // A valid document at the exact limit is accepted; unseen trailing
+    // whitespace is not allowed to evade the cap or escape the digest.
+    let error = read_report_source(Chunked(xml.as_bytes()), xml.len() - 1).unwrap_err();
+    assert!(error.to_string().contains("GUT report exceeds byte limit"));
+    let invalid_utf8 = [xml.trim_end().as_bytes(), b"<!--\xff-->"].concat();
+    assert!(read_report_source(invalid_utf8.as_slice(), invalid_utf8.len()).is_err());
+    Ok(())
+}
+
+#[test]
+fn stored_gut_receipt_rejects_summary_issues_and_same_cases_with_changed_bytes(
+) -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("gut.xml");
+    let clean = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<testsuites name=\"GutTests\" failures=\"0\" tests=\"1\">",
+        "<testsuite name=\"tests/test_input.gd\" tests=\"1\" failures=\"0\" skipped=\"0\">",
+        "<testcase name=\"test_input\" classname=\"tests/test_input.gd\" status=\"pass\" assertions=\"1\"/>",
+        "</testsuite></testsuites>"
+    );
+    let output = Output {
+        code: 0,
+        text: String::new(),
+    };
+    std::fs::write(&path, clean)?;
+    let original = read_report(&path, &output)?;
+    verify_report(&path, &original.sha256, &original.cases)?;
+    let mut mismatched = original.cases.clone();
+    mismatched[0].name = "another_case".into();
+    assert!(verify_report(&path, &original.sha256, &mismatched).is_err());
+
+    std::fs::write(&path, format!("{clean}\n"))?;
+    assert!(verify_report(&path, &original.sha256, &original.cases).is_err());
+
+    // _after_all can fail multiple assertions without changing the testcase
+    // rows. GUT exports assertion counts, not one failure per testcase.
+    for (attribute, modified) in [
+        (
+            "failures",
+            clean.replacen("failures=\"0\"", "failures=\"2\"", 1),
+        ),
+        ("skipped", clean.replace("skipped=\"0\"", "skipped=\"1\"")),
+    ] {
+        std::fs::write(&path, modified)?;
+        let flagged = read_report(&path, &output)?;
+        assert_eq!(flagged.cases[0].status, "pass");
+        assert!(flagged.reported_issues, "{attribute}");
+        let error = verify_report(&path, &flagged.sha256, &flagged.cases).unwrap_err();
+        assert!(error.to_string().contains("GUT reported"), "{error}");
+    }
+    Ok(())
 }
 
 #[test]
@@ -68,7 +161,7 @@ fn missing_gut_report_preserves_the_engine_diagnostic_without_green() -> anyhow:
         &path,
         report("<testcase status=\"fail\"><failure message=\"wrong score\"/></testcase>"),
     )?;
-    assert_eq!(read_report(&path, &output)?[0].message, "wrong score");
+    assert_eq!(read_report(&path, &output)?.cases[0].message, "wrong score");
     Ok(())
 }
 

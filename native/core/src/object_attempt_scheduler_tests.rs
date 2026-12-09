@@ -1,9 +1,12 @@
 use super::{attempt_fixture::*, object_attempt_rpc_fixture as rpc, queue_fixture};
 use crate::{
     object_attempt::{self, State},
+    object_attempt_control::InterruptRequest,
     object_attempt_launch::Factory,
     object_catalog_test_fixture::Fixture,
-    object_run_preparation, object_task_queue,
+    object_run_preparation,
+    object_run_recovery::{self as recovery, resume},
+    object_task_queue,
     project_storage::ProjectStore,
     scheduler::{ObjectAvailability, Scheduler},
     scheduler_runtime::{RuntimeSource, TaskRuntime},
@@ -14,10 +17,107 @@ use std::{
     fs,
     path::Path,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
 };
+
+#[tokio::test]
+async fn resumed_writer_is_visible_interruptible_and_not_launched_twice() -> Result<()> {
+    let fixture = fixture()?;
+    let first = start(&fixture)?;
+    let run_id = first.record().preparation.run.id.clone();
+    let previous_id = first.record().id.clone();
+    object_attempt::finish(
+        &fixture.runtime,
+        first,
+        State::Interrupted,
+        None,
+        &AtomicBool::new(false),
+    )?;
+    let verification = super::object_recovery_verification::request(&fixture, "verify-resume")?;
+    recovery::verify(&fixture.runtime, &verification, false)?;
+    let target = recovery::get(&fixture.runtime, "project-1", "head")?
+        .unwrap()
+        .target;
+    let request = resume::Request {
+        project_id: "project-1".into(),
+        request_id: "resume-once".into(),
+        target,
+        verification_request_id: verification.request_id,
+        advance: None,
+        rework: None,
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let root = fixture.temp.path().join("rpc");
+    let scheduler = scheduler(&fixture, factory(&root, calls.clone()), 2, Arc::default());
+    let receipt = scheduler
+        .resume_object_recovery(fixture.runtime.clone(), request.clone())
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let Some(resume::Outcome::Started { attempt_id, .. }) = receipt.result.as_ref() else {
+        anyhow::bail!("resume did not create an attempt: {receipt:?}");
+    };
+    rpc::wait_until(|| {
+        root.join("head/turn-ready").exists()
+            && attempts(&fixture, "head").unwrap().iter().any(|attempt| {
+                &attempt.id == attempt_id && attempt.turn_id.as_deref() == Some("turn")
+            })
+    })
+    .await;
+    let views = scheduler
+        .object_attempts(fixture.runtime.clone(), run_id)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let live = views
+        .iter()
+        .find(|view| &view.attempt.target.attempt_id == attempt_id)
+        .unwrap();
+    assert_eq!(live.availability, ObjectAvailability::Active);
+    assert!(views
+        .iter()
+        .any(|view| view.attempt.target.attempt_id == previous_id
+            && view.availability == ObjectAvailability::Finished));
+    assert_eq!(
+        scheduler
+            .resume_object_recovery(fixture.runtime.clone(), request.clone())
+            .await
+            .map_err(anyhow::Error::msg)?,
+        receipt
+    );
+    assert_eq!(
+        scheduler
+            .resume_object_recovery(
+                fixture.runtime.clone(),
+                resume::Request {
+                    request_id: "another-resume".into(),
+                    ..request
+                }
+            )
+            .await
+            .unwrap_err(),
+        "OBJECT_RECOVERY_WRITER_ACTIVE"
+    );
+    let stop = scheduler
+        .interrupt_attempt(
+            fixture.runtime.clone(),
+            InterruptRequest {
+                project_id: "project-1".into(),
+                request_id: "stop-resumed".into(),
+                target: live.attempt.target.clone(),
+                expected_task_revision: live.attempt.task_revision,
+            },
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    rpc::assert_closed(&root.join("head"))?;
+    assert_eq!(stop.result.state, State::Interrupted);
+    assert!(stop.result.output_captured);
+    assert_eq!(attempts(&fixture, "head")?.len(), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    scheduler.shutdown().await.map_err(anyhow::Error::msg)?;
+    Ok(())
+}
 
 fn scheduler(
     fixture: &Fixture,

@@ -60,9 +60,15 @@ struct Active {
     waiters: Vec<Reply>,
 }
 
+struct Inbox {
+    receiver: mpsc::UnboundedReceiver<Message>,
+    wake_pending: Arc<AtomicBool>,
+}
+
 #[derive(Clone)]
 pub struct Scheduler {
     sender: mpsc::UnboundedSender<Message>,
+    wake_pending: Arc<AtomicBool>,
     sessions: crate::asset_sessions::Sessions,
 }
 
@@ -107,22 +113,40 @@ impl Scheduler {
         parallel_limit: ParallelLimit,
     ) -> Self {
         let (sender, receiver) = mpsc::unbounded_channel();
+        let wake_pending = Arc::new(AtomicBool::new(false));
         let sessions = crate::asset_sessions::Sessions::default();
         tokio::spawn(run(
             runtimes,
             factory,
             changed,
-            receiver,
+            Inbox {
+                receiver,
+                wake_pending: wake_pending.clone(),
+            },
             sessions.clone(),
             parallel_limit,
             objects,
         ));
-        Self { sender, sessions }
+        Self {
+            sender,
+            wake_pending,
+            sessions,
+        }
     }
     pub fn wake(&self) -> Result<(), String> {
-        self.sender
-            .send(Message::Wake)
-            .map_err(|_| "任务调度器已关闭".into())
+        // A single queued marker can observe every state change made before
+        // it is consumed; controls still pass through the same FIFO inbox.
+        if self.wake_pending.swap(true, Ordering::SeqCst) {
+            if self.sender.is_closed() {
+                Err("任务调度器已关闭".into())
+            } else {
+                Ok(())
+            }
+        } else {
+            self.sender
+                .send(Message::Wake)
+                .map_err(|_| "任务调度器已关闭".into())
+        }
     }
     pub async fn interrupt(&self, id: String) -> Result<(), String> {
         let (reply, receiver) = oneshot::channel();
@@ -170,16 +194,23 @@ fn cancel(entry: &Active) {
 #[cfg(test)]
 #[path = "scheduler_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "scheduler_wake_tests.rs"]
+mod wake_tests;
 
 async fn run(
     runtimes: RuntimeSource,
     factory: RuntimeFactory,
     changed: Arc<dyn Fn() + Send + Sync>,
-    mut receiver: mpsc::UnboundedReceiver<Message>,
+    inbox: Inbox,
     sessions: crate::asset_sessions::Sessions,
     parallel_limit: ParallelLimit,
     objects: Option<crate::object_attempt_launch::Factory>,
 ) {
+    let Inbox {
+        mut receiver,
+        wake_pending,
+    } = inbox;
     let mut active: HashMap<String, Active> = HashMap::new();
     let mut jobs = JoinSet::new();
     let closing = Arc::new(AtomicBool::new(false));
@@ -307,7 +338,9 @@ async fn run(
             }
             message = receiver.recv(), if !receiver.is_closed() || !receiver.is_empty() => {
                 match message {
-                    Some(Message::Wake) => {},
+                    // Rearm before the claim pass: a mutation during that pass
+                    // must be able to request another one, not lose its wake.
+                    Some(Message::Wake) => { wake_pending.store(false, Ordering::SeqCst); },
                     Some(Message::Object(message)) => object_control::handle(message, &mut active),
                     Some(Message::Resume(message)) => object_resume::handle(message, object_resume::Context {
                         active: &mut active, jobs: &mut jobs, runtimes: &runtimes, objects: &objects,

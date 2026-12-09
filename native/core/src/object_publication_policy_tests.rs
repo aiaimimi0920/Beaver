@@ -11,6 +11,107 @@ use serde_json::json;
 use std::{fs, sync::atomic::AtomicBool};
 
 #[test]
+fn publication_cannot_accept_empty_or_reference_only_creative_output() -> Result<()> {
+    const ISSUE: &str = "OBJECT_PUBLICATION_NO_OWNED_CONTENT";
+    for mode in ["empty", "zero-byte", "reference-only"] {
+        let f = fixture()?;
+        if mode == "reference-only" {
+            let fixed = run_fixture::capture(&f, "rival", "fixture", "fixed reference", vec![])?;
+            run_fixture::accept(&f, "rival", &fixed)?;
+            let current = run_fixture::capture(
+                &f,
+                "hero",
+                "accepted",
+                "last usable result",
+                vec![ObjectReference {
+                    project_id: "project-1".into(),
+                    object_id: "rival".into(),
+                    version_id: Some(fixed),
+                }],
+            )?;
+            run_fixture::accept(&f, "hero", &current)?;
+            mutate(
+                &f,
+                "object_task",
+                "head",
+                "/identity/baseline",
+                json!({"basePolicy":"latestAccepted"}),
+            )?;
+        }
+        let candidate = final_output_with(&f, |root| {
+            fs::remove_file(root.join("hero.gd"))?;
+            if mode == "zero-byte" {
+                fs::write(root.join("hero.glb"), [])?;
+            } else if mode == "reference-only" {
+                fs::remove_file(root.join("hero.tscn"))?;
+                assert_eq!(
+                    fs::read_to_string(root.join("rival.tscn"))?,
+                    "fixed reference"
+                );
+            }
+            Ok(())
+        })?;
+        // The workflow can still examine these frozen outputs and request rework.
+        // A passing structure/checkpoint report is not evidence that an asset exists.
+        let report = candidate::prepare(&f.runtime, &candidate)?;
+        assert!(report.rules.iter().all(|rule| rule.passed));
+        let before = f.object("hero")?;
+        let target = publication::ReviewTarget {
+            project_id: candidate.project_id.clone(),
+            target: candidate.target.clone(),
+            review_request_id: candidate.request_id.clone(),
+        };
+        assert!(publication::preview(&f.runtime, &target)
+            .unwrap_err()
+            .to_string()
+            .contains(ISSUE));
+        let attempted = Request {
+            request_id: "accept-empty-output".into(),
+            project_id: target.project_id,
+            target: target.target,
+            review_request_id: target.review_request_id,
+            preview_digest: "0".repeat(64),
+            acceptance_note: "Ready to accept".into(),
+            confirm_files: true,
+            confirm_replacement: true,
+            feedback: vec![],
+        };
+        assert!(publication::publish(&f.runtime, &attempted)
+            .unwrap_err()
+            .to_string()
+            .contains(ISSUE));
+        assert_eq!(f.object("hero")?, before);
+        assert_eq!(task_record(&f, "head")?.status, "awaitingAcceptance");
+        assert_eq!(f.count("object_publication")?, 0);
+        assert!(!f.temp.path().join("hero.glb").exists());
+        if mode == "reference-only" {
+            assert_eq!(
+                fs::read_to_string(f.temp.path().join("hero.tscn"))?,
+                "last usable result"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn publication_allows_owned_game_content_with_optional_empty_files() -> Result<()> {
+    let f = fixture()?;
+    let script = "extends Node\nvar is_open := false\nfunc press() -> void:\n\tis_open = true\n";
+    let candidate = final_output_with(&f, |root| {
+        fs::write(root.join("hero.gd"), script)?;
+        fs::write(root.join("notes.txt"), [])?;
+        Ok(())
+    })?;
+    let approved = publication::publish(&f.runtime, &request(&f, &candidate)?)?;
+    assert_eq!(approved.state, State::Published);
+    assert_eq!(fs::read_to_string(f.temp.path().join("hero.gd"))?, script);
+    assert_eq!(fs::metadata(f.temp.path().join("notes.txt"))?.len(), 0);
+    assert_eq!(task_record(&f, "head")?.status, "accepted");
+    Ok(())
+}
+
+#[test]
 fn publication_compares_historical_output_with_current_head_and_requires_replacement_consent(
 ) -> Result<()> {
     let f = fixture()?;

@@ -3,6 +3,16 @@ pub(crate) struct DataEffects {
     pub(crate) notify: bool,
 }
 
+pub(crate) fn planning_notifies(method: &str) -> bool {
+    matches!(
+        method,
+        "objectTaskPlanning.start"
+            | "objectTaskPlanning.answer"
+            | "objectTaskPlanning.cancel"
+            | "objectTaskPlanning.adopt"
+    )
+}
+
 pub(crate) fn data_effects(method: &str) -> DataEffects {
     let wake_scheduler = matches!(
         method,
@@ -58,7 +68,20 @@ pub(crate) fn data_effects(method: &str) -> DataEffects {
 
 #[cfg(test)]
 mod tests {
-    use super::data_effects;
+    use super::{data_effects, planning_notifies};
+
+    #[test]
+    fn polling_planning_does_not_invalidate_other_views() {
+        let polling_notifications = (0..50)
+            .filter(|_| planning_notifies("objectTaskPlanning.get"))
+            .count();
+        assert_eq!(polling_notifications, 0);
+        for transition in ["start", "answer", "cancel", "adopt"] {
+            assert!(planning_notifies(&format!(
+                "objectTaskPlanning.{transition}"
+            )));
+        }
+    }
 
     #[test]
     fn object_enqueue_and_dispatch_control_wake_scheduler() {

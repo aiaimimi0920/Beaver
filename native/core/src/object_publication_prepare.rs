@@ -254,6 +254,22 @@ fn digest(preview: &Preview, source_digest: &str) -> Result<String> {
     crate::framework_checks::digest(&(value, source_digest))
 }
 
+/// A creative delivery needs owned content, not only a review or fixed references.
+/// Keep this apply-time policy out of immutable receipt reconstruction and abort.
+pub(super) fn require_owned_content(preview: &Preview) -> Result<()> {
+    const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    // Only owned output contributes an `after` hash; fixed references are excluded.
+    // Publication independently verifies the selected hashes against their bytes.
+    ensure!(
+        preview
+            .paths
+            .iter()
+            .any(|path| path.after.as_deref().is_some_and(|hash| hash != EMPTY_SHA256)),
+        "OBJECT_PUBLICATION_NO_OWNED_CONTENT: 最终成果至少要有一个非空的对象文件。固定引用不能代替成果；请返回候选审阅继续修改。"
+    );
+    Ok(())
+}
+
 pub(super) fn approve(request: &Request, preview: &Preview) -> Result<()> {
     ensure!(
         valid_id(&request.request_id)

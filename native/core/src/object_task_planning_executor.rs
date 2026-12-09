@@ -168,9 +168,7 @@ fn dispatch(
     );
     match params["tool"].as_str() {
         Some("beaver_ask_user") => match round::questions(runtime, key, &params["arguments"])? {
-            Questions::Automatic(answers) => {
-                Ok((json!({"answers":answers,"source":"automatic"}), false))
-            }
+            Questions::Answered(answers) => Ok((answers.reply(), false)),
             Questions::Waiting => Ok((
                 json!({"status":"awaitingInput","message":"Questions saved. The host will stop this process and wait for the user."}),
                 true,
@@ -203,3 +201,7 @@ pub(crate) fn redact(message: &str, secrets: &[String]) -> String {
 #[cfg(test)]
 #[path = "object_task_planning_executor_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "object_task_planning_question_replay_tests.rs"]
+mod question_replay_tests;
