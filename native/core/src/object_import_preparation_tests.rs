@@ -203,3 +203,64 @@ fn legacy_live_file_receipts_are_not_reinterpreted_as_frozen_versions() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn fresh_portability_notes_do_not_change_receipts_or_offline_replay() -> Result<()> {
+    let model = json!({
+        "asset":{"version":"2.0"},
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3}],
+        "bufferViews":[{"buffer":0,"byteLength":36}],
+        "buffers":[{"uri":"../shared/coat%20geometry.bin","byteLength":36}]
+    })
+    .to_string();
+    let geometry = "1234567890abcdefghijklmnopqrstuvwxyz";
+    let mut hero = accepted("hero", "hero-v1");
+    hero["files"] = json!([file("models/hero.gltf", &model)]);
+    let mut library = accepted("coat", "coat-v1");
+    library["files"] = json!([file("shared/coat geometry.bin", geometry)]);
+    for pinned in [false, true] {
+        let mut selection = hero.clone();
+        if pinned {
+            selection["references"] = json!([reference("coat", "coat-v1")]);
+        }
+        let f = Fixture::new(vec![
+            record("hero", vec![selection]),
+            record("coat", vec![library.clone()]),
+        ])?;
+        f.blob(&model)?;
+        f.blob(geometry)?;
+        fs::create_dir_all(f.source.join("shared"))?;
+        fs::write(f.source.join("shared/coat geometry.bin"), geometry)?;
+        let request = f.inspected("hero-v1")?;
+        let original = inventory(&f.source)?;
+        let reply = prepare_with_portability(&f.target, &f.sources, &request)?;
+        assert_eq!(inventory(&f.source)?, original);
+        let durable: Value = f
+            .target()
+            .get(PREPARATION_KIND, &reply.receipt.preparation_id)?
+            .context("missing saved preparation")?;
+        let value = serde_json::to_value(&reply)?;
+        assert_eq!(durable, serde_json::to_value(&reply.receipt)?);
+        assert!(durable.get("portabilityNotes").is_none());
+        assert_eq!(reply.receipt.source_digest, request.source_digest);
+        if pinned {
+            assert_eq!(reply.receipt.versions.len(), 2);
+            assert_eq!(value, durable);
+        } else {
+            assert_eq!(reply.receipt.versions.len(), 1);
+            assert_eq!(
+                value["portabilityNotes"],
+                json!([{"modelPath":"models/hero.gltf", "bufferPath":"shared/coat geometry.bin"}])
+            );
+        }
+        assert!(!reply.receipt.ready_to_commit);
+        let offline = f.temp.path().join("offline-source");
+        fs::rename(&f.source, &offline)?;
+        assert_eq!(f.prepare(&request)?, reply.receipt);
+        let replay = prepare_with_portability(&f.target, &f.sources, &request)?;
+        assert_eq!(serde_json::to_value(replay)?, durable);
+        f.assert_no_imported_entities()?;
+    }
+    Ok(())
+}

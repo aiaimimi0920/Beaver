@@ -77,14 +77,14 @@ pub(crate) fn replay(
 pub(crate) fn persist(
     store: &mut crate::store::Store,
     receipt: Preparation,
-) -> Result<Preparation> {
+) -> Result<(Preparation, bool)> {
     store.transaction(|connection| {
         if let Some(existing) = read(connection, &receipt.preparation_id)? {
             ensure!(
                 existing.request_digest == receipt.request_digest,
                 "IMPORT_REQUEST_CONFLICT"
             );
-            return Ok(existing);
+            return Ok((existing, false));
         }
         connection.execute(
             "INSERT INTO entities(kind,id,value) VALUES(?,?,?)",
@@ -94,6 +94,6 @@ pub(crate) fn persist(
                 serde_json::to_string(&receipt)?
             ],
         )?;
-        Ok(receipt)
+        Ok((receipt, true))
     })
 }

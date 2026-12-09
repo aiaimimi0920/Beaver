@@ -151,3 +151,47 @@ test("import offers three source entrances and excludes the bound target", () =>
   assert.match(markup, /已打开项目使用已提交快照/);
   assert.doesNotMatch(markup, /源项目需关闭/);
 });
+
+test("fresh portability notes are optional advice and cannot replace receipt identity", () => {
+  const request: ImportPreparationRequest = {
+    requestId: "request-1",
+    targetProjectId: "target-1",
+    source: { path: "C:\\source", projectId: "source-1" },
+    objectId: "hero",
+    baseline: { kind: "pinnedVersion", versionId: "hero-v2" },
+    sourceDigest: "b".repeat(64),
+  };
+  const original = receipt(request);
+  const notice = {
+    modelPath: "models/hero.gltf",
+    bufferPath: "shared/coat geometry.bin",
+  };
+  const result = parseImportReceipt(
+    { ...original, portabilityNotes: [notice] },
+    request,
+  );
+  assert.deepEqual(result.portabilityNotes, [notice]);
+  assert.equal(result.readyToCommit, false);
+  assert.equal(
+    parseImportReceipt(original, request).portabilityNotes,
+    undefined,
+  );
+
+  for (const invalid of [
+    [{ ...notice, bufferPath: "" }],
+    Array.from({ length: 17 }, () => notice),
+  ]) {
+    const result = parseImportReceipt(
+      { ...original, portabilityNotes: invalid },
+      request,
+    );
+    assert.equal(result.portabilityNotes, undefined);
+    assert.equal(result.preparationId, original.preparationId);
+  }
+  assert.throws(() =>
+    parseImportReceipt(
+      { ...original, targetProjectId: "other", portabilityNotes: [notice] },
+      request,
+    ),
+  );
+});

@@ -166,7 +166,7 @@ fn call(
         return serde_json::to_value(value).map_err(|error| error.to_string());
     }
     let request = request(input, target_id)?;
-    preparation::prepare(&handles.store, router, &request)
+    preparation::prepare_with_portability(&handles.store, router, &request)
         .and_then(|value| serde_json::to_value(value).map_err(Into::into))
         .map_err(|error| error.to_string())
 }

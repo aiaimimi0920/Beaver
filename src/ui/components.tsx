@@ -1,4 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { shouldDismissDialog } from "./dialog-keyboard";
+
 export function Dialog({
   title,
   children,
@@ -20,7 +22,7 @@ export function Dialog({
     );
     first?.focus();
     const handler = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeRef.current();
+      if (shouldDismissDialog(event)) closeRef.current();
       if (event.key === "Tab") {
         const nodes = [
           ...ref.current!.querySelectorAll<HTMLElement>(

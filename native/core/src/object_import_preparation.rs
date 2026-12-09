@@ -17,6 +17,9 @@ pub use receipt::{get, IdentityMap, Preparation, PREPARATION_KIND};
 #[path = "object_import_history.rs"]
 pub mod history;
 
+#[path = "object_import_portability.rs"]
+mod portability;
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
@@ -88,11 +91,38 @@ pub(crate) fn identities(request: &Request, versions: &[VersionManifest]) -> Res
     Ok(identities)
 }
 
+/// Presentation data for a new prepare response, never part of its durable receipt.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareReply {
+    #[serde(flatten)]
+    pub receipt: Preparation,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    portability_notes: Vec<portability::Note>,
+}
+
 pub fn prepare(
     target: &Mutex<Store>,
     sources: &ProjectStorageRouter,
     request: &Request,
 ) -> Result<Preparation> {
+    Ok(prepare_inner(target, sources, request, false)?.receipt)
+}
+
+pub fn prepare_with_portability(
+    target: &Mutex<Store>,
+    sources: &ProjectStorageRouter,
+    request: &Request,
+) -> Result<PrepareReply> {
+    prepare_inner(target, sources, request, true)
+}
+
+fn prepare_inner(
+    target: &Mutex<Store>,
+    sources: &ProjectStorageRouter,
+    request: &Request,
+    check_portability: bool,
+) -> Result<PrepareReply> {
     ensure!(
         [
             &request.request_id,
@@ -127,7 +157,10 @@ pub fn prepare(
             .map_err(|_| anyhow::anyhow!("项目数据库锁不可用"))?;
         validate_target(&store, &request.target_project_id)?;
         if let Some(receipt) = receipt::replay(&store, &preparation_id, &request_digest)? {
-            return Ok(receipt);
+            return Ok(PrepareReply {
+                receipt,
+                portability_notes: Vec::new(),
+            });
         }
     }
     // Never hold the target database while resolving or reading the source database.
@@ -150,6 +183,16 @@ pub fn prepare(
         "IMPORT_SOURCE_CHANGED: inspect again"
     );
     object_import_content::verify(source.root(), &selection.versions)?;
+    let mut portability_notes = if check_portability {
+        portability::collect(
+            source.root(),
+            &selection.versions,
+            &request.object_id,
+            &accepted_version_id,
+        )
+    } else {
+        Vec::new()
+    };
     let prepared = Preparation {
         schema_version: 1,
         preparation_id,
@@ -170,7 +213,14 @@ pub fn prepare(
         .lock()
         .map_err(|_| anyhow::anyhow!("项目数据库锁不可用"))?;
     validate_target(&store, &request.target_project_id)?;
-    receipt::persist(&mut store, prepared)
+    let (receipt, inserted) = receipt::persist(&mut store, prepared)?;
+    if !inserted {
+        portability_notes.clear();
+    }
+    Ok(PrepareReply {
+        receipt,
+        portability_notes,
+    })
 }
 
 fn validate_target(store: &Store, project_id: &str) -> Result<()> {

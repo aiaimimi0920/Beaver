@@ -145,37 +145,69 @@ impl Store {
         crate::framework_operations::recover(self)?;
         crate::asset_task::recover_all(self)?;
         self.transaction(|connection| {
-            let mut statement =
-                connection.prepare("SELECT id,value FROM entities WHERE kind='task'")?;
-            let rows = statement.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            let tasks = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut count = 0;
-            for (id, json) in tasks {
-                let mut task: Value = serde_json::from_str(&json)?;
-                if task["status"] == "waitingChildren" {
+            struct Update {
+                id: String,
+                value: Box<str>,
+                interrupted: bool,
+            }
+
+            fn prepare_update(id: String, value: &str) -> Result<Option<Update>> {
+                let mut task: Value = serde_json::from_str(value)?;
+                let (value, interrupted) = if task["status"] == "waitingChildren" {
                     task["planPaused"] = Value::Bool(true);
-                    connection.execute(
-                        "UPDATE entities SET value=? WHERE kind='task' AND id=?",
-                        params![task.to_string(), id],
-                    )?;
-                }
-                if matches!(
+                    (task.to_string(), false)
+                } else if matches!(
                     task.get("status").and_then(Value::as_str),
                     Some("running" | "queued")
                 ) {
                     task["status"] = Value::String("interrupted".into());
                     task["error"] =
                         Value::String("应用退出或执行进程中断，可继续已有任务。".into());
-                    connection.execute(
-                        "UPDATE entities SET value=? WHERE kind='task' AND id=?",
-                        params![serde_json::to_string(&task)?, id],
-                    )?;
-                    count += 1;
+                    (serde_json::to_string(&task)?, true)
+                } else {
+                    return Ok(None);
+                };
+                Ok(Some(Update {
+                    id,
+                    value: value.into_boxed_str(),
+                    interrupted,
+                }))
+            }
+
+            let mut updates = Vec::new();
+            let mut task_error = None;
+            {
+                let mut statement =
+                    connection.prepare("SELECT id,value FROM entities WHERE kind='task'")?;
+                let rows = statement.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (id, value) = row?;
+                    // SQL row conversion used to complete before any task was
+                    // applied. Preserve its error priority without retaining
+                    // every completed task's raw JSON.
+                    if task_error.is_none() {
+                        match prepare_update(id, &value) {
+                            Ok(Some(update)) => updates.push(update),
+                            Ok(None) => {}
+                            Err(error) => task_error = Some(error),
+                        }
+                    }
                 }
             }
-            Ok(count)
+
+            let mut count = 0;
+            for update in updates {
+                connection.execute(
+                    "UPDATE entities SET value=? WHERE kind='task' AND id=?",
+                    params![&*update.value, update.id],
+                )?;
+                count += usize::from(update.interrupted);
+            }
+            // Apply the preceding updates first so their SQL errors keep
+            // precedence; any failure rolls back this entire task transaction.
+            task_error.map_or(Ok(count), Err)
         })
     }
 }
@@ -241,3 +273,7 @@ mod tests {
 #[cfg(test)]
 #[path = "store_event_write_tests.rs"]
 mod event_write_tests;
+
+#[cfg(test)]
+#[path = "store_task_recovery_tests.rs"]
+mod task_recovery_tests;

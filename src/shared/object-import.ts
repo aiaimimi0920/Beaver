@@ -163,6 +163,16 @@ const receiptSchema = z.object({
   acceptedVersionId: id,
   sourceDigest: digest,
   readyToCommit: z.literal(false),
+  portabilityNotes: z
+    .array(
+      z.object({
+        modelPath: z.string().min(1).max(2000),
+        bufferPath: z.string().min(1).max(2000),
+      }),
+    )
+    .max(16)
+    .optional()
+    .catch(undefined),
 });
 export type ImportPreparationReceipt = z.infer<typeof receiptSchema>;
 

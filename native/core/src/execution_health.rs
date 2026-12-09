@@ -90,9 +90,11 @@ impl Health {
         self.retries = self.retries.saturating_add(1);
     }
 
-    pub fn next_turn(&mut self) {
+    /// Start a fresh idle window only for a confirmed, durable new turn.
+    pub fn confirmed_next_turn(&mut self) {
         self.tools.clear();
         self.compacting = false;
+        self.progress();
     }
 
     pub fn warning(&mut self) -> bool {
@@ -183,5 +185,33 @@ mod tests {
         );
         assert!(!health.stalled());
         assert!(!health.snapshot().to_string().contains("still working"));
+    }
+
+    #[test]
+    fn confirmed_next_turn_resets_only_the_idle_budget() {
+        let limits = IdleLimits::default();
+        let mut health = Health::new(limits);
+        health.observe(
+            "item/started",
+            &json!({"item":{"id":"old-tool","type":"commandExecution"}}),
+        );
+        health.compacting = true;
+        health.last_progress = Instant::now() - limits.pause_after;
+        health.retry();
+        assert!(!health.stalled(), "the old tool still owns work");
+
+        health.confirmed_next_turn();
+        let snapshot = health.snapshot();
+        assert_eq!(snapshot["phase"], "model");
+        assert_eq!(snapshot["activeTools"], 0);
+        assert_eq!(snapshot["retries"], 1);
+        assert!(!health.warning());
+        assert!(!health.stalled());
+
+        // A merely reported provider retry cannot extend the new idle budget.
+        health.last_progress = Instant::now() - limits.pause_after;
+        health.retry();
+        assert!(health.warning());
+        assert!(health.stalled());
     }
 }

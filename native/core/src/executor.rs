@@ -20,6 +20,10 @@ use tokio::{
 #[path = "executor_delivery_probe.rs"]
 mod delivery_probe;
 
+#[cfg(test)]
+#[path = "executor_recovery_health_tests.rs"]
+mod recovery_health_tests;
+
 pub enum Control {
     Interrupt,
     Steer {
@@ -421,11 +425,11 @@ impl Execution {
                                         feedback = asset.map(asset_agent::FeedbackNoticeWatch::new);
                                         recovery_attempts += 1;
                                         health.retry();
-                                        health.next_turn();
                                         self.event("recovery", "已确认本轮因临时连接故障结束；自动恢复 1/1。先检查已有结果，不重放成功操作。")?;
                                         let Some(next) = stage(rpc.request("turn/start", json!({"threadId":thread_id,"cwd":workspace,"input":[{"type":"text","text":"上轮连接故障已结束。先检查已有文件和操作结果，再从未完成处继续；不要重放已成功操作。若仍失败，请明确报告。","text_elements":[]}]})), controls).await? else { return Ok(Outcome::Interrupted); };
                                         turn_id = next["turn"]["id"].as_str().filter(|id|!id.is_empty()).ok_or("恢复未返回轮次标识")?.to_owned();
                                         self.update(&[("turnId",json!(turn_id)),("automaticRetries",json!(recovery_attempts))])?;
+                                        health.confirmed_next_turn();
                                         continue;
                                     }
                                     return Ok(match params["turn"]["status"].as_str() {

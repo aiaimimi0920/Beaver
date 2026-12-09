@@ -47,6 +47,10 @@ export function ObjectImportDialog({
           : "object_import_preparation:") + receipt.preparationId,
     };
   }, [state.receipt]);
+  const portabilityNotes =
+    state.receipt && "sourceObjectId" in state.receipt
+      ? state.receipt.portabilityNotes
+      : undefined;
   const version = session.selectedVersion;
   const contents = version?.manifest?.files ?? [];
   const fileSnapshot = state.fileSnapshot;
@@ -367,6 +371,22 @@ export function ObjectImportDialog({
             。请在下方历史中查看提交状态。
           </p>
         )}
+        {portabilityNotes?.length ? (
+          <aside role="note" aria-label="本次导入的可移植性提示">
+            <p>本次冻结导入不会带走以下模型使用的几何文件：</p>
+            <ul>
+              {portabilityNotes.map(({ modelPath, bufferPath }) => (
+                <li key={JSON.stringify([modelPath, bufferPath])}>
+                  <code>{modelPath}</code> → <code>{bufferPath}</code>
+                </li>
+              ))}
+            </ul>
+            <p>
+              若要随对象带走这些文件，请在来源对象中包含它们，或固定持有它们的依赖版本，再重新准备。
+              也可继续导入为待验证。本提示不检查目标项目已有文件。
+            </p>
+          </aside>
+        ) : null}
         {state.error && <p role="alert">{state.error}</p>}
       </form>
       <ObjectImportHistoryPanel

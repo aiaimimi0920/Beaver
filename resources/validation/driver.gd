@@ -167,8 +167,7 @@ func execute_step(step: Dictionary) -> String:
 			var node := get_node_or_null(NodePath(step.node))
 			if not node is Control or not node.is_visible_in_tree():
 				return "Click requires a visible Control: " + str(step.node)
-			var canvas_position: Vector2 = node.get_global_transform_with_canvas() * (node.size / 2)
-			var location: Vector2 = get_viewport().get_final_transform() * canvas_position
+			var location := click_location(node)
 			var motion := InputEventMouseMotion.new()
 			motion.position = location
 			Input.parse_input_event(motion)
@@ -199,6 +198,28 @@ func execute_step(step: Dictionary) -> String:
 		_:
 			error = "Unknown flow step"
 	return error
+
+
+func click_location(node: Control) -> Vector2:
+	var canvas_position: Vector2 = node.get_global_transform_with_canvas() * (node.size / 2)
+	var root_viewport := get_viewport()
+	var target := node.get_viewport()
+	if target != root_viewport and is_embedded_in(target, root_viewport):
+		# Normalize into the validation viewport before its existing input
+		# transform. Let Godot route the event through visible UI and overlays.
+		var screen_position := target.get_screen_transform() * canvas_position
+		canvas_position = root_viewport.get_screen_transform().affine_inverse() * screen_position
+	return root_viewport.get_final_transform() * canvas_position
+
+
+func is_embedded_in(view: Viewport, root_viewport: Viewport) -> bool:
+	var viewport := view
+	while viewport is SubViewport:
+		var container := viewport.get_parent()
+		if not container is SubViewportContainer or not container.is_visible_in_tree():
+			return false
+		viewport = container.get_viewport()
+	return viewport == root_viewport
 
 
 func finish(success: bool) -> void:
