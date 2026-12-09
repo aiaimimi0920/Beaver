@@ -121,6 +121,10 @@ pub(crate) async fn call(
         let id = input["id"].as_str().ok_or("缺少任务标识")?.to_owned();
         let text = input["text"].as_str().ok_or("缺少补充要求")?.to_owned();
         let fresh_context = input["freshContext"].as_bool().unwrap_or(false);
+        let steer_only = match input.get("steerOnly") {
+            Some(value) => value.as_bool().ok_or("steerOnly 必须为布尔值")?,
+            None => false,
+        };
         let handles = task_runtime_handles(
             &state.project_storage,
             state.store.clone(),
@@ -136,8 +140,14 @@ pub(crate) async fn call(
             if backend.closing.load(Ordering::SeqCst) {
                 return Err("应用正在退出".into());
             }
-            beaver_core::task_actions::continue_task(&mut store, &task_id, &addition, fresh_context)
-                .map_err(|error| error.to_string())
+            beaver_core::task_actions::continue_with_intent(
+                &mut store,
+                &task_id,
+                &addition,
+                fresh_context,
+                steer_only,
+            )
+            .map_err(|error| error.to_string())
         })
         .await
         .map_err(|error| error.to_string())??;

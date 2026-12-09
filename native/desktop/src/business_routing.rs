@@ -1,3 +1,4 @@
+use crate::game_storage::ExportVerification;
 use beaver_core::{files::Files, store::Store};
 use serde_json::Value;
 use std::{
@@ -189,29 +190,12 @@ fn project_id_for_method(method: &str, input: &Value) -> Option<String> {
                 | "game.play"
                 | "game.presets"
                 | "game.export"
-                | "game.verifyExport"
         );
     project_scoped
         .then(|| input["id"].as_str())
         .flatten()
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
-}
-
-fn export_path_project_id(
-    router: &beaver_core::project_storage_router::ProjectStorageRouter,
-    host_store: Arc<Mutex<Store>>,
-    method: &str,
-    input: &Value,
-) -> Result<Option<String>, String> {
-    if method != "game.verifyExport" {
-        return Ok(None);
-    }
-    let Some(path) = input["path"].as_str().filter(|path| !path.is_empty()) else {
-        return Ok(None);
-    };
-    crate::game_storage::project_id_for_export_path(router, host_store, path)
-        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn call_log_context(
@@ -295,15 +279,14 @@ pub(crate) fn call_log_context(
             project_id: explicit_project_id,
         });
     }
-    let export_project_id = export_path_project_id(router, host_store.clone(), method, input)?;
-    if let (Some(explicit), Some(export_project)) =
-        (explicit_project_id.as_deref(), export_project_id.as_deref())
-    {
-        if explicit != export_project {
-            return Err("项目与导出路径归属不一致".into());
-        }
-    }
-    let explicit_project_id = explicit_project_id.or(export_project_id);
+    let explicit_project_id = if method == "game.verifyExport" {
+        ExportVerification::from_input(input)
+            .and_then(|request| request.resolve(router, &host_store))
+            .map_err(|error| format!("{error:#}"))?
+            .map(|selection| selection.project_id)
+    } else {
+        explicit_project_id
+    };
 
     if let Some(task_id) = task_id.clone() {
         match task_runtime_handles(router, host_store.clone(), host_root, &task_id) {

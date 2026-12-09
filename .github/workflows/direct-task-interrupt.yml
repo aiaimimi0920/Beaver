@@ -5,6 +5,8 @@ on:
       - "src/direct/**"
       - "tests/direct-interrupt.test.ts"
       - "tests/direct-display.test.ts"
+      - "src/ui/object-tasks/**"
+      - "tests/object-task-disposition-interrupt.test.ts"
       - "package.json"
       - "package-lock.json"
       - ".github/workflows/direct-task-interrupt.yml"
@@ -14,6 +16,8 @@ on:
       - "src/direct/**"
       - "tests/direct-interrupt.test.ts"
       - "tests/direct-display.test.ts"
+      - "src/ui/object-tasks/**"
+      - "tests/object-task-disposition-interrupt.test.ts"
       - "package.json"
       - "package-lock.json"
       - ".github/workflows/direct-task-interrupt.yml"
@@ -31,4 +35,5 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: node --check src/direct/renderer.js
-      - run: node --import tsx --test tests/direct-interrupt.test.ts tests/direct-display.test.ts
+      - run: node --test src/direct/steer.test.cjs
+      - run: node --import tsx --test tests/direct-interrupt.test.ts tests/direct-display.test.ts tests/object-task-disposition-interrupt.test.ts

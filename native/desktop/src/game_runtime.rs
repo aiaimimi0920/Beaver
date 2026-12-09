@@ -1,12 +1,16 @@
-use crate::{game_storage::GameStorage, Backend};
+use crate::{
+    game_storage::{ExportVerification, GameStorage},
+    Backend,
+};
 use anyhow::{bail, ensure, Context, Result};
 use beaver_core::{
-    export_bundle, game_export, journal::Journal, preferences, process, tools, validation,
+    export_bundle, game_export, journal::Journal, preferences, process,
+    project_storage_router::ProjectStorageRouter, store::Store, tools, validation,
 };
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
+    sync::{atomic::Ordering, Arc, Mutex},
     time::Duration,
 };
 
@@ -66,17 +70,16 @@ pub fn prepare_play(backend: &Backend, input: Value) -> Result<(PathBuf, PathBuf
 }
 
 pub fn call(backend: &Backend, method: &str, input: Value) -> Result<Value, String> {
+    if method == "game.verifyExport" {
+        if backend.closing.load(Ordering::SeqCst) {
+            return Err("应用正在退出".into());
+        }
+        return verify_export(&backend.project_storage, &backend.store, &input);
+    }
     let mut authorized: Option<validation::model::Release> = None;
-    let mut result = (|| -> Result<Value> {
+    let result = (|| -> Result<Value> {
         if backend.closing.load(Ordering::SeqCst) {
             bail!("应用正在退出");
-        }
-        if method == "game.verifyExport" {
-            let path = input["path"]
-                .as_str()
-                .filter(|s| !s.is_empty() && s.encode_utf16().count() <= 2000)
-                .context("导出目录无效")?;
-            return export_bundle::verify(Path::new(path));
         }
         let id = input["id"].as_str().context("缺少项目标识")?;
         let purpose = input["purpose"].as_str().unwrap_or("internal");
@@ -165,17 +168,11 @@ pub fn call(backend: &Backend, method: &str, input: Value) -> Result<Value, Stri
         game_export::execute(job, &godot, &backend.closing)
     })()
     .map_err(|error| error.to_string());
-    if matches!(method, "game.export" | "game.verifyExport") {
-        let storage = if let Some(id) = input["id"].as_str() {
-            Some(GameStorage::for_project(backend, id).map_err(|error| error.to_string())?)
-        } else if let Some(path) = input["path"].as_str() {
-            GameStorage::for_export_path(backend, path).map_err(|error| error.to_string())?
-        } else {
-            None
-        };
-        let Some(storage) = storage else {
+    if method == "game.export" {
+        let Some(id) = input["id"].as_str() else {
             return result;
         };
+        let storage = GameStorage::for_project(backend, id).map_err(|error| error.to_string())?;
         let mut store = storage.store.lock().map_err(|_| "项目数据库锁不可用")?;
         if let Some(release) = authorized {
             let mut current: validation::model::Release =
@@ -192,17 +189,9 @@ pub fn call(backend: &Backend, method: &str, input: Value) -> Result<Value, Stri
                 .map_err(|error| error.to_string())?;
         }
         let mut project = storage.project.clone();
-        if method == "game.verifyExport" {
-            project["delivery"] = beaver_core::export_receipt::verification(
-                &project["delivery"],
-                input["path"].as_str().unwrap_or(""),
-                &mut result,
-            );
-        } else {
-            project["delivery"] = game_export::delivery_record(&result);
-            if let Ok(value) = &result {
-                project["delivery"]["validation"] = value["validation"].clone();
-            }
+        project["delivery"] = game_export::delivery_record(&result);
+        if let Ok(value) = &result {
+            project["delivery"]["validation"] = value["validation"].clone();
         }
         store
             .put("project", &storage.project_id, &project)
@@ -210,3 +199,26 @@ pub fn call(backend: &Backend, method: &str, input: Value) -> Result<Value, Stri
     }
     result
 }
+
+fn verify_export(
+    router: &ProjectStorageRouter,
+    host_store: &Arc<Mutex<Store>>,
+    input: &Value,
+) -> Result<Value, String> {
+    let request = ExportVerification::from_input(input).map_err(|error| error.to_string())?;
+    let selection = request
+        .resolve(router, host_store)
+        .map_err(|error| format!("{error:#}"))?;
+    let mut result =
+        export_bundle::verify(Path::new(request.path)).map_err(|error| error.to_string());
+    if let Some(selection) = selection {
+        selection
+            .record_verification(router, host_store, request.path, &mut result)
+            .map_err(|error| error.to_string())?;
+    }
+    result
+}
+
+#[cfg(test)]
+#[path = "game_export_verification_tests.rs"]
+mod export_verification_tests;

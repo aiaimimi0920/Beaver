@@ -72,6 +72,19 @@ async fn real_scheduler_fails_without_provider_in_project_store_only() -> Result
         )
         .await
         .is_err());
+    let refused = host
+        .call(
+            "task.continue",
+            json!({"id":task["id"],"text":"A late steer, not a retry","steerOnly":true}),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("未重新排队"));
+    assert_eq!(terminal(&host, &task["id"]).await?, finished);
+    assert_eq!(
+        host.call("task.events", json!({"id":task["id"]})).await?,
+        events
+    );
     host.call("task.continue", json!({"id":task["id"],"text":"Retry"}))
         .await?;
     assert_eq!(terminal(&host, &task["id"]).await?["status"], "failed");

@@ -221,11 +221,24 @@ $("steer").onclick = () =>
     const id = $("task").value;
     const text = $("goal").value.trim();
     if (!id || !text) throw Error("请选择运行中的任务并填写补充内容");
-    const current = await window.beaver.call("state");
-    const task = current.tasks.find((item) => item.id === id);
-    if (!task || task.status !== "running")
-      throw Error("只有运行中的任务可发送补充；先确认中止或继续操作已返回");
-    return window.beaver.call("task.continue", { id, text, freshContext: false });
+    try {
+      return await window.beaver.call("task.continue", {
+        id,
+        text,
+        steerOnly: true,
+      });
+    } catch (error) {
+      if (
+        String(error.message).includes(
+          "External execution accepts updates through its explicit run contract",
+        )
+      ) {
+        throw Error(
+          "当前是外部执行阶段，不能实时接收补充。这段文字未发送；可在本地集成验收时发送，或先中止任务，再通过任务对话补充并继续。",
+        );
+      }
+      throw error;
+    }
   }).catch(() => {});
 $("withdraw").onclick = () =>
   action(async () => {

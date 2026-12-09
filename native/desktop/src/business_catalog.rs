@@ -65,7 +65,7 @@ pub fn tools() -> Vec<Value> {
         ("task.dialogueRollback", "Create a task to revise or undo prior work through dialogue.", "id:s,text:s", "", false),
         ("task.direction", "Set task direction.", "id:s,direction:s", "", false),
         ("task.withdrawSupplement", "Withdraw only an unexecuted unchanged integration supplement, retaining history and requiring real integration validation.", "id:s,parentId:s,reason:s", "", false),
-        ("task.continue", "Continue a stopped task or steer running work. freshContext starts a new AI session for failed/interrupted tasks while retaining workspace, history and rollback baseline. Poll state/events.", "id:s,text:s", "freshContext:b", false),
+        ("task.continue", "Continue a stopped task or steer running work. Set steerOnly to reject stopped tasks without requeueing; it requires nonempty text and cannot be combined with freshContext. freshContext starts a new AI session for failed/interrupted tasks while retaining workspace, history and rollback baseline. Poll state/events.", "id:s,text:s", "freshContext:b,steerOnly:b", false),
         ("task.interrupt", "Interrupt task execution, preserving history and working files.", "id:s", "", false),
         ("task.answer", "Answer pending questions. Optional automatic lists IDs explicitly filled using the current policy and exact recommended labels.", "id:s,questionId:s,answers:o", "automatic:a", false),
         ("objectTaskPlanning.start", "Start a read-only Codex planning round for the current object-task draft. It may ask questions or submit a proposal; it never executes tasks.", "projectId:s,requestId:s,draftId:s,expectedDraftRevision:i,expectedPlanRevision:i,goal:s,acceptance:s,askRatio:i", "", false),
@@ -98,7 +98,7 @@ pub fn tools() -> Vec<Value> {
         ("game.play", "Launch a registered project in Godot on the host desktop.", "id:s", "", false),
         ("game.presets", "List export presets for a project.", "id:s", "", true),
         ("game.export", "Export a project; formal exports require an exact green release candidate. Internal exports remain available for development.", "id:s,destination:s,preset:s", "purpose:s,releaseCheckId:s,snapshotId:s,scopeId:s", false),
-        ("game.verifyExport", "Verify an exported bundle and record the matching project's delivery status.", "path:s", "", false),
+        ("game.verifyExport", "Verify an exported bundle. With projectId, require that project's recorded delivery path and record the result there. Path-only calls retain automatic owner discovery.", "path:s", "projectId:s", false),
         ("game.prepareTemplates", "Prepare matching editor-sibling templates, or official stable templates for an official editor.", "", "", false),
         ("game.importTemplates", "Import a trusted local Godot template archive without a file picker.", "path:s", "", false),
         ("game.cancelTemplates", "Cancel export template preparation.", "", "", false),
@@ -341,7 +341,7 @@ mod tests {
         assert!(validate("task.retryMerge", &json!({"id":"t","force":true})).is_err());
     }
     #[test]
-    fn fresh_context_is_an_explicit_boolean_option() {
+    fn continuation_options_require_explicit_booleans() {
         assert!(validate("task.continue", &json!({"id":"t","text":""})).is_ok());
         assert!(validate(
             "task.continue",
@@ -351,6 +351,16 @@ mod tests {
         assert!(validate(
             "task.continue",
             &json!({"id":"t","text":"","freshContext":"true"})
+        )
+        .is_err());
+        assert!(validate(
+            "task.continue",
+            &json!({"id":"t","text":"update","steerOnly":true})
+        )
+        .is_ok());
+        assert!(validate(
+            "task.continue",
+            &json!({"id":"t","text":"update","steerOnly":"true"})
         )
         .is_err());
     }

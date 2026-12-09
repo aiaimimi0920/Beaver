@@ -20,6 +20,7 @@ import { Tasks } from "../core/tasks";
 import { Projects } from "../core/projects";
 import { Games } from "../core/game";
 import { Api } from "./api";
+import { dispatchLegacyCall } from "./legacy-task-steering";
 import { windowCommands } from "../shared/window";
 
 if (process.env.BEAVER_DATA_DIR)
@@ -120,7 +121,7 @@ else {
               input: z.unknown().optional(),
             })
             .parse(request);
-          const operation = api!.call(r.method, r.input);
+          const operation = dispatchLegacyCall(api!, r.method, r.input);
           requests.add(operation);
           let value: unknown;
           try {

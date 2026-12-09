@@ -89,11 +89,12 @@ pub async fn control(host: Arc<Host>, method: &str, input: Value) -> Result<Valu
             let mut store = handle
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Project store lock unavailable"))?;
-            task_actions::continue_task(
+            task_actions::continue_with_intent(
                 &mut store,
                 &id,
                 text,
                 input["freshContext"].as_bool().unwrap_or(false),
+                input["steerOnly"].as_bool().unwrap_or(false),
             )?
         };
         if steer {

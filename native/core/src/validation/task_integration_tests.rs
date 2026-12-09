@@ -97,6 +97,13 @@ fn late_user_instructions_survive_validation_and_prevent_premature_merge() -> Re
     let workspace = delivery(&fixture, true)?;
     let before = fs::read(fixture.project.join("game.gd"))?;
     for text in ["Keep the button visible", "Preserve the default value"] {
+        assert!(crate::task_actions::continue_with_intent(
+            &mut fixture.store,
+            "t",
+            text,
+            false,
+            true
+        )?);
         task_control::steer(&mut fixture.store, "t", text)?;
     }
     let task = finish(&mut fixture)?;

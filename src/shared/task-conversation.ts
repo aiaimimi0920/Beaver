@@ -1,5 +1,20 @@
-import type { TaskEvent } from "./types";
+import type { Task, TaskEvent } from "./types";
 import { z } from "zod";
+
+/** Match the action displayed in the composer; never turn a late live note into a restart. */
+export async function submitContinuation(
+  task: Pick<Task, "id" | "status">,
+  text: string,
+  send: (method: string, input: unknown) => Promise<unknown>,
+  clearDraft: () => void,
+): Promise<void> {
+  const input =
+    task.status === "running"
+      ? { id: task.id, text, steerOnly: true }
+      : { id: task.id, text };
+  await send("task.continue", input);
+  clearDraft();
+}
 
 const healthSchema = z.object({
   phase: z.enum(["model", "tool", "compacting", "finishing"]),

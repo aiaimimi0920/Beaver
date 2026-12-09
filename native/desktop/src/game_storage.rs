@@ -1,8 +1,8 @@
 use crate::{project_runtime_lifecycle, Backend};
 use anyhow::{ensure, Context, Result};
 use beaver_core::{
-    files::Files, project_runtime::ProjectRuntime, project_storage_router::ProjectStorageRouter,
-    store::Store,
+    export_receipt, files::Files, project_runtime::ProjectRuntime,
+    project_storage_router::ProjectStorageRouter, project_work_gate::ProjectWorkGate, store::Store,
 };
 use serde_json::Value;
 use std::{
@@ -33,21 +33,6 @@ impl GameStorage {
         Self::from_registered(backend, project_id, registered, root)
     }
 
-    pub(crate) fn for_export_path(backend: &Backend, export_path: &str) -> Result<Option<Self>> {
-        let Some(selection) =
-            select_export_storage(&backend.project_storage, backend.store.clone(), export_path)?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(Self::from_parts(
-            backend,
-            selection.project_id,
-            selection.project,
-            selection.root,
-            selection.runtime,
-        )?))
-    }
-
     fn from_registered(
         backend: &Backend,
         project_id: &str,
@@ -62,12 +47,7 @@ impl GameStorage {
         });
         let runtime = runtime.transpose()?;
         let (project, root) = if let Some(runtime) = &runtime {
-            let project = runtime
-                .store()
-                .lock()
-                .map_err(|_| anyhow::anyhow!("项目数据库锁不可用"))?
-                .get::<Value>("project", project_id)?
-                .context("项目数据库缺少项目实体")?;
+            let project = runtime_project(runtime)?;
             (project, runtime.project_root().to_path_buf())
         } else {
             (registered, root)
@@ -109,74 +89,134 @@ impl GameStorage {
     }
 }
 
-/// Resolve the project that recorded `export_path` as its delivery without
-/// touching a `Backend`, so call logging can bind to the same store that
-/// `for_export_path` will later write the verification receipt into.
-pub(crate) fn project_id_for_export_path(
-    router: &ProjectStorageRouter,
-    host_store: Arc<Mutex<Store>>,
-    export_path: &str,
-) -> Result<Option<String>> {
-    Ok(select_export_storage(router, host_store, export_path)?
-        .map(|selection| selection.project_id))
+pub(crate) struct ExportVerification<'a> {
+    pub(crate) path: &'a str,
+    project_id: Option<&'a str>,
 }
 
-struct ExportStorageSelection {
-    project_id: String,
+impl<'a> ExportVerification<'a> {
+    pub(crate) fn from_input(input: &'a Value) -> Result<Self> {
+        let path = input["path"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.encode_utf16().count() <= 2000)
+            .context("导出目录无效")?;
+        let scope = |key| {
+            input
+                .get(key)
+                .map(|id| {
+                    id.as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .context("项目标识无效")
+                })
+                .transpose()
+        };
+        let project_id = scope("projectId")?;
+        // The native dispatcher historically accepted `id` as well.
+        let legacy_id = scope("id")?;
+        if let (Some(project_id), Some(legacy_id)) = (project_id, legacy_id) {
+            ensure!(project_id == legacy_id, "项目与请求标识不一致");
+        }
+        Ok(Self {
+            path,
+            project_id: project_id.or(legacy_id),
+        })
+    }
+
+    /// An explicit project is authoritative only for its own recorded delivery.
+    /// Never open unrelated projects or use host fallback for a broken local owner.
+    pub(crate) fn resolve(
+        &self,
+        router: &ProjectStorageRouter,
+        host_store: &Arc<Mutex<Store>>,
+    ) -> Result<Option<ExportStorageSelection>> {
+        if let Some(id) = self.project_id {
+            let selected = registered_export_storage(router, host_store, id)
+                .with_context(|| format!("无法打开导出关联项目：{id}"))?;
+            require_delivery_path(&selected.project, self.path)?;
+            return Ok(Some(selected));
+        }
+        select_export_storage(router, host_store, self.path)
+    }
+}
+
+pub(crate) struct ExportStorageSelection {
+    pub(crate) project_id: String,
     project: Value,
-    root: PathBuf,
     runtime: Option<ProjectRuntime>,
 }
 
+impl ExportStorageSelection {
+    pub(crate) fn record_verification(
+        &self,
+        router: &ProjectStorageRouter,
+        host_store: &Arc<Mutex<Store>>,
+        path: &str,
+        result: &mut Result<Value, String>,
+    ) -> Result<()> {
+        let (store, registration) = match &self.runtime {
+            Some(runtime) => (runtime.store(), router.work_gate(&self.project_id)),
+            None => (host_store.clone(), ProjectWorkGate::default()),
+        };
+        let _registered = registration
+            .acquire()?
+            .context("导出关联项目已注销，未写入校验记录")?;
+        let store = store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("项目数据库锁不可用"))?;
+        // Integrity checking can take time. Do not overwrite a newer export or project edit.
+        let mut project = store
+            .get::<Value>("project", &self.project_id)?
+            .context("项目数据库缺少项目实体")?;
+        ensure!(project["id"] == self.project_id, "项目实体与登记 ID 不一致");
+        require_delivery_path(&project, path)?;
+        ensure!(
+            project["delivery"] == self.project["delivery"],
+            "导出记录在校验期间已变化，请重新校验"
+        );
+        project["delivery"] = export_receipt::verification(&project["delivery"], path, result);
+        store.put("project", &self.project_id, &project)
+    }
+}
+
 fn select_export_storage(
-    router: &beaver_core::project_storage_router::ProjectStorageRouter,
-    host_store: Arc<Mutex<Store>>,
+    router: &ProjectStorageRouter,
+    host_store: &Arc<Mutex<Store>>,
     export_path: &str,
 ) -> Result<Option<ExportStorageSelection>> {
-    let requested = Path::new(export_path);
     for project_id in router.registered_project_ids()? {
-        if let Some((project, root, runtime)) = opened_runtime_project(router, &project_id)? {
-            if project["delivery"]["path"]
-                .as_str()
-                .is_some_and(|previous| same_path(previous, requested))
-            {
-                return Ok(Some(ExportStorageSelection {
-                    project_id,
-                    project,
-                    root,
-                    runtime: Some(runtime),
-                }));
-            }
-            continue;
-        }
-        let registered = host_project(&host_store, &project_id)?;
-        let registered_root = project_root(&registered)?;
-        let local = router.registered_project_uses_local_storage(&project_id)?;
-        let (project, root, runtime) = if local {
-            let runtime = project_runtime_lifecycle::open_registered(router, &project_id)?;
-            let project = runtime
-                .store()
-                .lock()
-                .map_err(|_| anyhow::anyhow!("项目数据库锁不可用"))?
-                .get::<Value>("project", &project_id)?
-                .context("项目数据库缺少项目实体")?;
-            (project, runtime.project_root().to_path_buf(), Some(runtime))
-        } else {
-            (registered, registered_root, None)
-        };
-        if project["delivery"]["path"]
-            .as_str()
-            .is_some_and(|previous| same_path(previous, requested))
-        {
-            return Ok(Some(ExportStorageSelection {
-                project_id,
-                project,
-                root,
-                runtime,
-            }));
+        let selection = registered_export_storage(router, host_store, &project_id)?;
+        if delivery_path_matches(&selection.project, export_path) {
+            return Ok(Some(selection));
         }
     }
     Ok(None)
+}
+
+fn registered_export_storage(
+    router: &ProjectStorageRouter,
+    host_store: &Arc<Mutex<Store>>,
+    project_id: &str,
+) -> Result<ExportStorageSelection> {
+    let registered = host_project(host_store, project_id)?;
+    ensure!(
+        registered["id"] == project_id,
+        "项目登记 key 与内部 ID 不一致"
+    );
+    let (project, runtime) =
+        if let Some((project, _, runtime)) = opened_runtime_project(router, project_id)? {
+            (project, Some(runtime))
+        } else if router.registered_project_uses_local_storage(project_id)? {
+            let runtime = project_runtime_lifecycle::open_registered(router, project_id)?;
+            (runtime_project(&runtime)?, Some(runtime))
+        } else {
+            (registered, None)
+        };
+    ensure!(project["id"] == project_id, "项目实体与登记 ID 不一致");
+    Ok(ExportStorageSelection {
+        project_id: project_id.to_owned(),
+        project,
+        runtime,
+    })
 }
 
 fn opened_runtime_project(
@@ -190,17 +230,21 @@ fn opened_runtime_project(
     else {
         return Ok(None);
     };
-    let project = runtime
-        .store()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("项目数据库锁不可用"))?
-        .get::<Value>("project", project_id)?
-        .context("项目数据库缺少项目实体")?;
+    let project = runtime_project(&runtime)?;
     Ok(Some((
         project,
         runtime.project_root().to_path_buf(),
         runtime,
     )))
+}
+
+fn runtime_project(runtime: &ProjectRuntime) -> Result<Value> {
+    runtime
+        .store()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("项目数据库锁不可用"))?
+        .get("project", runtime.project_id())?
+        .context("项目数据库缺少项目实体")
 }
 
 fn host_project(host_store: &Arc<Mutex<Store>>, project_id: &str) -> Result<Value> {
@@ -224,9 +268,23 @@ fn same_path(left: &str, right: &Path) -> bool {
             .is_some_and(|(a, b)| a == b)
 }
 
+fn delivery_path_matches(project: &Value, path: &str) -> bool {
+    project["delivery"]["path"]
+        .as_str()
+        .is_some_and(|previous| same_path(previous, Path::new(path)))
+}
+
+fn require_delivery_path(project: &Value, path: &str) -> Result<()> {
+    ensure!(
+        delivery_path_matches(project, path),
+        "项目与导出路径归属不一致，请选择该项目已记录的导出目录"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{opened_runtime_project, select_export_storage};
+    use super::{opened_runtime_project, select_export_storage, ExportVerification};
     use beaver_core::{
         project_storage::ProjectStore, project_storage_router::ProjectStorageRouter, store::Store,
     };
@@ -288,11 +346,13 @@ mod tests {
         }
         let router = ProjectStorageRouter::new(host.clone());
 
-        let selection = select_export_storage(&router, host, &second_delivery.to_string_lossy())?
+        let selection = select_export_storage(&router, &host, &second_delivery.to_string_lossy())?
             .expect("matching export path");
         assert_eq!(selection.project_id, "second");
-        assert_eq!(selection.root, fs::canonicalize(&second_root)?);
-        assert!(selection.runtime.is_some());
+        assert_eq!(
+            selection.runtime.expect("project runtime").project_root(),
+            fs::canonicalize(&second_root)?
+        );
         Ok(())
     }
 
@@ -318,9 +378,12 @@ mod tests {
         register(&host, "project-a", &root, &delivery)?;
         let router = ProjectStorageRouter::new(host.clone());
 
-        let selection = select_export_storage(&router, host, &delivery.to_string_lossy())?
+        let selection = select_export_storage(&router, &host, &delivery.to_string_lossy())?
             .expect("matching local export path");
-        assert_eq!(selection.root, fs::canonicalize(&root)?);
+        assert_eq!(
+            selection.runtime.expect("project runtime").project_root(),
+            fs::canonicalize(&root)?
+        );
         assert_eq!(
             selection.project["path"],
             decoy.to_string_lossy().to_string()
@@ -379,16 +442,16 @@ mod tests {
         register(&host, "legacy", &root, &delivery)?;
         let router = ProjectStorageRouter::new(host.clone());
 
-        let selection = select_export_storage(&router, host, &delivery.to_string_lossy())?
+        let selection = select_export_storage(&router, &host, &delivery.to_string_lossy())?
             .expect("matching legacy export path");
         assert_eq!(selection.project_id, "legacy");
-        assert_eq!(selection.root, fs::canonicalize(&root)?);
+        assert_eq!(selection.project["path"], root.to_string_lossy().as_ref());
         assert!(selection.runtime.is_none());
         Ok(())
     }
 
     #[test]
-    fn broken_local_runtime_returns_error_instead_of_host_fallback() -> anyhow::Result<()> {
+    fn broken_local_export_runtime_returns_error_instead_of_host_fallback() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let host = host_store(temp.path())?;
         let root = project_root(temp.path(), "project-a")?;
@@ -404,11 +467,15 @@ mod tests {
         fs::remove_file(root.join(".beaver/project.sqlite"))?;
         let router = ProjectStorageRouter::new(host.clone());
 
-        let error = match select_export_storage(&router, host, &delivery.to_string_lossy()) {
+        let error = match select_export_storage(&router, &host, &delivery.to_string_lossy()) {
             Ok(_) => panic!("broken local runtime must return an error"),
             Err(error) => error.to_string(),
         };
         assert!(!error.is_empty());
+        let scoped = json!({"projectId":"project-a", "path":delivery});
+        assert!(ExportVerification::from_input(&scoped)?
+            .resolve(&router, &host)
+            .is_err());
         Ok(())
     }
 }

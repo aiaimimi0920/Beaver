@@ -106,6 +106,46 @@ fn verify_export_opens_registered_local_project_instead_of_host_fallback() -> an
 }
 
 #[test]
+fn scoped_verify_export_log_ignores_unavailable_unrelated_project() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = project_root(temp.path(), "project-a")?;
+    let delivery = temp.path().join("exports/project-a");
+    initialize_delivery_project(&root, "project-a", &delivery)?;
+    let host = host_store(temp.path())?;
+    register_project(&host, "project-a", &root)?;
+    register_project(&host, "project-b", &temp.path().join("missing-project-b"))?;
+    let router = ProjectStorageRouter::new(host.clone());
+
+    let mut scoped = verify_input(&delivery);
+    scoped["projectId"] = json!("project-a");
+    assert!(crate::business_catalog::validate("game.verifyExport", &scoped).is_ok());
+    let context = call_log_context(
+        &router,
+        host.clone(),
+        temp.path(),
+        "game.verifyExport",
+        &scoped,
+    )
+    .map_err(anyhow::Error::msg)?;
+    assert_eq!(context.project_id.as_deref(), Some("project-a"));
+    assert!(std::sync::Arc::ptr_eq(
+        &context.handles.store,
+        &router.runtime_for_project("project-a")?.store()
+    ));
+    assert!(!std::sync::Arc::ptr_eq(&context.handles.store, &host));
+    // The old path-only request cannot infer ownership across an offline project.
+    assert!(call_log_context(
+        &router,
+        host,
+        temp.path(),
+        "game.verifyExport",
+        &verify_input(&delivery),
+    )
+    .is_err());
+    Ok(())
+}
+
+#[test]
 fn verify_export_rejects_explicit_project_that_does_not_own_the_path() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let root_a = project_root(temp.path(), "project-a")?;

@@ -19,7 +19,7 @@ pub fn validate(method: &str, input: &Value) -> Result<()> {
         "task.create" => ("projectId:s,prompt:s", "executionMode:s,title:s,direction:s,stopConditions:s,references:a,maxMinutes:i,capability:s,askRatio:r,decompose:b,autoAccept:b,assetTask:b,objectFramework:o"),
         "task.answer" => ("id:s,questionId:s,answers:o", "automatic:a"),
         "task.withdrawSupplement" => ("id:s,parentId:s,reason:s", ""),
-        "task.continue" => ("id:s,text:s", "freshContext:b"),
+        "task.continue" => ("id:s,text:s", "freshContext:b,steerOnly:b"),
         "logs.query" => ("", "after:i,limit:i,taskId:s,projectId:s,method:s"),
         "settings.save" => ("settings:o", "keys:o"),
         _ => bail!("Unknown headless method"),

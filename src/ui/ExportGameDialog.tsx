@@ -50,6 +50,7 @@ export function ExportGameDialog({
   );
   const { mutate, busy: mutating } = useValidationMutation(projectId, refresh);
   const working = busy || mutating;
+  const native = "__TAURI__" in window;
   const exportPreset = purpose === "formal" && check ? check.preset : preset;
   useEffect(() => {
     let alive = true;
@@ -215,13 +216,14 @@ export function ExportGameDialog({
         <button onClick={close}>取消</button>
         <button
           disabled={working}
+          title={native ? "选择本项目已记录的导出目录" : undefined}
           onClick={() =>
             void run(async () => {
               const directory = await call<string | null>("chooseDirectory");
               if (!directory) return;
               const result = await call<{ files: number }>(
                 "game.verifyExport",
-                { path: directory },
+                { path: directory, ...(native ? { projectId } : {}) },
               );
               notify({
                 tone: "success",
@@ -230,7 +232,7 @@ export function ExportGameDialog({
             })
           }
         >
-          校验已有导出
+          {native ? "校验本项目导出" : "校验已有导出"}
         </button>
         <button
           className="primary"

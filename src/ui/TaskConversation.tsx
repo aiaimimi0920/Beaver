@@ -6,7 +6,11 @@ import { TaskResources } from "./TaskResources";
 import { call, statusNames, type Run } from "./api";
 import { PagedText } from "./PagedText";
 import { PagedEditor } from "./PagedEditor";
-import { conversationText, executionStatus } from "../shared/task-conversation";
+import {
+  conversationText,
+  executionStatus,
+  submitContinuation,
+} from "../shared/task-conversation";
 import { formatTaskBrief } from "../shared/task-brief";
 import "./task-conversation.css";
 import {
@@ -187,7 +191,7 @@ export function TaskConversation({
       } else if (terminal) {
         const next = await call<Task>("task.followup", { id: task.id, text });
         open(next.id);
-      } else await call("task.continue", { id: task.id, text });
+      } else return submitContinuation(task, text, call, () => setText(""));
       setText("");
     }).finally(() => setBusy(false));
   }

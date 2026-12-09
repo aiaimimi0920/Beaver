@@ -9,6 +9,17 @@ use std::collections::HashSet;
 
 /// Returns true when the live executor must receive a steer request instead.
 pub fn continue_task(store: &mut Store, id: &str, text: &str, fresh_context: bool) -> Result<bool> {
+    continue_with_intent(store, id, text, fresh_context, false)
+}
+
+/// When the user chose live steering, an intervening stop must not turn it into a resume.
+pub fn continue_with_intent(
+    store: &mut Store,
+    id: &str,
+    text: &str,
+    fresh_context: bool,
+    steer_only: bool,
+) -> Result<bool> {
     if text.encode_utf16().count() > 50000 {
         bail!("补充要求过长");
     }
@@ -39,6 +50,15 @@ pub fn continue_task(store: &mut Store, id: &str, text: &str, fresh_context: boo
         "Withdrawn supplement cannot be continued"
     );
     let status = task["status"].as_str().context("任务状态无效")?;
+    if steer_only {
+        anyhow::ensure!(!fresh_context, "运行中补充不能开启新会话");
+        anyhow::ensure!(!text.trim().is_empty(), "缺少运行中任务的补充内容");
+        anyhow::ensure!(
+            status == "running",
+            "任务已不在运行；未发送补充，也未重新排队"
+        );
+        return Ok(true);
+    }
     if fresh_context {
         anyhow::ensure!(
             ["interrupted", "failed"].contains(&status),
@@ -268,6 +288,43 @@ pub(crate) fn accept_with_source(store: &mut Store, id: &str, source: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn strict_steering_cannot_requeue_a_task_after_its_state_changed() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut store = Store::open(temp.path())?;
+        store.put("project", "p", &json!({"id":"p"}))?;
+        let mut task = json!({"id":"t","projectId":"p","status":"running","prompt":"original goal","threadId":"existing"});
+        store.put("task", "t", &task)?;
+        assert!(continue_with_intent(
+            &mut store,
+            "t",
+            "live update",
+            false,
+            true
+        )?);
+        assert!(continue_with_intent(&mut store, "t", " ", false, true).is_err());
+        assert!(continue_with_intent(&mut store, "t", "update", true, true).is_err());
+        assert_eq!(store.get::<Value>("task", "t")?, Some(task.clone()));
+        for state in [
+            "interrupted",
+            "failed",
+            "queued",
+            "waitingChildren",
+            "awaitingInput",
+            "completed",
+        ] {
+            task["status"] = json!(state);
+            task["planPaused"] = json!(true);
+            store.put("task", "t", &task)?;
+            let err =
+                continue_with_intent(&mut store, "t", "stale update", false, true).unwrap_err();
+            assert!(err.to_string().contains("未重新排队"), "{state}: {err}");
+            assert_eq!(store.get::<Value>("task", "t")?, Some(task.clone()));
+        }
+        assert!(store.events("t")?.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn continuation_preserves_context_and_delivery_boundaries() -> Result<()> {
         let temp = tempfile::tempdir()?;
