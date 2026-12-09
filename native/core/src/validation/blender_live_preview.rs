@@ -73,7 +73,7 @@ pub(super) fn execute(
         flow.config.height.to_string(),
         session.into(),
     ];
-    super::live_preview_monitor::execute(&output, session, stop, view, || {
+    super::live_preview_monitor::execute(&output, session, stop, view, None, || {
         let result = process::run_cancellable_env(
             engine,
             &args.iter().map(String::as_str).collect::<Vec<_>>(),

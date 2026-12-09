@@ -37,16 +37,111 @@ fn pick_receipts_accept_engine_numeric_round_trip_and_reject_foreign_frame() -> 
         output.path().join("pick.json"),
         serde_json::to_vec(&foreign)?,
     )?;
-    receive(output.path(), &mut view)?;
+    receive(output.path(), &mut view, None)?;
     assert!(view.frame["picks"].is_null());
     std::fs::write(
         output.path().join("pick.json"),
         serde_json::to_vec(&receipt)?,
     )?;
-    receive(output.path(), &mut view)?;
-    receive(output.path(), &mut view)?;
+    receive(output.path(), &mut view, None)?;
+    receive(output.path(), &mut view, None)?;
     assert_eq!(view.frame["picks"].as_array().unwrap().len(), 1);
     assert_eq!(request(&mut view, &input)?["result"], receipt);
+    Ok(())
+}
+
+#[test]
+fn live_godot_pick_lossless_wire_keeps_exact_coordinates_and_rejects_foreign_receipts() -> Result<()>
+{
+    use super::{
+        live_preview::{Camera, View},
+        live_preview_pick::{receive, request, wire_request},
+    };
+    let output = tempfile::tempdir()?;
+    let receipt_path = output.path().join("pick.json");
+    let write = |value: &Value| -> Result<()> {
+        std::fs::write(&receipt_path, serde_json::to_vec(&value)?)?;
+        Ok(())
+    };
+    let mut view = View {
+        touched: Instant::now(),
+        revision: 7,
+        frozen: true,
+        camera: Camera::default(),
+        width: 960,
+        height: 540,
+        status: "ready".into(),
+        error: None,
+        pick_request: Value::Null,
+        frame: json!({"sessionId":"s","revision":7,"sequence":16,
+            "frozen":true,"sha256":"a".repeat(64),"picking":{"capability":"frozen-static-mesh-ray","triangles":12,"skipped":0}}),
+    };
+    // These derived box coordinates don't round trip through Godot's JSON
+    // number parser/formatter, even with full precision enabled.
+    let x = 0.05_f64 - 0.022;
+    let y = 0.16667_f64 - 0.022;
+    let input = json!({"requestId":"box","revision":7,"sequence":16,"sha256":"a".repeat(64),
+        "point":{"x":0.05,"y":0.16667},
+        "rectangle":{"x":x,"y":y,"width":0.044,"height":0.044}});
+    assert_eq!(request(&mut view, &input)?["status"], "pending");
+    let wire = wire_request(&view.pick_request, Some("project-a"))?;
+    let mut receipt = wire.clone();
+    assert!(receipt.get("point").is_none() && receipt.get("rectangle").is_none());
+    let exact: Value = serde_json::from_str(receipt["exactInput"].as_str().unwrap())?;
+    assert_eq!(exact["projectId"], "project-a");
+    assert_eq!(exact["pick"]["sessionId"], "s");
+    assert_eq!(exact["pick"]["requestId"], "box");
+    receipt["capability"] = json!("frozen-static-mesh-frustum");
+    receipt["hit"] = Value::Null;
+    receipt["nodePaths"] = json!([]);
+    receipt["truncated"] = json!(false);
+    receipt["triangles"] = json!(12);
+    receipt["skipped"] = json!(0);
+
+    let mut missing = receipt.clone();
+    missing.as_object_mut().unwrap().remove("exactInput");
+    write(&missing)?;
+    receive(output.path(), &mut view, Some("project-a"))?;
+    assert!(view.frame["picks"].is_null());
+    for foreign in [
+        json!(null),
+        json!({"not":"a string"}),
+        wire_request(&view.pick_request, Some("project-b"))?["exactInput"].clone(),
+        json!(receipt["exactInput"]
+            .as_str()
+            .unwrap()
+            .replace("0.028000000000000004", "0.028")),
+    ] {
+        assert_ne!(foreign, receipt["exactInput"]);
+        let mut wrong = receipt.clone();
+        wrong["exactInput"] = foreign;
+        write(&wrong)?;
+        receive(output.path(), &mut view, Some("project-a"))?;
+        assert!(view.frame["picks"].is_null());
+    }
+    let mut malformed = receipt.clone();
+    malformed["point"] = json!({"x":0.05,"y":0.16667});
+    write(&malformed)?;
+    assert!(receive(output.path(), &mut view, Some("project-a")).is_err());
+    let mut stale = receipt.clone();
+    stale["sequence"] = json!(15);
+    write(&stale)?;
+    receive(output.path(), &mut view, Some("project-a"))?;
+    assert!(view.frame["picks"].is_null());
+
+    write(&receipt)?;
+    receive(output.path(), &mut view, Some("project-a"))?;
+    let restored = request(&mut view, &input)?["result"].clone();
+    assert!(restored.get("exactInput").is_none());
+    assert_eq!(
+        restored["rectangle"]["x"].as_f64().unwrap().to_bits(),
+        x.to_bits()
+    );
+    assert_eq!(
+        restored["rectangle"]["y"].as_f64().unwrap().to_bits(),
+        y.to_bits()
+    );
+    assert_eq!(restored["point"], view.pick_request["point"]);
     Ok(())
 }
 

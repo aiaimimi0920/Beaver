@@ -51,7 +51,7 @@ pub(super) fn execute(
         .as_ref()
         .context("PREVIEW_FLOW_MISSING")?
         .definition;
-    let config = json!({"sessionId":session,"output":engine_path(&sandbox.output),
+    let config = json!({"sessionId":session,"projectId":run.project_id,"output":engine_path(&sandbox.output),
         "width":flow.config.width,"height":flow.config.height});
     fs::write(runtime.join("config.json"), serde_json::to_vec(&config)?)?;
     let mut overrides = fs::read_to_string(sandbox.project.join("override.cfg"))?;
@@ -59,24 +59,31 @@ pub(super) fn execute(
         serde_json::to_string(&format!("res://{}", super::flow::relative(&flow.entry)?))?));
     fs::write(sandbox.project.join("override.cfg"), overrides)?;
     let resolution = format!("{}x{}", flow.config.width, flow.config.height);
-    super::live_preview_monitor::execute(&sandbox.output, session, stop, view, || {
-        sandbox.import(engine, stop)?;
-        let output = sandbox.execute(
-            engine,
-            &[
-                "--path",
-                ".",
-                "--rendering-method",
-                "gl_compatibility",
-                "--audio-driver",
-                "Dummy",
-                "--resolution",
-                &resolution,
-                "--disable-vsync",
-            ],
-            3600,
-            stop,
-        )?;
-        check_output(&output)
-    })
+    super::live_preview_monitor::execute(
+        &sandbox.output,
+        session,
+        stop,
+        view,
+        Some(&run.project_id),
+        || {
+            sandbox.import(engine, stop)?;
+            let output = sandbox.execute(
+                engine,
+                &[
+                    "--path",
+                    ".",
+                    "--rendering-method",
+                    "gl_compatibility",
+                    "--audio-driver",
+                    "Dummy",
+                    "--resolution",
+                    &resolution,
+                    "--disable-vsync",
+                ],
+                3600,
+                stop,
+            )?;
+            check_output(&output)
+        },
+    )
 }

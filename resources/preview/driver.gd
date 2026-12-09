@@ -199,11 +199,17 @@ func write_record(record: Dictionary) -> void:
 
 
 func process_pick(request: Dictionary) -> void:
-	if request.is_empty() or str(request.requestId) == last_pick:
+	var request_id := str(request.get("requestId", ""))
+	if request_id.is_empty() or request_id == last_pick:
 		return
-	if int(request.sequence) != sequence or int(request.revision) != revision:
+	if int(request.get("sequence", -1)) != sequence or int(request.get("revision", -1)) != revision:
 		return
-	var result := mapped_pick(request)
+	var geometry := exact_geometry(request)
+	if geometry.is_empty():
+		return
+	var result := mapped_pick(geometry)
+	# Echo the canonical input text unchanged. Its original numbers are not
+	# representable in every Godot JSON parse/write round trip.
 	result.merge(request)
 	# JSON.parse_string reads request numbers as floats. Keep receipt IDs integral.
 	result.revision = revision
@@ -215,7 +221,48 @@ func process_pick(request: Dictionary) -> void:
 	file.store_string(JSON.stringify(result))
 	file.close()
 	if DirAccess.rename_absolute(path, config.output + "/pick.json") == OK:
-		last_pick = str(request.requestId)
+		last_pick = request_id
+
+
+func normalized_number(value: Variant) -> bool:
+	return (value is float or value is int) and is_finite(float(value)) and value >= 0 and value <= 1
+
+
+func exact_geometry(request: Dictionary) -> Dictionary:
+	var wire: Variant = request.get("exactInput")
+	if not wire is String or request.has("point") or request.has("rectangle"):
+		return {}
+	var project := str(config.get("projectId", ""))
+	if project.is_empty():
+		return {}
+	var envelope: Variant = JSON.parse_string(wire)
+	if not envelope is Dictionary or envelope.get("projectId") != project:
+		return {}
+	var pick: Variant = envelope.get("pick")
+	if not pick is Dictionary:
+		return {}
+	for key in ["requestId", "sessionId", "revision", "sequence", "sha256"]:
+		if not pick.has(key) or pick[key] != request.get(key):
+			return {}
+	if pick.sessionId != config.sessionId:
+		return {}
+	var point: Variant = pick.get("point")
+	if (
+		not point is Dictionary
+		or not normalized_number(point.get("x"))
+		or not normalized_number(point.get("y"))
+	):
+		return {}
+	if pick.has("rectangle"):
+		var box: Variant = pick.rectangle
+		if not box is Dictionary:
+			return {}
+		for coordinate in ["x", "y", "width", "height"]:
+			if not normalized_number(box.get(coordinate)):
+				return {}
+		if box.width <= 0 or box.height <= 0:
+			return {}
+	return pick
 
 
 func mapped_pick(request: Dictionary) -> Dictionary:

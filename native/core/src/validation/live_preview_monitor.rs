@@ -19,6 +19,7 @@ pub(super) fn execute(
     session: &str,
     stop: &AtomicBool,
     view: &Arc<Mutex<View>>,
+    exact_pick_project: Option<&str>,
     launch: impl FnOnce() -> Result<()> + Send,
 ) -> Result<()> {
     thread::scope(|scope| {
@@ -34,8 +35,12 @@ pub(super) fn execute(
                 if state.touched.elapsed() > Duration::from_secs(15) {
                     stop.store(true, Ordering::SeqCst);
                 }
+                let pick = super::live_preview_pick::wire_request(
+                    &state.pick_request,
+                    exact_pick_project,
+                )?;
                 let next = json!({"revision":state.revision,"camera":state.camera,
-                    "pick": if state.pick_request.is_null() { json!({}) } else { state.pick_request.clone() },
+                    "pick":pick,
                     "frozen":state.frozen,
                     "width":state.width,"height":state.height,
                     "active":state.touched.elapsed() < Duration::from_secs(2)});
@@ -63,7 +68,7 @@ pub(super) fn execute(
                     state.frame = frame;
                     state.status = "ready".into();
                 }
-                super::live_preview_pick::receive(&output, &mut state)?;
+                super::live_preview_pick::receive(&output, &mut state, exact_pick_project)?;
                 Ok(())
             })();
             if let Err(error) = update {

@@ -4,6 +4,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{fs, path::Path, time::Instant};
 
+const EXACT_INPUT: &str = "exactInput";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Point {
@@ -178,6 +180,26 @@ pub(super) fn request(view: &mut View, input: &Value) -> Result<Value> {
     Ok(json!({"status":"pending"}))
 }
 
+fn exact_input(project: &str, request: &Value) -> Result<String> {
+    Ok(serde_json::to_string(
+        &json!({"projectId":project,"pick":request}),
+    )?)
+}
+
+pub(super) fn wire_request(request: &Value, exact_project: Option<&str>) -> Result<Value> {
+    if request.is_null() {
+        return Ok(json!({}));
+    }
+    let mut wire = request.clone();
+    if let Some(project) = exact_project {
+        let fields = wire.as_object_mut().context("PREVIEW_PICK_INVALID")?;
+        fields.remove("point");
+        fields.remove("rectangle");
+        fields.insert(EXACT_INPUT.into(), json!(exact_input(project, request)?));
+    }
+    Ok(wire)
+}
+
 fn matches_request(receipt: &Value, request: &Value) -> bool {
     ["requestId", "sessionId", "revision", "sequence", "sha256"]
         .iter()
@@ -191,7 +213,7 @@ fn matches_request(receipt: &Value, request: &Value) -> bool {
             .all(|key| receipt["rectangle"][key].as_f64() == request["rectangle"][key].as_f64())
 }
 
-pub(super) fn receive(output: &Path, view: &mut View) -> Result<()> {
+pub(super) fn receive(output: &Path, view: &mut View, exact_project: Option<&str>) -> Result<()> {
     if view.pick_request.is_null() {
         return Ok(());
     }
@@ -203,7 +225,25 @@ pub(super) fn receive(output: &Path, view: &mut View) -> Result<()> {
         fs::metadata(&path)?.len() <= 256 * 1024,
         "PREVIEW_PICK_TOO_LARGE"
     );
-    let receipt: Value = serde_json::from_slice(&fs::read(path)?)?;
+    let mut receipt: Value = serde_json::from_slice(&fs::read(path)?)?;
+    if let Some(project) = exact_project {
+        let expected = exact_input(project, &view.pick_request)?;
+        if receipt[EXACT_INPUT].as_str() != Some(expected.as_str()) {
+            return Ok(());
+        }
+        let fields = receipt.as_object_mut().context("PREVIEW_PICK_INVALID")?;
+        ensure!(
+            !fields.contains_key("point") && !fields.contains_key("rectangle"),
+            "PREVIEW_PICK_INVALID"
+        );
+        fields.remove(EXACT_INPUT);
+        // The runner echoes the originating JSON without converting its
+        // numbers; preserve the exact host coordinates in persisted evidence.
+        fields.insert("point".into(), view.pick_request["point"].clone());
+        if let Some(rectangle) = view.pick_request.get("rectangle") {
+            fields.insert("rectangle".into(), rectangle.clone());
+        }
+    }
     if !matches_request(&receipt, &view.pick_request) {
         return Ok(());
     }
