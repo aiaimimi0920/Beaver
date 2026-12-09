@@ -1,9 +1,11 @@
 //! Regions refer to one immutable PNG in the reviewed attempt's output.
 use crate::{
-    object_attempt::Attempt, object_attempt_file as file, project_runtime::ProjectRuntime,
+    frozen_media::{self, MediaType},
+    object_attempt::Attempt,
+    object_attempt_file as file,
+    project_runtime::ProjectRuntime,
 };
 use anyhow::{ensure, Context, Result};
-use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78,7 +80,10 @@ impl Feedback {
 
     pub(crate) fn verify(&self, runtime: &ProjectRuntime, attempt: &Attempt) -> Result<()> {
         self.require_source(attempt)?;
-        self.verify_response(file::read(runtime, &self.file_request(runtime, attempt))?)
+        self.verify_member(file::read_checked_member(
+            runtime,
+            &self.file_request(runtime, attempt),
+        )?)
     }
 
     /// Avoid relocking the store when publication already holds its transaction.
@@ -88,7 +93,7 @@ impl Feedback {
         attempt: &Attempt,
     ) -> Result<()> {
         self.require_source(attempt)?;
-        self.verify_response(file::read_resolved(
+        self.verify_member(file::read_checked_member_resolved(
             runtime,
             &self.file_request(runtime, attempt),
             attempt,
@@ -110,12 +115,12 @@ impl Feedback {
         }
     }
 
-    fn verify_response(&self, response: file::Response) -> Result<()> {
-        let file::Content::Image { mime, base64 } = response.content else {
+    fn verify_member(&self, member: file::CheckedMember) -> Result<()> {
+        let bytes = member.bytes.context("OBJECT_REWORK_IMAGE_UNAVAILABLE")?;
+        let Some(MediaType::Image(mime)) = frozen_media::media_type(&self.path, &bytes) else {
             anyhow::bail!("OBJECT_REWORK_IMAGE_UNAVAILABLE");
         };
         ensure!(mime == "image/png", "OBJECT_REWORK_IMAGE_FORMAT");
-        let bytes = base64::engine::general_purpose::STANDARD.decode(base64)?;
         let mut reader =
             image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
         let mut limits = image::Limits::default();

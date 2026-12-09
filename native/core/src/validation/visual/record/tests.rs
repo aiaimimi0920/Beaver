@@ -137,3 +137,115 @@ fn whole_final_record_has_an_exact_byte_limit() -> Result<()> {
     assert_eq!(source.position(), clean.len() as u64 + 1);
     Ok(())
 }
+
+#[test]
+fn visual_progress_reuses_only_identical_successfully_applied_bytes() -> Result<()> {
+    let (fixture, output, mut run) = setup()?;
+    let mut progress = ProgressReader::default();
+    let path = output.join("record.json");
+    assert!(!progress.collect(&output, &mut run)?);
+    screenshot(&output.join("first.png"), 64)?;
+    let first = frame("first.png", "before:capture");
+    let mut record = json!({"complete":false,"completedSteps":1,"evidence":[first]});
+    write_record(&output, &record)?;
+    let prior = fs::read(&path)?;
+    assert!(progress.collect(&output, &mut run)?);
+    let id = run.evidence[0].id.clone();
+    assert!(!progress.collect(&output, &mut run)?);
+
+    record["completedSteps"] = json!(2);
+    write_record(&output, &record)?;
+    let updated = fs::read(&path)?;
+    assert_eq!(prior.len(), updated.len());
+    assert_ne!(prior, updated);
+    assert!(progress.collect(&output, &mut run)?);
+    assert_eq!(run.completed_steps, 2);
+    assert!(!progress.collect(&output, &mut run)?);
+
+    for invalid in [b"not JSON".as_slice(), b"{}".as_slice()] {
+        fs::write(&path, invalid)?;
+        assert!(progress.collect(&output, &mut run).is_err());
+        assert!(progress.collect(&output, &mut run).is_err());
+        fs::write(&path, &updated)?;
+        assert!(progress.collect(&output, &mut run)?);
+        assert!(!progress.collect(&output, &mut run)?);
+    }
+
+    let staged = output.join("record.saved");
+    fs::rename(&path, &staged)?;
+    // On Windows an open of a directory may fail before the regular-file guard.
+    fs::create_dir(&path)?;
+    assert!(progress.collect(&output, &mut run).is_err());
+    fs::remove_dir(&path)?;
+    assert!(!progress.collect(&output, &mut run)?);
+    fs::rename(&staged, &path)?;
+    assert!(progress.collect(&output, &mut run)?);
+    assert_eq!(run.evidence[0].id, id);
+
+    let mut restarted = fixture.run(run.flow.clone())?;
+    assert!(ProgressReader::default().collect(&output, &mut restarted)?);
+    assert_eq!(restarted.completed_steps, 2);
+    assert_eq!(restarted.evidence.len(), 1);
+    assert_eq!(restarted.evidence[0].sha256, run.evidence[0].sha256);
+    Ok(())
+}
+
+#[test]
+fn visual_progress_retries_asset_verification_and_never_replaces_final_validation() -> Result<()> {
+    let (_fixture, output, mut run) = setup()?;
+    let mut progress = ProgressReader::default();
+    let item = frame("late.png", "before:capture");
+    let mut record = json!({"complete":false,"completedSteps":1,"evidence":[item]});
+    write_record(&output, &record)?;
+    assert!(progress.collect(&output, &mut run).is_err());
+    assert!(progress.collect(&output, &mut run).is_err());
+    assert!(run.evidence.is_empty());
+
+    screenshot(&output.join("late.png"), 64)?;
+    assert!(progress.collect(&output, &mut run)?);
+    assert!(!progress.collect(&output, &mut run)?);
+    record["evidence"][0]["point"] = json!("after:capture");
+    write_record(&output, &record)?;
+    assert!(progress.collect(&output, &mut run)?);
+    assert!(!progress.collect(&output, &mut run)?);
+    assert!(finish(&output, &mut run)
+        .unwrap_err()
+        .to_string()
+        .contains("Final visual record changed a published frame"));
+    assert_eq!(run.evidence[0].point, "before:capture");
+    Ok(())
+}
+
+#[test]
+fn unchanged_progress_preserves_published_asset_verification_boundaries() -> Result<()> {
+    let (fixture, _output, mut run) = setup()?;
+    let output = repository::run_dir(&fixture.files, &run.id)?;
+    fs::create_dir_all(&output)?;
+    let png = output.join("published.png");
+    screenshot(&png, 64)?;
+    write_record(
+        &output,
+        &json!({"complete":false,"completedSteps":1,
+            "evidence":[frame("published.png", "before:capture")]}),
+    )?;
+    let mut progress = ProgressReader::default();
+    assert!(progress.collect(&output, &mut run)?);
+    let receipt = run.evidence[0].clone();
+    assert_eq!(
+        crate::validation::evidence::media_path(&fixture.files, &run, &receipt.id)?,
+        png
+    );
+
+    fs::write(&png, b"replacement bytes")?;
+    collect(&output, &mut run)?;
+    assert!(!progress.collect(&output, &mut run)?);
+    assert_eq!(run.evidence[0].sha256, receipt.sha256);
+    assert!(crate::validation::evidence::media_path(&fixture.files, &run, &receipt.id).is_err());
+
+    fs::remove_file(&png)?;
+    collect(&output, &mut run)?;
+    assert!(!progress.collect(&output, &mut run)?);
+    assert_eq!(run.evidence[0].sha256, receipt.sha256);
+    assert!(crate::validation::evidence::media_path(&fixture.files, &run, &receipt.id).is_err());
+    Ok(())
+}

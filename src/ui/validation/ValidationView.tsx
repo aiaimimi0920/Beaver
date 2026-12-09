@@ -5,6 +5,7 @@ import { Icon } from "../Icon";
 import type { Flow } from "./flow";
 import { FlowEditor } from "./FlowEditor";
 import { FlowList } from "./FlowList";
+import { ValidationFeedbackDrafts } from "./feedback-review-drafts";
 import { ValidationRecords } from "./ValidationRecords";
 import { RunDetail } from "./RunDetail";
 import { ValidationSettings } from "./ValidationSettings";
@@ -57,6 +58,7 @@ export function ValidationView({
     "workbench",
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [feedbackDrafts] = useState(() => new ValidationFeedbackDrafts());
   if (!data)
     return (
       <section className="validation-page">
@@ -247,6 +249,7 @@ export function ValidationView({
                 active={page === "workbench"}
                 tasks={tasks}
                 feedback={data.feedback}
+                feedbackDrafts={feedbackDrafts}
                 mutate={mutate}
                 busy={busy}
                 openRun={openRun}

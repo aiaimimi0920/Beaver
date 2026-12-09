@@ -7,6 +7,11 @@ pub enum Media {
     Audio { mime: String, base64: String },
 }
 
+pub(crate) enum MediaType {
+    Image(&'static str),
+    Audio(&'static str),
+}
+
 fn has_m4a_brand(bytes: &[u8]) -> bool {
     let Some(header) = bytes.first_chunk::<16>() else {
         return false;
@@ -26,7 +31,7 @@ fn has_m4a_brand(bytes: &[u8]) -> bool {
                 .any(|brand| brand == b"M4A "))
 }
 
-pub fn classify(path: &str, bytes: &[u8]) -> Option<Media> {
+pub(crate) fn media_type(path: &str, bytes: &[u8]) -> Option<MediaType> {
     let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
     let (image, mime) = match extension.as_str() {
         "png" => (true, "image/png"),
@@ -40,12 +45,25 @@ pub fn classify(path: &str, bytes: &[u8]) -> Option<Media> {
         "flac" => (false, "audio/flac"),
         _ => return None,
     };
-    let mime = mime.into();
-    let base64 = STANDARD.encode(bytes);
     Some(if image {
-        Media::Image { mime, base64 }
+        MediaType::Image(mime)
     } else {
-        Media::Audio { mime, base64 }
+        MediaType::Audio(mime)
+    })
+}
+
+pub fn classify(path: &str, bytes: &[u8]) -> Option<Media> {
+    let kind = media_type(path, bytes)?;
+    let base64 = STANDARD.encode(bytes);
+    Some(match kind {
+        MediaType::Image(mime) => Media::Image {
+            mime: mime.into(),
+            base64,
+        },
+        MediaType::Audio(mime) => Media::Audio {
+            mime: mime.into(),
+            base64,
+        },
     })
 }
 

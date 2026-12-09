@@ -44,6 +44,46 @@ pub enum Content {
 }
 
 pub fn read(runtime: &ProjectRuntime, request: &Request) -> Result<Response> {
+    let member = read_checked_member(runtime, request)?;
+    let content = if let Some(bytes) = member.bytes {
+        match crate::frozen_media::classify(&request.path, &bytes) {
+            Some(crate::frozen_media::Media::Image { mime, base64 }) => {
+                Content::Image { mime, base64 }
+            }
+            Some(crate::frozen_media::Media::Audio { mime, base64 }) => {
+                Content::Audio { mime, base64 }
+            }
+            None => match String::from_utf8(bytes) {
+                Ok(text)
+                    if !text
+                        .chars()
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) =>
+                {
+                    Content::Text { text }
+                }
+                _ => Content::Binary,
+            },
+        }
+    } else {
+        Content::TooLarge
+    };
+    Ok(Response {
+        request: request.clone(),
+        byte_count: member.byte_count,
+        content,
+    })
+}
+
+pub(crate) struct CheckedMember {
+    byte_count: u64,
+    /// Owned bytes of the verified inline checkpoint; absent for large members.
+    pub(crate) bytes: Option<Vec<u8>>,
+}
+
+pub(crate) fn read_checked_member(
+    runtime: &ProjectRuntime,
+    request: &Request,
+) -> Result<CheckedMember> {
     ensure!(
         request.project_id == runtime.project_id(),
         "PROJECT_RUNTIME_MISMATCH"
@@ -55,15 +95,15 @@ pub fn read(runtime: &ProjectRuntime, request: &Request) -> Result<Response> {
             .map_err(|_| anyhow::anyhow!("attempt file store lock poisoned"))?;
         object_attempt_view::read(&store.connection, &request.project_id, &request.attempt_id)?
     };
-    read_resolved(runtime, request, &attempt)
+    read_checked_member_resolved(runtime, request, &attempt)
 }
 
 /// Use the caller's authoritative record while it already owns the database transaction.
-pub(crate) fn read_resolved(
+pub(crate) fn read_checked_member_resolved(
     runtime: &ProjectRuntime,
     request: &Request,
     attempt: &crate::object_attempt::Attempt,
-) -> Result<Response> {
+) -> Result<CheckedMember> {
     ensure!(
         request.project_id == runtime.project_id(),
         "PROJECT_RUNTIME_MISMATCH"
@@ -93,8 +133,8 @@ pub(crate) fn read_resolved(
         !crate::files::linked(&metadata) && metadata.is_file(),
         "OBJECT_ATTEMPT_FILE_UNSAFE_BLOB"
     );
-    let content = if metadata.len() > INLINE_LIMIT as u64 {
-        Content::TooLarge
+    let bytes = if metadata.len() > INLINE_LIMIT as u64 {
+        None
     } else {
         let mut bytes = Vec::new();
         fs::File::open(&blob)?
@@ -108,28 +148,10 @@ pub(crate) fn read_resolved(
             format!("{:x}", Sha256::digest(&bytes)) == *hash,
             "OBJECT_ATTEMPT_FILE_HASH_MISMATCH"
         );
-        match crate::frozen_media::classify(&request.path, &bytes) {
-            Some(crate::frozen_media::Media::Image { mime, base64 }) => {
-                Content::Image { mime, base64 }
-            }
-            Some(crate::frozen_media::Media::Audio { mime, base64 }) => {
-                Content::Audio { mime, base64 }
-            }
-            None => match String::from_utf8(bytes) {
-                Ok(text)
-                    if !text
-                        .chars()
-                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) =>
-                {
-                    Content::Text { text }
-                }
-                _ => Content::Binary,
-            },
-        }
+        Some(bytes)
     };
-    Ok(Response {
-        request: request.clone(),
+    Ok(CheckedMember {
         byte_count: metadata.len(),
-        content,
+        bytes,
     })
 }

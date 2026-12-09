@@ -7,6 +7,7 @@ use crate::files::safe_path;
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
@@ -18,7 +19,7 @@ use std::{
 // references; cap the entire renderer-owned record, not just individual frames.
 const MAX_RECORD_BYTES: u64 = 128 * 1024 * 1024;
 
-fn read_record(output: &Path) -> Result<Option<Value>> {
+fn record_file(output: &Path) -> Result<Option<File>> {
     let path = safe_path(output, "record.json")?;
     let file = match File::open(path) {
         Ok(file) => file,
@@ -34,10 +35,20 @@ fn read_record(output: &Path) -> Result<Option<Value>> {
         metadata.len() <= MAX_RECORD_BYTES,
         "Visual capture record exceeds size limit"
     );
-    Ok(Some(parse(file, MAX_RECORD_BYTES)?))
+    Ok(Some(file))
+}
+
+fn read_record(output: &Path) -> Result<Option<Value>> {
+    record_file(output)?
+        .map(|file| parse(file, MAX_RECORD_BYTES))
+        .transpose()
 }
 
 fn parse(input: impl Read, byte_limit: u64) -> Result<Value> {
+    deserialize_record(&read_payload(input, byte_limit)?)
+}
+
+fn read_payload(input: impl Read, byte_limit: u64) -> Result<Vec<u8>> {
     let mut bytes = vec![];
     input
         .take(byte_limit.saturating_add(1))
@@ -46,7 +57,11 @@ fn parse(input: impl Read, byte_limit: u64) -> Result<Value> {
         bytes.len() as u64 <= byte_limit,
         "Visual capture record exceeds size limit"
     );
-    Ok(serde_json::from_slice(&bytes).context("Invalid visual capture record")?)
+    Ok(bytes)
+}
+
+fn deserialize_record(bytes: &[u8]) -> Result<Value> {
+    serde_json::from_slice(bytes).context("Invalid visual capture record")
 }
 
 pub(super) fn collect(output: &Path, run: &mut Run) -> Result<()> {
@@ -54,6 +69,32 @@ pub(super) fn collect(output: &Path, run: &mut Run) -> Result<()> {
         apply(output, run, &record, false)?;
     }
     Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct ProgressReader {
+    applied: Option<[u8; 32]>,
+}
+
+impl ProgressReader {
+    /// Returns whether this poll actually parsed and applied a snapshot.
+    pub(super) fn collect(&mut self, output: &Path, run: &mut Run) -> Result<bool> {
+        // Invalidate on missing data or any read, parse, or application error.
+        // The next request or retry then parses even if the old bytes return.
+        let previous = self.applied.take();
+        let Some(file) = record_file(output)? else {
+            return Ok(false);
+        };
+        let bytes = read_payload(file, MAX_RECORD_BYTES)?;
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        let changed = previous != Some(digest);
+        if changed {
+            let record = deserialize_record(&bytes)?;
+            apply(output, run, &record, false)?;
+        }
+        self.applied = Some(digest);
+        Ok(changed)
+    }
 }
 
 /// Read exactly one final record. The caller uses this same value for the

@@ -1,10 +1,17 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import type { Task } from "../../shared/types";
 import { Icon } from "../Icon";
 import { CodeResults } from "./CodeResults";
 import { ConfirmEvidence } from "./ConfirmEvidence";
 import { EvidenceViewer } from "./EvidenceViewer";
 import { FeedbackPanel } from "./FeedbackPanel";
+import {
+  bindFeedbackSelection,
+  feedbackDraftScope,
+  matchingFeedbackSelection,
+  type BoundFeedbackSelection,
+  type ValidationFeedbackDrafts,
+} from "./feedback-review-drafts";
 import { SourcePanel } from "./SourcePanel";
 import {
   label,
@@ -26,6 +33,7 @@ export function RunDetail({
   active = true,
   tasks,
   feedback,
+  feedbackDrafts,
   mutate,
   busy,
   openRun,
@@ -36,13 +44,14 @@ export function RunDetail({
   active?: boolean;
   tasks: Task[];
   feedback: Feedback[];
+  feedbackDrafts: ValidationFeedbackDrafts;
   mutate: Mutate;
   busy: boolean;
   openRun: (id: string) => void;
   openTask: (id: string) => void;
 }) {
   const {
-    data: run,
+    data: reported,
     error,
     refresh,
   } = useValidationQuery<ValidationRun>(
@@ -50,25 +59,52 @@ export function RunDetail({
     { projectId, runId },
     running,
   );
-  const [selection, change] = useState<Selection>({});
+  const [selection, setSelection] = useState<{
+    scope: string;
+    attachment: BoundFeedbackSelection;
+  }>();
   const [confirm, setConfirm] = useState(false);
   const [panel, setPanel] = useState("results");
+  const run =
+    reported?.id === runId && reported.projectId === projectId
+      ? reported
+      : undefined;
+  const scope = run ? feedbackDraftScope(run) : "";
+  // Text changes update the form but do not rerender the evidence viewers.
+  const draftAttachment = useSyncExternalStore(
+    feedbackDrafts.subscribe,
+    () => feedbackDrafts.get(scope)?.attachment,
+    () => undefined,
+  );
   if (!run)
     return (
-      <p className={error ? "validation-error" : "muted"}>
-        {error ?? "正在读取运行…"}
+      <p className={error || reported ? "validation-error" : "muted"}>
+        {error ??
+          (reported ? "运行回执与当前项目或记录不一致。" : "正在读取运行…")}
         <button onClick={refresh}>刷新</button>
       </p>
     );
   const first = run.evidence[0];
-  const selected = selection.evidenceId
-    ? selection
+  const savedAttachment =
+    selection?.scope === scope ? selection.attachment : draftAttachment;
+  const selectedFromAttachment = savedAttachment
+    ? matchingFeedbackSelection(run, savedAttachment)
+    : undefined;
+  const selected: Selection = savedAttachment
+    ? (selectedFromAttachment ?? {})
     : {
         evidenceId: first?.id,
         ...(first?.kind === "video"
           ? { range: [first.start, first.end] as [number, number] }
           : {}),
       };
+  const attachment = savedAttachment ?? bindFeedbackSelection(run, selected);
+  const staleAttachment = selectedFromAttachment === null;
+  const change = (value: Selection) => {
+    const next = bindFeedbackSelection(run, value);
+    setSelection({ scope, attachment: next });
+    feedbackDrafts.changeAttachment(scope, next);
+  };
   const media = run.evidence.find((e) => e.id === selected.evidenceId);
   const refs = [
     ...(run.flow?.definition.references ?? []),
@@ -228,9 +264,12 @@ export function RunDetail({
       </div>
       <div className="validation-result-panel" hidden={panel !== "feedback"}>
         <FeedbackPanel
-          key={run.id}
+          key={scope}
           run={run}
           selection={selected}
+          attachment={attachment}
+          staleAttachment={staleAttachment}
+          drafts={feedbackDrafts}
           change={change}
           tasks={tasks}
           feedback={feedback}

@@ -81,11 +81,12 @@ pub fn execute(
     progress(run);
     let result = thread::scope(|scope| {
         let process = scope.spawn(|| sandbox.execute(engine, &args, 900, cancelled));
+        let mut progress_reader = record::ProgressReader::default();
         while !process.is_finished() {
             thread::sleep(Duration::from_millis(300));
             // record.json is replaced atomically. A transient sharing violation on Windows
             // is retried here; final collection below reports persistent capture errors.
-            if collect(sandbox, run).is_ok() {
+            if progress_reader.collect(&sandbox.output, run).is_ok() {
                 progress(run);
             }
         }

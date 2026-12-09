@@ -122,6 +122,95 @@ fn image_source_and_geometry_reject_before_journaling() -> Result<()> {
 }
 
 #[test]
+fn feedback_png_checks_the_verified_checkpoint_without_changing_viewer_bytes() -> Result<()> {
+    use crate::object_attempt_file::{self, Checkpoint, Content, Request as FileRequest};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let f = fixture()?;
+    let request = image_request(&f, true)?;
+    let image = request.rework.as_ref().unwrap().image.as_ref().unwrap();
+    let attempt = attempts(&f, "head")?
+        .into_iter()
+        .find(|a| a.fine.id == "fine-b")
+        .unwrap();
+    let file = FileRequest {
+        project_id: "project-1".into(),
+        run_id: attempt.preparation.run.id.clone(),
+        attempt_id: attempt.id.clone(),
+        checkpoint: Checkpoint::Output,
+        path: image.path.clone(),
+        sha256: image.sha256.clone(),
+    };
+    let blob = f.runtime.files().blob(&image.sha256)?;
+    let frozen = std::fs::read(&blob)?;
+    let response = object_attempt_file::read(&f.runtime, &file)?;
+    assert_eq!(response.byte_count, frozen.len() as u64);
+    let Content::Image { mime, base64 } = response.content else {
+        anyhow::bail!("expected image preview");
+    };
+    assert_eq!(mime, "image/png");
+    assert_eq!(STANDARD.decode(base64)?, frozen);
+
+    std::fs::write(
+        workspace(&f, &attempt)?.join(&image.path),
+        b"edited workspace",
+    )?;
+    image.verify(&f.runtime, &attempt)?;
+    image.verify_resolved(&f.runtime, &attempt)?;
+
+    let mut hidden = image.clone();
+    hidden.path = ".png".into();
+    assert_eq!(
+        hidden
+            .verify_resolved(&f.runtime, &attempt)
+            .unwrap_err()
+            .to_string(),
+        "OBJECT_REWORK_IMAGE_SOURCE_MISMATCH"
+    );
+    let mut aliased = attempt.clone();
+    aliased
+        .output
+        .as_mut()
+        .unwrap()
+        .insert(hidden.path.clone(), image.sha256.clone());
+    assert_eq!(
+        hidden
+            .verify_resolved(&f.runtime, &aliased)
+            .unwrap_err()
+            .to_string(),
+        "OBJECT_REWORK_IMAGE_UNAVAILABLE"
+    );
+
+    let mut changed = frozen.clone();
+    changed[0] ^= 1;
+    std::fs::write(&blob, &changed)?;
+    for failure in [
+        image.verify(&f.runtime, &attempt).unwrap_err(),
+        image.verify_resolved(&f.runtime, &attempt).unwrap_err(),
+    ] {
+        assert_eq!(failure.to_string(), "OBJECT_ATTEMPT_FILE_HASH_MISMATCH");
+    }
+    std::fs::write(&blob, &frozen)?;
+
+    let mut current = attempt.clone();
+    current
+        .output
+        .as_mut()
+        .unwrap()
+        .insert(image.path.clone(), "f".repeat(64));
+    f.runtime
+        .store()
+        .lock()
+        .unwrap()
+        .put("object_attempt", &current.id, &current)?;
+    assert_eq!(
+        image.verify(&f.runtime, &attempt).unwrap_err().to_string(),
+        "OBJECT_ATTEMPT_FILE_STALE_HASH"
+    );
+    Ok(())
+}
+
+#[test]
 fn wrong_dimensions_or_invalid_png_block_without_launch_and_replay_terminal_receipt() -> Result<()>
 {
     for valid_png in [true, false] {

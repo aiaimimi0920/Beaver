@@ -1,6 +1,13 @@
-import { useState } from "react";
+import { useSyncExternalStore } from "react";
 import type { Task } from "../../shared/types";
 import { Field } from "../components";
+import {
+  feedbackDraftScope,
+  MAX_FEEDBACK_DRAFT_TEXT,
+  type BoundFeedbackSelection,
+  type FeedbackDraftFields,
+  type ValidationFeedbackDrafts,
+} from "./feedback-review-drafts";
 import {
   label,
   type Feedback,
@@ -24,6 +31,9 @@ const statuses: Record<string, string> = {
 export function FeedbackPanel({
   run,
   selection,
+  attachment,
+  staleAttachment,
+  drafts,
   change,
   tasks,
   feedback,
@@ -34,6 +44,9 @@ export function FeedbackPanel({
 }: {
   run: ValidationRun;
   selection: Selection;
+  attachment: BoundFeedbackSelection;
+  staleAttachment: boolean;
+  drafts: ValidationFeedbackDrafts;
   change: (value: Selection) => void;
   tasks: Task[];
   feedback: Feedback[];
@@ -42,9 +55,20 @@ export function FeedbackPanel({
   openTask: (id: string) => void;
   openRun: (id: string) => void;
 }) {
-  const [text, setText] = useState("");
-  const [mode, setMode] = useState("new");
-  const [parent, setParent] = useState(run.taskId ?? "");
+  const scope = feedbackDraftScope(run);
+  const draft = useSyncExternalStore(
+    drafts.subscribe,
+    () => drafts.get(scope),
+    () => undefined,
+  );
+  const fields = draft?.fields ?? {
+    text: "",
+    mode: "new",
+    parent: run.taskId ?? "",
+  };
+  const { text, mode, parent } = fields;
+  const edit = (value: Partial<FeedbackDraftFields>) =>
+    drafts.edit(scope, { ...fields, ...value }, attachment);
   const parentTask = tasks.find((t) => t.id === parent);
   const activeParent =
     parentTask && !["completed", "rolledBack"].includes(parentTask.status);
@@ -100,17 +124,22 @@ export function FeedbackPanel({
           {selection.region.map((n) => `${(n * 100).toFixed(1)}%`).join(" / ")}
         </p>
       )}
+      {staleAttachment && (
+        <p role="alert">
+          原草稿绑定的画面已无法核对。文字已保留，请回到画面证据重新选择后再提交。
+        </p>
+      )}
       <Field label="希望如何修改 / 审查">
         <textarea
           value={text}
-          maxLength={10000}
-          onChange={(e) => setText(e.target.value)}
+          maxLength={MAX_FEEDBACK_DRAFT_TEXT}
+          onChange={(e) => edit({ text: e.target.value })}
           placeholder="例如：打开背包后关闭按钮被遮住，请调整布局。"
         />
       </Field>
       <div className="validation-form-grid">
         <Field label="处理方式">
-          <select value={mode} onChange={(e) => setMode(e.target.value)}>
+          <select value={mode} onChange={(e) => edit({ mode: e.target.value })}>
             <option value="new">创建独立修改任务</option>
             <option value="child">创建关联子任务</option>
             <option value="followup">创建已交付任务的后续任务</option>
@@ -118,7 +147,10 @@ export function FeedbackPanel({
           </select>
         </Field>
         <Field label="关联已有任务">
-          <select value={parent} onChange={(e) => setParent(e.target.value)}>
+          <select
+            value={parent}
+            onChange={(e) => edit({ parent: e.target.value })}
+          >
             <option value="">不关联</option>
             {tasks.map((t) => (
               <option key={t.id} value={t.id}>
@@ -136,17 +168,29 @@ export function FeedbackPanel({
       )}
       <button
         className="primary"
-        disabled={busy || !text.trim() || invalid}
+        disabled={busy || !text.trim() || invalid || staleAttachment}
         onClick={() =>
           perform(
-            mutate<{ taskId: string }>("validation.feedback.create", {
-              runId: run.id,
-              snapshotId: run.snapshotId,
-              text,
-              mode,
-              ...selection,
-              ...(parent ? { taskId: parent } : {}),
-            }).then(() => setText("")),
+            mutate<{ taskId: string; feedbackId: string }>(
+              "validation.feedback.create",
+              {
+                runId: run.id,
+                snapshotId: run.snapshotId,
+                text,
+                mode,
+                ...selection,
+                ...(parent ? { taskId: parent } : {}),
+              },
+            ).then((receipt) => {
+              if (
+                draft &&
+                typeof receipt?.taskId === "string" &&
+                receipt.taskId &&
+                typeof receipt.feedbackId === "string" &&
+                receipt.feedbackId
+              )
+                drafts.complete(scope, draft);
+            }),
           )
         }
       >
