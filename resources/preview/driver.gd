@@ -4,6 +4,8 @@ const CameraController = preload("res://beaver_live_preview/camera.gd")
 const Picking = preload("res://beaver_live_preview/picking.gd")
 const MAX_CAPTURE_SIDE := 8192
 const MAX_CAPTURE_PIXELS := 3840 * 2160
+const DEDUP_SIZE := Vector2i(960, 540)
+const MAX_RETAINED_BYTES := 2073600
 var picking = Picking.new()
 var pick_metadata: Dictionary = {}
 var last_pick := ""
@@ -16,6 +18,8 @@ var captured_revision := -1
 var captured_content := Rect2i()
 var captured_size := Vector2i()
 var valid_viewport := false
+var published_pixels := PackedByteArray()
+var published_descriptor: Dictionary = {}
 
 
 func _enter_tree() -> void:
@@ -82,6 +86,8 @@ func run_preview() -> void:
 				revision = int(command.revision)
 				config.width = int(command.width)
 				config.height = int(command.height)
+				if frozen or Vector2i(config.width, config.height) != DEDUP_SIZE:
+					forget_payload()
 				if not resize_viewport():
 					return
 				controller.apply_view(command.camera)
@@ -92,9 +98,13 @@ func run_preview() -> void:
 				)
 				last_pick = ""
 				await RenderingServer.frame_post_draw
-				if not capture():
+				if not capture(command.get("acceptedSequence")):
 					return
 				captured_revision = revision
+			else:
+				forget_payload()
+		else:
+			forget_payload()
 		await get_tree().create_timer(0.25).timeout
 
 
@@ -140,7 +150,13 @@ func fail_frame(error: String) -> bool:
 	return false
 
 
-func capture() -> bool:
+func forget_payload() -> void:
+	if not published_pixels.is_empty():
+		published_pixels = PackedByteArray()
+		published_descriptor.clear()
+
+
+func capture(observed_sequence: Variant) -> bool:
 	var window := get_window()
 	var size := Vector2i(int(config.width), int(config.height))
 	if window.size != size:
@@ -162,6 +178,32 @@ func capture() -> bool:
 	if not content.has_area():
 		return fail_frame("PREVIEW_VIEWPORT_LAYOUT_INVALID")
 	image = present(image, content, window)
+	var camera: Dictionary = controller.metadata()
+	var pixels := PackedByteArray()
+	var descriptor: Dictionary = {}
+	if (
+		not frozen and size == DEDUP_SIZE and image.get_size() == DEDUP_SIZE
+		and not image.has_mipmaps() and image.get_format() in [Image.FORMAT_RGBA8, Image.FORMAT_RGB8]
+	):
+		pixels = image.get_data()
+		if pixels.size() > MAX_RETAINED_BYTES:
+			pixels = PackedByteArray()
+		descriptor = {
+			"revision": revision,
+			"size": image.get_size(),
+			"format": image.get_format(),
+			"content": content,
+			"camera": camera
+		}
+		# Only the host acknowledges the previous verified payload. Always
+		# publish a changed view or a first frozen frame.
+		if (
+			observed_sequence == sequence
+			and not pixels.is_empty()
+			and descriptor == published_descriptor
+			and pixels == published_pixels
+		):
+			return true
 	sequence += 1
 	var path: String = config.output + "/frame-" + str(sequence) + ".png"
 	if image.save_png(path) != OK:
@@ -176,11 +218,13 @@ func capture() -> bool:
 			"frozen": frozen,
 			"width": image.get_width(),
 			"height": image.get_height(),
-			"camera": controller.metadata(),
+			"camera": camera,
 			"picking": pick_metadata,
 			"engine": Engine.get_version_info().string
 		}
 	)
+	published_pixels = pixels
+	published_descriptor = descriptor
 	if sequence > 3:
 		DirAccess.remove_absolute(config.output + "/frame-" + str(sequence - 3) + ".png")
 	return true

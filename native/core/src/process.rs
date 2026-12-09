@@ -71,6 +71,7 @@ pub struct Output {
 pub(crate) struct ProcessLogError {
     reason: String,
     log: PathBuf,
+    exit_unconfirmed: bool,
 }
 impl std::fmt::Display for ProcessLogError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -83,6 +84,48 @@ impl std::fmt::Display for ProcessLogError {
     }
 }
 impl std::error::Error for ProcessLogError {}
+
+#[derive(Debug)]
+pub(crate) struct ProcessExitUnconfirmed(String);
+
+impl ProcessExitUnconfirmed {
+    pub(crate) fn error(detail: impl Into<String>) -> anyhow::Error {
+        Self(detail.into()).into()
+    }
+}
+
+impl std::fmt::Display for ProcessExitUnconfirmed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ProcessExitUnconfirmed {}
+
+pub(crate) fn exit_unconfirmed(error: &anyhow::Error) -> bool {
+    error.is::<ProcessExitUnconfirmed>()
+        || error
+            .downcast_ref::<ProcessLogError>()
+            .is_some_and(|error| error.exit_unconfirmed)
+}
+
+fn logged_error(error: anyhow::Error, log: &Path) -> anyhow::Error {
+    ProcessLogError {
+        reason: format!("{error:#}"),
+        log: log.into(),
+        exit_unconfirmed: exit_unconfirmed(&error),
+    }
+    .into()
+}
+
+fn after_retention_failure(error: anyhow::Error, retention: anyhow::Error) -> anyhow::Error {
+    let detail = format!("{error}; cannot publish process log: {retention}");
+    if exit_unconfirmed(&error) {
+        ProcessExitUnconfirmed::error(detail)
+    } else {
+        anyhow!(detail)
+    }
+}
 
 /// Blocking worker only. Disk-backed bounded output avoids pipe backpressure deadlocks.
 pub fn run(
@@ -169,13 +212,7 @@ pub(crate) fn run_cancellable_env_logged(
             Some(evidence),
         )
     })()
-    .map_err(|error: anyhow::Error| {
-        ProcessLogError {
-            reason: format!("{error:#}"),
-            log: log.into(),
-        }
-        .into()
-    })
+    .map_err(|error| logged_error(error, log))
 }
 
 fn run_captured(
@@ -214,21 +251,21 @@ fn run_captured(
     let mut guard = CapturedChild(Some(command.spawn()?));
     let mut result = collect(guard.0.as_mut().unwrap(), &mut output, timeout, cancelled);
     let mut child = guard.0.take().unwrap();
-    if result.is_err() {
+    if let Err(error) = result {
         // Attempt stop/reap before publishing evidence. The guard is disarmed
         // even if cleanup fails; retain that uncertainty and never return success.
         terminate(&mut child);
-        if let Err(cleanup) = child.wait() {
-            result = Err(anyhow!(
-                "{}; cannot confirm process exit: {cleanup}",
-                result.err().unwrap()
-            ));
-        }
+        result = Err(match child.wait() {
+            Ok(_) => error,
+            Err(cleanup) => ProcessExitUnconfirmed::error(format!(
+                "{error}; cannot confirm process exit: {cleanup}"
+            )),
+        });
     }
     if let Some(mut evidence) = evidence {
         if let Err(retention) = retain_tail(&mut output, &mut evidence) {
             return Err(match result {
-                Err(error) => anyhow!("{error}; cannot publish process log: {retention}"),
+                Err(error) => after_retention_failure(error, retention),
                 Ok(_) => retention,
             });
         }
@@ -310,3 +347,7 @@ fn copy_range(output: &File, start: u64, limit: u64, target: &mut impl Write) ->
 #[cfg(all(test, unix))]
 #[path = "process_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "process_exit_confirmation_tests.rs"]
+mod exit_confirmation_tests;

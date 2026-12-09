@@ -56,6 +56,23 @@ pub(super) struct View {
     pub frame: Value,
     pub pick_request: Value,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerEnd {
+    Settled,
+    ProcessExitUnconfirmed,
+}
+
+impl WorkerEnd {
+    fn from_result(result: &Result<()>) -> Self {
+        if result.as_ref().is_err_and(crate::process::exit_unconfirmed) {
+            Self::ProcessExitUnconfirmed
+        } else {
+            Self::Settled
+        }
+    }
+}
+
 struct Session {
     id: String,
     project: String,
@@ -64,8 +81,9 @@ struct Session {
     snapshot: String,
     stop: Arc<AtomicBool>,
     view: Arc<Mutex<View>>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<WorkerEnd>>,
     close_error: Option<String>,
+    close_confirmed: bool,
 }
 
 impl Session {
@@ -80,13 +98,24 @@ impl Session {
         {
             return Ok(false);
         }
+        self.join_worker()?;
+        Ok(true)
+    }
+
+    fn join_worker(&mut self) -> Result<()> {
         if let Some(worker) = self.worker.take() {
-            if worker.join().is_err() {
-                self.close_error = Some("PREVIEW_WORKER_FAILED".into());
-                anyhow::bail!("PREVIEW_WORKER_FAILED");
+            match worker.join() {
+                Ok(WorkerEnd::Settled) => {}
+                Ok(WorkerEnd::ProcessExitUnconfirmed) => {
+                    self.close_error = Some("PREVIEW_PROCESS_EXIT_UNCONFIRMED".into());
+                }
+                Err(_) => self.close_error = Some("PREVIEW_WORKER_FAILED".into()),
             }
         }
-        Ok(true)
+        if let Some(error) = &self.close_error {
+            anyhow::bail!("{error}");
+        }
+        Ok(())
     }
 }
 #[derive(Default)]
@@ -102,12 +131,17 @@ impl Sessions {
             .0
             .lock()
             .map_err(|_| anyhow::anyhow!("Preview lock unavailable"))?;
-        ensure!(
-            !slot
-                .as_ref()
-                .is_some_and(|session| session.project == project),
-            "Close the project preview before upgrading dependencies"
-        );
+        if let Some(session) = slot.as_ref().filter(|session| session.project == project) {
+            if let Some(error) = &session.close_error {
+                anyhow::bail!("{error}");
+            }
+            ensure!(
+                session.close_confirmed,
+                "Close the project preview before upgrading dependencies"
+            );
+        }
+        // Keep the slot locked until the operation completes, so a fresh open
+        // cannot start another preview in the middle of it.
         work()
     }
 
@@ -204,14 +238,18 @@ impl Sessions {
                         &worker_stop,
                         &worker_view,
                     );
+                    let end = WorkerEnd::from_result(&result);
                     if let Ok(mut view) = worker_view.lock() {
                         view.status = "closed".into();
                         if let Err(error) = result {
-                            if !worker_stop.load(Ordering::SeqCst) {
+                            if end == WorkerEnd::ProcessExitUnconfirmed
+                                || !worker_stop.load(Ordering::SeqCst)
+                            {
                                 view.error = Some(error.to_string());
                             }
                         }
                     }
+                    end
                 })?;
             *slot = Some(Session {
                 id,
@@ -223,6 +261,7 @@ impl Sessions {
                 view,
                 worker: Some(worker),
                 close_error: None,
+                close_confirmed: false,
             });
             return response(slot.as_ref().unwrap(), true);
         }
@@ -328,7 +367,9 @@ impl Sessions {
             Some(session) => {
                 ensure!(session.project == project, "PREVIEW_SESSION_MISMATCH");
                 session.stop.store(true, Ordering::SeqCst);
-                session.confirm_finished()?
+                let closed = session.confirm_finished()?;
+                session.close_confirmed |= closed;
+                closed
             }
             // An old retry cannot stop the replacement session.
             None => true,
@@ -342,14 +383,7 @@ impl Sessions {
             .map_err(|_| anyhow::anyhow!("Preview lock unavailable"))?;
         if let Some(mut session) = slot.take() {
             session.stop.store(true, Ordering::SeqCst);
-            if let Some(worker) = session.worker.take() {
-                worker
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("PREVIEW_WORKER_FAILED"))?;
-            }
-            if let Some(error) = session.close_error {
-                anyhow::bail!("{error}");
-            }
+            session.join_worker()?;
         }
         Ok(())
     }

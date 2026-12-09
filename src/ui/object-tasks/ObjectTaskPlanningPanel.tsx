@@ -8,6 +8,7 @@ import {
   ObjectTaskPlanningProposal,
   type PlanningProposalSession,
 } from "./ObjectTaskPlanningProposal";
+import { ObjectPlanningQuestions } from "./ObjectPlanningQuestions";
 import {
   clarificationAnswers,
   clarificationScope,
@@ -286,21 +287,18 @@ function ProjectPlanningPanel({ projectId, state }: Props) {
           </button>
         </div>
       )}
-      {scope?.questions.map((question) => (
-        <label key={question.id}>
-          {question.question ?? question.id}
-          <textarea
-            maxLength={10000}
-            value={clarificationText(answers, scope, question)}
-            onChange={(event) => {
-              const value = event.currentTarget.value;
-              setAnswers((current) =>
-                editClarificationDraft(current, scope, question, value),
-              );
-            }}
-          />
-        </label>
-      ))}
+      {scope && (
+        <ObjectPlanningQuestions
+          key={scope.key}
+          questions={scope.questions}
+          answerFor={(question) => clarificationText(answers, scope, question)}
+          onAnswer={(question, value) =>
+            setAnswers((current) =>
+              editClarificationDraft(current, scope, question, value),
+            )
+          }
+        />
+      )}
       {session?.status === "awaitingInput" && (
         <>
           {!scope && (

@@ -39,11 +39,19 @@ pub(super) fn execute(
                     &state.pick_request,
                     exact_pick_project,
                 )?;
-                let next = json!({"revision":state.revision,"camera":state.camera,
+                let mut next = json!({"revision":state.revision,"camera":state.camera,
                     "pick":pick,
                     "frozen":state.frozen,
                     "width":state.width,"height":state.height,
                     "active":state.touched.elapsed() < Duration::from_secs(2)});
+                if exact_pick_project.is_some()
+                    && next["active"] == true
+                    && !stop.load(Ordering::SeqCst)
+                {
+                    if let Some(accepted) = verified_540p_sequence(&state, session, sequence) {
+                        next["acceptedSequence"] = json!(accepted);
+                    }
+                }
                 if next != command {
                     let temporary = output.join("command.tmp");
                     fs::write(&temporary, serde_json::to_vec(&next)?)?;
@@ -80,14 +88,61 @@ pub(super) fn execute(
             }
             thread::sleep(Duration::from_millis(125));
         }
-        let result = process
-            .join()
-            .map_err(|_| anyhow::anyhow!("Preview process worker failed"))?;
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        result
+        reconcile_worker_exit(process.join(), failure)
     })
+}
+
+pub(super) fn verified_540p_sequence(view: &View, session: &str, observed: u64) -> Option<u64> {
+    // The sequence advances only after the monitor has verified, decoded and
+    // hashed a frame for this view. A write alone is never an acknowledgment.
+    (observed > 0
+        && view.status == "ready"
+        && !view.frozen
+        && (view.width, view.height) == (960, 540)
+        && view.frame["sessionId"] == session
+        && view.frame["revision"] == view.revision
+        && view.frame["width"] == view.width
+        && view.frame["height"] == view.height
+        && view.frame["frozen"] == false
+        && view.frame["sequence"] == observed
+        && view.frame["sha256"]
+            .as_str()
+            .is_some_and(|sha| sha.len() == 64))
+    .then_some(observed)
+}
+
+fn reconcile_worker_exit(
+    worker: std::thread::Result<Result<()>>,
+    monitor_error: Option<anyhow::Error>,
+) -> Result<()> {
+    let result = worker.map_err(|_| {
+        crate::process::ProcessExitUnconfirmed::error(
+            "Preview process worker failed before confirming process exit",
+        )
+    })?;
+    // A later monitor error must not mask lost proof of process exit.
+    if result.as_ref().is_err_and(crate::process::exit_unconfirmed) {
+        return result;
+    }
+    monitor_error.map_or(result, Err)
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use super::*;
+
+    #[test]
+    fn monitor_failure_cannot_hide_unconfirmed_wait_or_helper_panic() {
+        let display_error = || Some(anyhow::anyhow!("monitor lost a frame"));
+        let wait = crate::process::ProcessExitUnconfirmed::error("wait unverifiable");
+        let error = reconcile_worker_exit(Ok(Err(wait)), display_error()).unwrap_err();
+        assert!(crate::process::exit_unconfirmed(&error));
+        let error = reconcile_worker_exit(Err(Box::new("panic")), display_error()).unwrap_err();
+        assert!(crate::process::exit_unconfirmed(&error));
+        let error = reconcile_worker_exit(Ok(Ok(())), display_error()).unwrap_err();
+        assert!(!crate::process::exit_unconfirmed(&error));
+        assert_eq!(error.to_string(), "monitor lost a frame");
+    }
 }
 
 fn read_frame(

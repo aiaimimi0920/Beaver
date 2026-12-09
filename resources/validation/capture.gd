@@ -49,6 +49,21 @@ func references(step: Dictionary) -> Array:
 	return result
 
 
+static func compose_window(image: Image, content: Rect2i, window_size: Vector2i) -> Image:
+	if (
+		content == Rect2i(Vector2i.ZERO, window_size)
+		and image.get_size() == window_size
+		and image.get_format() == Image.FORMAT_RGBA8
+		and not image.has_mipmaps()
+	):
+		# Every output pixel is already present, including RGB under zero alpha.
+		return image
+	var output := Image.create(window_size.x, window_size.y, false, Image.FORMAT_RGBA8)
+	output.fill(Color.BLACK)
+	output.blit_rect(image, Rect2i(Vector2i.ZERO, image.get_size()), content.position)
+	return output
+
+
 func capture(step: Dictionary, suffix: String) -> String:
 	await RenderingServer.frame_post_draw
 	var window := owner_node.get_window()
@@ -78,9 +93,7 @@ func capture(step: Dictionary, suffix: String) -> String:
 		image.linear_to_srgb()
 	if image.get_size() != content.size:
 		image.resize(content.size.x, content.size.y, Image.INTERPOLATE_BILINEAR)
-	var output := Image.create(window.size.x, window.size.y, false, Image.FORMAT_RGBA8)
-	output.fill(Color.BLACK)
-	output.blit_rect(image, Rect2i(Vector2i.ZERO, image.get_size()), content.position)
+	var output := compose_window(image, content, window.size)
 	var index: int = record.evidence.size()
 	var file := "frame-%05d.png" % index
 	if output.save_png(spec.output + "/" + file) != OK:
