@@ -5,14 +5,17 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::Read,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_INLINE_BYTES: usize = 16 * 1024 * 1024;
+const TEXT_PREVIEW_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,7 +111,11 @@ pub fn verify(files: &Files, snapshot: &Snapshot) -> Result<()> {
     Ok(())
 }
 
-pub fn read(files: &Files, candidate: &Candidate, path: &str) -> Result<Vec<u8>> {
+fn open_inline<'a>(
+    files: &Files,
+    candidate: &'a Candidate,
+    path: &str,
+) -> Result<(fs::File, &'a str, usize)> {
     let hash = candidate
         .files
         .get(path)
@@ -118,23 +125,84 @@ pub fn read(files: &Files, candidate: &Candidate, path: &str) -> Result<Vec<u8>>
     ensure!(
         !crate::files::linked(&metadata)
             && metadata.is_file()
-            && metadata.len() <= 16 * 1024 * 1024,
+            && metadata.len() <= MAX_INLINE_BYTES as u64,
         "Inline viewing is limited to 16 MiB; use candidate export for larger files"
     );
+    Ok((fs::File::open(blob)?, hash, metadata.len() as usize))
+}
+
+pub fn read(files: &Files, candidate: &Candidate, path: &str) -> Result<Vec<u8>> {
+    let (file, hash, _) = open_inline(files, candidate, path)?;
     let mut bytes = Vec::new();
-    fs::File::open(blob)?
-        .take(16 * 1024 * 1024 + 1)
+    file.take(MAX_INLINE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() <= 16 * 1024 * 1024,
+        bytes.len() <= MAX_INLINE_BYTES,
         "Inline file grew beyond 16 MiB"
     );
-    use sha2::{Digest, Sha256};
     ensure!(
-        format!("{:x}", Sha256::digest(&bytes)) == *hash,
+        format!("{:x}", Sha256::digest(&bytes)) == hash,
         "Frozen candidate hash mismatch"
     );
     Ok(bytes)
+}
+
+pub struct VerifiedTextPrefix {
+    pub bytes: Vec<u8>,
+    pub total_bytes: usize,
+}
+
+pub fn read_text_preview(
+    files: &Files,
+    candidate: &Candidate,
+    path: &str,
+) -> Result<VerifiedTextPrefix> {
+    let extension = Path::new(path).extension().and_then(|v| v.to_str());
+    ensure!(
+        !path.contains('\\')
+            && extension.is_some_and(|v| matches!(
+                v.to_ascii_lowercase().as_str(),
+                "txt" | "md" | "json" | "csv" | "log"
+            )),
+        "Only named text files support a delivery text prefix"
+    );
+    let (file, hash, size) = open_inline(files, candidate, path)?;
+    verified_text_prefix(file, hash, size)
+}
+
+fn verified_text_prefix(
+    reader: impl Read,
+    expected: &str,
+    size: usize,
+) -> Result<VerifiedTextPrefix> {
+    let mut reader = reader.take(MAX_INLINE_BYTES as u64 + 1);
+    let mut chunk = [0u8; 64 * 1024];
+    let mut digest = Sha256::new();
+    let mut total_bytes = 0;
+    let mut bytes = Vec::with_capacity(size.min(TEXT_PREVIEW_BYTES));
+    loop {
+        let count = match reader.read(&mut chunk) {
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            other => other?,
+        };
+        if count == 0 {
+            break;
+        }
+        total_bytes += count;
+        ensure!(
+            total_bytes <= size && total_bytes <= MAX_INLINE_BYTES,
+            "Inline file changed size during text preview"
+        );
+        digest.update(&chunk[..count]);
+        let keep = count.min(TEXT_PREVIEW_BYTES - bytes.len());
+        bytes.extend_from_slice(&chunk[..keep]);
+    }
+    ensure!(
+        total_bytes == size && format!("{:x}", digest.finalize()) == expected,
+        "Frozen candidate hash or length mismatch"
+    );
+    // The stored prefix is not returned until the unseen suffix has passed SHA.
+    Ok(VerifiedTextPrefix { bytes, total_bytes })
 }
 
 pub fn verify_final(
@@ -279,3 +347,7 @@ pub fn export_snapshot(files: &Files, snapshot: &Snapshot) -> Result<std::path::
 #[cfg(test)]
 #[path = "asset_delivery_export_tests.rs"]
 mod export_tests;
+
+#[cfg(test)]
+#[path = "asset_delivery_text_preview_tests.rs"]
+mod text_preview_tests;

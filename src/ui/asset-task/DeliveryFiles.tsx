@@ -5,7 +5,11 @@ import {
   deliveryDownloadLimit,
   DeliveryFileReads,
 } from "./delivery-file-reads";
-import { deliveryTextPreview } from "./delivery-text-preview";
+import {
+  deliveryFullBase64,
+  deliveryTextPreview,
+  deliveryVerifiedTextPrefix,
+} from "./delivery-text-preview";
 
 const rasterTypes = new Map([
   ["png", "image/png"],
@@ -80,20 +84,28 @@ function CandidateFiles({ candidate, run }: Props) {
     },
     [preview],
   );
-  const readFile = async (path: string, current: () => boolean) => {
+  const readFile = async (
+    path: string,
+    current: () => boolean,
+    mode: "full" | "verifiedTextPrefix",
+  ) => {
     if (!current()) return;
     try {
-      const response = await call<{
-        path: string;
-        sha256: string;
-        base64: string;
-      }>("assetTask.deliveryFile", {
+      const response = await call<unknown>("assetTask.deliveryFile", {
         id: candidate.taskId,
         candidateId: candidate.id,
         path,
+        ...(mode === "verifiedTextPrefix" ? { textPreview: true } : {}),
       });
       if (!current()) return;
-      if (response.path !== path || response.sha256 !== candidate.files[path])
+      if (
+        !response ||
+        typeof response !== "object" ||
+        !("path" in response) ||
+        response.path !== path ||
+        !("sha256" in response) ||
+        response.sha256 !== candidate.files[path]
+      )
         throw new Error(`文件回执与当前候选不一致：${path}`);
       return response;
     } catch (error) {
@@ -116,14 +128,32 @@ function CandidateFiles({ candidate, run }: Props) {
       });
       return;
     }
+    // Paired native renderer/bridge supports the prefix mode. Legacy or
+    // ambiguous filenames keep their original full-read route up front.
+    const nativeTextPrefix =
+      format.kind === "text" &&
+      "__TAURI__" in window &&
+      !path.includes("\\") &&
+      path.lastIndexOf(".") > path.lastIndexOf("/") + 1;
     return run(async () => {
-      const file = await readFile(path, current);
+      const file = await readFile(
+        path,
+        current,
+        nativeTextPrefix ? "verifiedTextPrefix" : "full",
+      );
       if (!file || !current()) return;
       if (format.kind === "text") {
-        setPreview({ path, text: deliveryTextPreview(file.base64) });
+        setPreview({
+          path,
+          text: nativeTextPrefix
+            ? deliveryVerifiedTextPrefix(file)
+            : deliveryTextPreview(deliveryFullBase64(file)),
+        });
         return;
       }
-      const bytes = Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0));
+      const bytes = Uint8Array.from(atob(deliveryFullBase64(file)), (c) =>
+        c.charCodeAt(0),
+      );
       if (format.kind === "image") {
         setPreview({
           path,
@@ -143,9 +173,9 @@ function CandidateFiles({ candidate, run }: Props) {
     setPendingPaths(reads.pendingPaths);
     return run(async () => {
       try {
-        const file = await readFile(path, ticket.current);
+        const file = await readFile(path, ticket.current, "full");
         if (!file || !ticket.current()) return;
-        const bytes = Uint8Array.from(atob(file.base64), (c) =>
+        const bytes = Uint8Array.from(atob(deliveryFullBase64(file)), (c) =>
           c.charCodeAt(0),
         );
         const url = URL.createObjectURL(

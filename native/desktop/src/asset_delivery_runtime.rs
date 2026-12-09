@@ -98,6 +98,16 @@ pub(crate) async fn call(
                 let path = input["path"]
                     .as_str()
                     .context("Missing candidate file path")?;
+                if input["textPreview"].as_bool() == Some(true) {
+                    let prefix = artifacts::read_text_preview(&files, &candidate, path)?;
+                    return Ok(json!({
+                        "kind":"verifiedTextPrefix",
+                        "path":path,
+                        "sha256":candidate.files[path],
+                        "totalBytes":prefix.total_bytes,
+                        "verifiedPrefixBase64":base64::engine::general_purpose::STANDARD.encode(prefix.bytes),
+                    }));
+                }
                 let bytes = artifacts::read(&files, &candidate, path)?;
                 Ok(json!({"path":path,"sha256":candidate.files[path],"base64":base64::engine::general_purpose::STANDARD.encode(bytes)}))
             }
@@ -105,4 +115,21 @@ pub(crate) async fn call(
             _ => bail!("Unknown delivery operation"),
         }
     }).await?
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn delivery_text_prefix_requires_an_explicit_boolean_opt_in() {
+        let method = "assetTask.deliveryFile";
+        let mut input = json!({"id":"task","candidateId":"candidate","path":"logs/live.log"});
+        let validate = crate::business_catalog::validate;
+        assert!(validate(method, &input).is_ok());
+        input["textPreview"] = json!(true);
+        assert!(validate(method, &input).is_ok());
+        input["textPreview"] = json!("true");
+        assert_eq!(validate(method, &input).unwrap_err().0, "INVALID_INPUT");
+    }
 }

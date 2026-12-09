@@ -228,15 +228,12 @@ fn encode(
         .last()
         .unwrap_or(0.0)
         / 1_000_000.0;
-    if duration <= 0.0 || (encoded - duration).abs() > 1.0 {
+    let definition = &run.flow.as_ref().context("Missing flow")?.definition;
+    if !recording_timeline_matches(duration, encoded, definition.config.fps, &output.text) {
         bail!("Encoded video is truncated or its timeline is inconsistent");
     }
     let references = video_references(
-        &run.flow
-            .as_ref()
-            .context("Missing flow")?
-            .definition
-            .references,
+        &definition.references,
         run.evidence.iter().flat_map(|frame| &frame.references),
     );
     run.evidence.push(Evidence {
@@ -253,6 +250,60 @@ fn encode(
     // The encoded, verified recording is durable; the intermediate can be very large.
     fs::remove_file(sandbox.output.join("recording.avi"))?;
     Ok(())
+}
+
+fn recording_timeline_matches(duration: f64, encoded: f64, fps: u32, progress: &str) -> bool {
+    if duration <= 0.0 {
+        return false;
+    }
+    if (encoded - duration).abs() <= 1.0 {
+        return true;
+    }
+    // The replay clock counts engine process frames; Movie Maker also writes
+    // its two boundary frames. At 1 fps those alone exceed the legacy second.
+    // Allow only the observed fixed-rate, unmodified complete output, not an
+    // audio timeline that merely reaches the expected end after a missing frame.
+    if fps != 1 || !duration.is_finite() || duration.fract() != 0.0 {
+        return false;
+    }
+    let Some(expected_frames) = (duration as u64).checked_add(2) else {
+        return false;
+    };
+    let Some(expected_time) = expected_frames.checked_mul(1_000_000) else {
+        return false;
+    };
+    encoded == expected_frames as f64
+        && final_video_progress(progress) == Some([expected_frames, expected_time, 0, 0])
+}
+
+fn final_video_progress(progress: &str) -> Option<[u64; 4]> {
+    let mut lines = progress
+        .lines()
+        .rev()
+        .map(str::trim)
+        .skip_while(|line| !line.starts_with("progress="));
+    if lines.next()? != "progress=end" {
+        return None;
+    }
+    let mut values = [None; 4];
+    for line in lines.take_while(|line| !line.starts_with("progress=")) {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let slot = match key {
+            // The console status line is not one of the structured fields.
+            "frame" if value.contains(" fps=") => continue,
+            "frame" => 0,
+            "out_time_us" => 1,
+            "dup_frames" => 2,
+            "drop_frames" => 3,
+            _ => continue,
+        };
+        if values[slot].replace(value.trim().parse().ok()?).is_some() {
+            return None;
+        }
+    }
+    Some([values[0]?, values[1]?, values[2]?, values[3]?])
 }
 
 fn video_references<'a>(

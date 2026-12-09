@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deliveryTextPreview } from "../src/ui/asset-task/delivery-text-preview";
+import {
+  deliveryFullBase64,
+  deliveryTextPreview,
+  deliveryVerifiedTextPrefix,
+} from "../src/ui/asset-task/delivery-text-preview";
 
 const limit = 512 * 1024;
 const truncated = "\n[预览已截断，请下载完整文件]";
@@ -59,4 +63,46 @@ test("16 MiB is checked against decoded length including the last padding", () =
   assert.equal(actual.charCodeAt(limit - 1), 0);
   assert.throws(() => deliveryTextPreview(prefix + "A="), /16 MiB/);
   assert.throws(() => deliveryTextPreview(prefix + "AA"), /16 MiB/);
+});
+
+const prefix = (text: string, totalBytes: number) => ({
+  kind: "verifiedTextPrefix",
+  path: "log/example.txt",
+  sha256: "a".repeat(64),
+  totalBytes,
+  verifiedPrefixBase64: encoded(text),
+});
+
+test("native prefix output describes the exact original size and only the displayed bytes", () => {
+  const short = "合成";
+  assert.equal(deliveryVerifiedTextPrefix(prefix(short, 6)), short);
+  const body = "a".repeat(limit);
+  assert.equal(
+    deliveryVerifiedTextPrefix(prefix(body, limit + 1)),
+    body + truncated,
+  );
+  assert.throws(
+    () => deliveryVerifiedTextPrefix(prefix(body + "x", limit + 1)),
+    /512 KiB/,
+  );
+  for (const receipt of [
+    prefix(short, 5),
+    prefix(short, 7),
+    prefix(short, 16 * 1024 * 1024 + 1),
+    { ...prefix(short, 6), totalBytes: "6" },
+    { ...prefix(short, 6), kind: "full" },
+    { ...prefix(short, 6), base64: encoded(short) },
+    { ...prefix(short, 6), verifiedPrefixBase64: "YR==" },
+  ])
+    assert.throws(() => deliveryVerifiedTextPrefix(receipt));
+});
+
+test("download and image decoding require a full receipt rather than a prefix", () => {
+  const full = { path: "item.log", sha256: "a".repeat(64), base64: "YQ==" };
+  assert.equal(deliveryFullBase64(full), full.base64);
+  assert.throws(() => deliveryFullBase64(prefix("a", 1)), /完整回执/);
+  assert.throws(
+    () => deliveryFullBase64({ ...prefix("a", 1), base64: "YQ==" }),
+    /完整回执/,
+  );
 });

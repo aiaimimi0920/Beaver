@@ -47,7 +47,7 @@ export function AssetPreview({
     frame?: AssetFrame;
     point?: Point;
   } | null>(null);
-  const { status, display, error, now, view, changeView } = observer;
+  const { status, display, error, view, changeView } = observer;
   const frame = finished ? saved?.frame : display?.frame;
   const url = finished
     ? saved
@@ -60,18 +60,6 @@ export function AssetPreview({
     !!frame &&
     frame.sessionId === status?.sessionId &&
     frame.generation === status?.generation;
-  const age = frame ? Math.max(0, (now - frame.capturedAt) / 1000) : null;
-  const label = finished
-    ? saved
-      ? "交付时保存的画面 · 已停止实时同步"
-      : "任务已交付 · 没有保存的画面"
-    : !connected
-      ? "观察连接未就绪"
-      : status?.busy
-        ? `忙碌：${status.busy.operation}`
-        : !current || age === null || age > 2
-          ? "画面暂未更新"
-          : "实时观察";
   const reset = () =>
     changeView({
       ...defaultView,
@@ -169,12 +157,13 @@ export function AssetPreview({
   };
   return (
     <section className="asset-live-preview" aria-label="资产观察视图">
-      <header className="asset-preview-status">
-        <strong data-connected={current}>{label}</strong>
-        <span>
-          {age === null ? "尚无画面" : `画面 ${age.toFixed(0)} 秒前更新`}
-        </span>
-      </header>
+      <AssetPreviewHeading
+        capturedAt={frame?.capturedAt}
+        finished={finished}
+        connected={connected}
+        current={current}
+        busyOperation={status?.busyOperation}
+      />
       <div className="asset-toolbar" role="group" aria-label="观察操作">
         <button
           disabled={!current}
@@ -296,5 +285,64 @@ export function AssetPreview({
         </p>
       )}
     </section>
+  );
+}
+
+function AssetPreviewHeading({
+  capturedAt,
+  finished,
+  connected,
+  current,
+  busyOperation,
+}: {
+  capturedAt?: number;
+  finished: boolean;
+  connected: boolean;
+  current: boolean;
+  busyOperation?: string;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  const live = !finished && capturedAt !== undefined;
+  useEffect(() => {
+    if (!live) return;
+    let clock: number | undefined;
+    const clear = () => window.clearInterval(clock);
+    const tick = () => setNow(Date.now());
+    const sync = () => {
+      clear();
+      if (document.hidden) return;
+      tick();
+      clock = window.setInterval(tick, 1000);
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      clear();
+    };
+  }, [live]);
+  const age = live ? Math.max(0, (now - capturedAt) / 1000) : null;
+  const label = finished
+    ? capturedAt !== undefined
+      ? "交付时保存的画面 · 已停止实时同步"
+      : "任务已交付 · 没有保存的画面"
+    : !connected
+      ? "观察连接未就绪"
+      : busyOperation !== undefined
+        ? `忙碌：${busyOperation}`
+        : !current || age === null || age > 2
+          ? "画面暂未更新"
+          : "实时观察";
+  return (
+    <header className="asset-preview-status">
+      <strong data-connected={current}>{label}</strong>
+      <span>
+        {age !== null
+          ? `画面 ${age.toFixed(0)} 秒前更新`
+          : capturedAt !== undefined
+            ? "交付时已保存"
+            : "尚无画面"}
+      </span>
+    </header>
   );
 }

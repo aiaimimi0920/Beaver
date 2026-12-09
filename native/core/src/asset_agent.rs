@@ -75,7 +75,7 @@ impl Context {
                 .store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Database lock unavailable"))?;
-            let state = self.active(&db, params)?;
+            let mut state = self.active(&db, params)?;
             let operation = input["operation"]
                 .as_str()
                 .context("Missing asset operation")?;
@@ -89,19 +89,16 @@ impl Context {
                     delivered: None,
                 });
             }
+            if operation == "poll" {
+                // Authorize and reserve against one locked snapshot. The PNG
+                // and reply are produced below, after releasing the store.
+                asset_feedback::reserve_delivery(&mut state);
+                asset_task::save(&db, &state)?;
+            }
             (state, operation)
         };
         if operation == "poll" {
-            let state = {
-                let db = self
-                    .store
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("Database lock unavailable"))?;
-                let mut state = self.active(&db, params)?;
-                asset_feedback::reserve_delivery(&mut state);
-                asset_task::save(&db, &state)?;
-                state
-            };
+            let state = check;
             if let Some(feedback) = asset_task::eligible(&state) {
                 let png = asset_reference::annotated(
                     &self.files,

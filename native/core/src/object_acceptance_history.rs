@@ -1,5 +1,5 @@
 //! Recover acceptance order from committed command evidence, not capture order.
-use super::{digest, Receipt, KIND};
+use super::{digest, CommandResult, Receipt, KIND};
 use crate::{
     object_catalog::{ObjectRecord, ObjectVersion},
     object_version_acceptance::AcceptanceRequest,
@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn latest_accepted(
     connection: &Connection,
@@ -66,7 +66,10 @@ fn latest_in(
     let rows = statement.query_map(params![KIND, object.id], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
-    let mut history = BTreeMap::new();
+    // Every accepted revision must be unique, but only the newest projection
+    // is needed after the whole scan. Each result carries its full version list.
+    let mut revisions = BTreeSet::new();
+    let mut latest: Option<CommandResult> = None;
     for row in rows {
         let (key, json) = row?;
         let receipt: Receipt = serde_json::from_str(&json)?;
@@ -113,16 +116,22 @@ fn latest_in(
             "OBJECT_ACCEPTANCE_HISTORY_INVALID"
         );
         ensure!(
-            history.insert(revision, result).is_none(),
+            revisions.insert(revision),
             "OBJECT_ACCEPTANCE_HISTORY_INVALID"
         );
+        if latest
+            .as_ref()
+            .is_none_or(|entry| entry.object.revision < revision)
+        {
+            latest = Some(result);
+        }
     }
-    if let Some((_, latest)) = history.last_key_value() {
+    if let Some(latest) = latest {
         ensure!(
             accepted_versions(&latest.object)? == accepted,
             "OBJECT_ACCEPTANCE_ORDER_AMBIGUOUS"
         );
-        return Ok(latest.version_id.clone());
+        return Ok(latest.version_id);
     }
     ensure!(accepted.len() <= 1, "OBJECT_ACCEPTANCE_ORDER_AMBIGUOUS");
     Ok(accepted.keys().next().map(|id| (*id).to_owned()))
@@ -144,3 +153,7 @@ fn accepted_versions(object: &ObjectRecord) -> Result<BTreeMap<&str, &ObjectVers
     }
     Ok(accepted)
 }
+
+#[cfg(test)]
+#[path = "object_acceptance_history_tests.rs"]
+mod tests;

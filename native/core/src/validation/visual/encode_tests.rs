@@ -1,4 +1,4 @@
-use super::encode;
+use super::{encode, recording_timeline_matches};
 use crate::{
     files::file_hash,
     process::run,
@@ -189,4 +189,56 @@ fn real_ffmpeg_rejects_a_dropped_middle_frame_before_registering_video() -> Resu
         "Failed video must not have a publishable receipt"
     );
     Ok(())
+}
+
+const SLOW_PROGRESS: &str =
+    "frame=8\nout_time_us=8000000\ndup_frames=0\ndrop_frames=0\nprogress=end\n";
+
+#[test]
+fn one_fps_timeline_allows_only_exact_movie_maker_boundaries() {
+    assert!(recording_timeline_matches(6.0, 8.0, 1, SLOW_PROGRESS));
+    assert!(recording_timeline_matches(
+        6.0,
+        8.0,
+        1,
+        &format!(
+            "frame=2\nout_time_us=2000000\ndup_frames=0\ndrop_frames=0\nprogress=continue\n\
+             frame=    8 fps=0.0 Lsize=5KiB\n{SLOW_PROGRESS}"
+        )
+    ));
+    for progress in [
+        SLOW_PROGRESS.replace("frame=8", "frame=7"),
+        SLOW_PROGRESS.replace("frame=8", "frame=9"),
+        SLOW_PROGRESS.replace("dup_frames=0", "dup_frames=1"),
+        SLOW_PROGRESS.replace("drop_frames=0", "drop_frames=1"),
+        SLOW_PROGRESS.replace("out_time_us=8000000", "out_time_us=7999999"),
+        SLOW_PROGRESS.replace("drop_frames=0\n", ""),
+        SLOW_PROGRESS.replace("frame=8", "frame=not-a-number"),
+        SLOW_PROGRESS.replace("frame=8", "frame=8\nframe=8"),
+        SLOW_PROGRESS.replace("progress=end", "progress=continue"),
+        format!("{SLOW_PROGRESS}frame=8\nprogress=continue\n"),
+        format!("{SLOW_PROGRESS}frame=8\nout_time_us=8000000\nprogress=end\n"),
+    ] {
+        assert!(
+            !recording_timeline_matches(6.0, 8.0, 1, &progress),
+            "{progress:?}"
+        );
+    }
+    assert!(!recording_timeline_matches(6.0, 8.001, 1, SLOW_PROGRESS));
+    assert!(!recording_timeline_matches(6.0, 9.0, 1, SLOW_PROGRESS));
+    assert!(!recording_timeline_matches(6.25, 8.25, 1, SLOW_PROGRESS));
+    assert!(!recording_timeline_matches(0.0, 2.0, 1, SLOW_PROGRESS));
+}
+
+#[test]
+fn regular_fps_and_negative_timeline_tolerances_remain_unchanged() {
+    for fps in [2, 3, 4, 24, 30, 60] {
+        assert!(recording_timeline_matches(6.0, 7.0, fps, ""));
+        assert!(recording_timeline_matches(6.0, 5.0, fps, ""));
+        assert!(!recording_timeline_matches(6.0, 8.0, fps, SLOW_PROGRESS));
+        assert!(!recording_timeline_matches(6.0, 4.999, fps, ""));
+    }
+    assert!(recording_timeline_matches(6.0, 7.0, 1, ""));
+    assert!(recording_timeline_matches(6.0, 5.0, 1, ""));
+    assert!(!recording_timeline_matches(6.0, 4.999, 1, SLOW_PROGRESS));
 }

@@ -7,6 +7,11 @@ import type {
 import { assetUrl, call } from "../api";
 import { errorMessage } from "../notification-state";
 import { defaultView, LatestView, newerFrame } from "./preview-controls";
+import {
+  disconnectedObserverStatus,
+  presentObserverStatus,
+  type ObserverPresentation,
+} from "./observer-presentation";
 
 export interface DisplayedFrame {
   frame: AssetFrame;
@@ -14,23 +19,29 @@ export interface DisplayedFrame {
 }
 
 export function useObserver(id: string, finished: boolean) {
-  const [status, setStatus] = useState<ObserverStatus | null>(null);
+  const [status, setStatus] = useState<ObserverPresentation | null>(null);
+  const statusRef = useRef<ObserverPresentation | null>(null);
   const [display, setDisplay] = useState<DisplayedFrame | null>(null);
   const [error, setError] = useState("");
-  const [now, setNow] = useState(Date.now());
+  const errorRef = useRef("");
   const view = useRef<ObserverView>({ ...defaultView });
   const queue = useRef<LatestView | null>(null);
   const session = useRef("");
 
-  useEffect(() => {
-    const clock = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(clock);
+  const publishStatus = useCallback((next: ObserverPresentation | null) => {
+    if (statusRef.current === next) return;
+    statusRef.current = next;
+    setStatus(next);
+  }, []);
+  const publishError = useCallback((next: string) => {
+    if (errorRef.current === next) return;
+    errorRef.current = next;
+    setError(next);
   }, []);
   useEffect(() => {
-    if (finished) {
-      setStatus(null);
-      return;
-    }
+    publishStatus(null);
+    publishError("");
+    if (finished) return;
     let stopped = false;
     let timer = 0;
     let last: DisplayedFrame | null = null;
@@ -44,7 +55,7 @@ export function useObserver(id: string, finished: boolean) {
           subscriber,
         });
         if (stopped) return;
-        setStatus(next);
+        publishStatus(presentObserverStatus(statusRef.current, next));
         connected = next.connected;
         if (next.connected && next.sessionId && next.view) {
           if (session.current !== next.sessionId) {
@@ -55,7 +66,7 @@ export function useObserver(id: string, finished: boolean) {
             queue.current = new LatestView(
               (target) =>
                 call("assetTask.view", { id, sessionId, view: target }),
-              (failure) => setError(errorMessage(failure)),
+              (failure) => publishError(errorMessage(failure)),
             );
           } else if (next.view.seq > view.current.seq) view.current = next.view;
         } else {
@@ -104,15 +115,13 @@ export function useObserver(id: string, finished: boolean) {
             throw failure;
           }
         }
-        setError("");
+        publishError("");
       } catch (failure) {
         if (!stopped) {
-          setError(errorMessage(failure));
+          publishError(errorMessage(failure));
           // A rotated frame cache or decode failure does not disconnect the view channel.
           if (!connected) {
-            setStatus((previous) =>
-              previous ? { ...previous, connected: false } : null,
-            );
+            publishStatus(disconnectedObserverStatus(statusRef.current));
             queue.current?.dispose();
             queue.current = null;
             session.current = "";
@@ -142,12 +151,12 @@ export function useObserver(id: string, finished: boolean) {
         () => {},
       );
     };
-  }, [id, finished]);
+  }, [id, finished, publishStatus, publishError]);
   const changeView = useCallback((next: ObserverView) => {
     if (!queue.current) return;
     const target = { ...next, seq: view.current.seq + 1 };
     view.current = target;
     queue.current?.set(target);
   }, []);
-  return { status, display, error, now, view, changeView };
+  return { status, display, error, view, changeView };
 }

@@ -1,38 +1,117 @@
 use crate::files::safe_path;
-use anyhow::{bail, Context, Result};
-use object::{endian::LittleEndian, read::ReadCache, Object};
+use anyhow::{bail, ensure, Context, Result};
+use object::{
+    endian::LittleEndian,
+    pe::{ImageDelayloadDescriptor, IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT},
+    read::{
+        pe::{ImageNtHeaders, PeFile},
+        ReadCache, ReadRef,
+    },
+    Object,
+};
 use std::{collections::BTreeSet, fs, path::Path};
+
+const MAX_LIBRARIES: usize = 512;
+const MAX_NAME_WITH_NUL: u32 = 256;
 
 fn imports(path: &Path) -> Result<(object::Architecture, Vec<String>)> {
     // Read only PE headers/sections, not the potentially large embedded game pack.
     let cache = ReadCache::new(fs::File::open(path)?);
     let file = object::File::parse(&cache)?;
     let architecture = file.architecture();
-    let table = match file {
-        object::File::Pe32(file) => file.import_table()?,
-        object::File::Pe64(file) => file.import_table()?,
+    let names = match file {
+        object::File::Pe32(file) => import_names(&file)?,
+        object::File::Pe64(file) => import_names(&file)?,
         _ => bail!("Windows export dependency is not a PE file"),
     };
+    Ok((architecture, names.into_iter().collect()))
+}
+
+fn add_import(names: &mut BTreeSet<String>, name: &[u8]) -> Result<()> {
+    let name = std::str::from_utf8(name)?;
+    ensure!(
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)),
+        "Invalid native dependency name"
+    );
+    let normalized = name.to_ascii_lowercase();
+    ensure!(
+        normalized.ends_with(".dll"),
+        "Invalid native dependency name"
+    );
+    names.insert(normalized);
+    ensure!(names.len() <= MAX_LIBRARIES, "Too many native dependencies");
+    Ok(())
+}
+
+fn import_names<'data, Pe: ImageNtHeaders, R: ReadRef<'data>>(
+    file: &PeFile<'data, Pe, R>,
+) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    if let Some(table) = table {
+    if let Some(table) = file.import_table()? {
         let mut descriptors = table.descriptors()?;
         while let Some(descriptor) = descriptors.next()? {
-            let name = std::str::from_utf8(table.name(descriptor.name.get(LittleEndian))?)?;
-            if name.is_empty()
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-                || !name.to_ascii_lowercase().ends_with(".dll")
-            {
-                bail!("Invalid native dependency name");
-            }
-            names.insert(name.to_ascii_lowercase());
-            if names.len() > 512 {
-                bail!("Too many native dependencies");
-            }
+            add_import(&mut names, table.name(descriptor.name.get(LittleEndian))?)?;
         }
     }
-    Ok((architecture, names.into_iter().collect()))
+    add_delay_imports(file, &mut names)?;
+    Ok(names)
+}
+
+fn add_delay_imports<'data, Pe: ImageNtHeaders, R: ReadRef<'data>>(
+    file: &PeFile<'data, Pe, R>,
+    names: &mut BTreeSet<String>,
+) -> Result<()> {
+    let Some(directory) = file.data_directory(IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT) else {
+        return Ok(());
+    };
+    let row = std::mem::size_of::<ImageDelayloadDescriptor>();
+    let size = directory.size.get(LittleEndian) as usize;
+    let count = size / row;
+    // Include the required terminal null descriptor in the limit.
+    ensure!(
+        size.is_multiple_of(row) && (1..=MAX_LIBRARIES + 1).contains(&count),
+        "Invalid delay-load directory size"
+    );
+    let sections = file.section_table();
+    let (offset, available) = sections
+        .pe_file_range_at(directory.virtual_address.get(LittleEndian))
+        .context("Invalid delay-load directory range")?;
+    ensure!(
+        available as usize >= size,
+        "Invalid delay-load directory range"
+    );
+    let data = file.data();
+    let table = data
+        .read_bytes_at(u64::from(offset), size as u64)
+        .map_err(|_| anyhow::anyhow!("Incomplete delay-load directory"))?;
+    let (descriptors, _) = object::pod::slice_from_bytes::<ImageDelayloadDescriptor>(table, count)
+        .map_err(|_| anyhow::anyhow!("Invalid delay-load descriptors"))?;
+    for descriptor in descriptors {
+        if descriptor.is_null() {
+            return Ok(());
+        }
+        match descriptor.attributes.get(LittleEndian) {
+            // Older pointer-based records were never collected; don't guess their addresses.
+            0 => continue,
+            // Microsoft delayimp.h: modern descriptors use 32-bit relative addresses.
+            1 => {}
+            _ => bail!("Unknown delay-load descriptor format"),
+        }
+        // A valid library name need not be in the section holding the table.
+        let (offset, available) = sections
+            .pe_file_range_at(descriptor.dll_name_rva.get(LittleEndian))
+            .context("Invalid delay-loaded native dependency name")?;
+        let start = u64::from(offset);
+        let end = start + u64::from(available.min(MAX_NAME_WITH_NUL));
+        let name = data
+            .read_bytes_at_until(start..end, 0)
+            .map_err(|_| anyhow::anyhow!("Invalid delay-loaded native dependency name"))?;
+        add_import(names, name)?;
+    }
+    bail!("Missing delay-load directory terminator")
 }
 
 fn lookup(root: &Path, name: &str) -> Result<Option<std::path::PathBuf>> {
@@ -76,7 +155,7 @@ pub fn collect(folder: &Path, entry: &str, template_directory: &Path) -> Result<
             if !visited.insert(name.clone()) {
                 continue;
             }
-            if visited.len() > 512 {
+            if visited.len() > MAX_LIBRARIES {
                 bail!("Too many transitive native dependencies");
             }
             if let Some(existing) = lookup(folder, &name)? {
@@ -103,7 +182,7 @@ pub fn collect(folder: &Path, entry: &str, template_directory: &Path) -> Result<
 mod tests {
     use super::*;
 
-    fn pe(name: &str) -> Vec<u8> {
+    pub(super) fn pe(name: &str) -> Vec<u8> {
         let mut bytes = vec![0; 1024];
         bytes[..2].copy_from_slice(b"MZ");
         bytes[60..64].copy_from_slice(&128u32.to_le_bytes());
@@ -170,3 +249,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "export_dependencies_delay_tests.rs"]
+mod delay_tests;
