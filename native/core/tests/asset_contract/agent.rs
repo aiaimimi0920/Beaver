@@ -1,7 +1,14 @@
-use super::fixture::{stage, Fixture};
+use super::fixture::{frame, stage, Fixture};
 use anyhow::Result;
 use base64::Engine;
-use beaver_core::{asset_agent, asset_preview::Client, asset_task};
+use beaver_core::{
+    asset_agent,
+    asset_feedback::Submission,
+    asset_preview::Client,
+    asset_reference,
+    asset_task::{self, Annotation, Pick},
+};
+use image::{ImageEncoder, Rgba, RgbaImage};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -62,6 +69,115 @@ async fn poll_carries_actual_png_and_acknowledgement_waits_for_transport_deliver
     let state = asset_task::get(&db, &context.client.task_id)?;
     assert_eq!(state.feedback[0].status, "acknowledged");
     assert_eq!(state.feedback[0].history[1]["transport"], "inputImage");
+    Ok(())
+}
+
+#[tokio::test]
+async fn poll_shows_markers_on_gold_without_changing_frozen_input() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    let frame = frame();
+    let gold = Rgba([255, 195, 50, 255]);
+    let black = Rgba([0, 0, 0, 255]);
+    let white = Rgba([255, 255, 255, 255]);
+    let outline = Rgba([20, 17, 12, 255]);
+    let raw = RgbaImage::from_fn(frame.width, frame.height, |x, y| match (x < 32, y < 24) {
+        (true, true) => gold,
+        (_, true) => black,
+        _ => white,
+    });
+    let mut source = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut source).write_image(
+        raw.as_raw(),
+        frame.width,
+        frame.height,
+        image::ExtendedColorType::Rgba8,
+    )?;
+    let reference = asset_reference::capture(
+        &fixture.store,
+        &fixture.files,
+        &fixture.id,
+        frame.clone(),
+        &source,
+    )?;
+    assert_eq!(
+        asset_reference::annotated(&fixture.files, &reference, &[])?,
+        source
+    );
+    let pick = Pick {
+        frame_id: frame.id.clone(),
+        object_id: "mesh".into(),
+        object_name: "Mesh".into(),
+        instance_id: "instance".into(),
+        local: [0.0; 3],
+        world: [0.0; 3],
+        normal: [0.0, 0.0, 1.0],
+        face: 0,
+        vertices: 3,
+        polygons: 1,
+        point: [1.0, 1.0],
+    };
+    asset_reference::set_pick(&fixture.store, &fixture.id, &reference.id, pick.clone())?;
+    let annotations = vec![
+        Annotation {
+            kind: "box".into(),
+            points: vec![[0.125, 0.125], [0.38, 0.39]],
+        },
+        Annotation {
+            kind: "arrow".into(),
+            points: vec![[0.60, 0.20], [0.90, 0.20]],
+        },
+        Annotation {
+            kind: "brush".into(),
+            points: vec![[0.10, 0.65], [0.20, 0.65], [0.30, 0.75]],
+        },
+    ];
+    fixture.submit(Submission {
+        id: fixture.id.clone(),
+        feedback_id: "marked".into(),
+        timing: "now".into(),
+        text: "Adjust the object inside the marked gold panel.".into(),
+        reference_id: reference.id.clone(),
+        annotations: annotations.clone(),
+    })?;
+    let (context, _temp) = context(fixture, 0)?;
+    let reply = context.call(&params(json!({"operation":"poll"}))).await?;
+    assert_eq!(reply.delivered.as_deref(), Some("marked"));
+    let items = &reply.value["contentItems"];
+    let metadata: Value = serde_json::from_str(items[0]["text"].as_str().unwrap())?;
+    let feedback = &metadata["feedback"];
+    assert_eq!(feedback["reference"]["sha256"], reference.sha256);
+    assert_eq!(feedback["reference"]["frame"], serde_json::to_value(frame)?);
+    assert_eq!(feedback["reference"]["pick"], serde_json::to_value(pick)?);
+    assert_eq!(feedback["annotations"], serde_json::to_value(annotations)?);
+    let png = items[1]["imageUrl"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("data:image/png;base64,")
+        .unwrap();
+    let rendered =
+        image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(png)?)?
+            .to_rgba8();
+    assert_eq!(rendered.dimensions(), raw.dimensions());
+    for (point, expected) in [
+        ((7, 10), gold),
+        ((5, 10), outline),
+        ((4, 10), gold),
+        ((56, 9), gold), // existing arrow tip and both heads
+        ((42, 3), gold),
+        ((42, 15), gold),
+        ((58, 9), outline),
+        ((59, 9), black),
+        ((10, 30), gold),
+        ((10, 28), outline),
+        ((10, 27), white),
+        ((63, 47), gold), // pick clipped at the lower-right corner
+        ((61, 42), outline),
+        ((60, 42), white),
+        ((0, 42), white),
+    ] {
+        assert_eq!(*rendered.get_pixel(point.0, point.1), expected, "{point:?}");
+    }
+    assert_eq!(asset_reference::read(&context.files, &reference)?, source);
     Ok(())
 }
 

@@ -4,7 +4,7 @@ use crate::{
     store::Store,
 };
 use anyhow::{bail, Context, Result};
-use image::{ImageEncoder, Rgba, RgbaImage};
+use image::ImageEncoder;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -13,6 +13,7 @@ use std::{
 
 pub const MAX_IMAGE: usize = 4 * 1024 * 1024;
 const INTEGRITY_ERROR: &str = "Reference image integrity check failed";
+mod marks;
 
 pub fn capture(
     store: &Store,
@@ -183,48 +184,12 @@ pub fn annotated(
         return Ok(bytes);
     }
     let mut image = decode(&bytes)?.to_rgba8();
-    let point = |p: [f64; 2]| {
-        [
-            (p[0] * (reference.frame.width - 1) as f64) as i32,
-            (p[1] * (reference.frame.height - 1) as f64) as i32,
-        ]
-    };
-    for mark in annotations {
-        let a = point(mark.points[0]);
-        let b = point(mark.points[1]);
-        if mark.kind == "box" {
-            for (s, e) in [
-                (a, [b[0], a[1]]),
-                ([b[0], a[1]], b),
-                (b, [a[0], b[1]]),
-                ([a[0], b[1]], a),
-            ] {
-                line(&mut image, s, e);
-            }
-        } else {
-            for pair in mark.points.windows(2) {
-                line(&mut image, point(pair[0]), point(pair[1]));
-            }
-            if mark.kind == "arrow" {
-                let angle = ((a[1] - b[1]) as f64).atan2((a[0] - b[0]) as f64);
-                for d in [-0.45, 0.45] {
-                    line(
-                        &mut image,
-                        b,
-                        [
-                            b[0] + ((angle + d).cos() * 16.0) as i32,
-                            b[1] + ((angle + d).sin() * 16.0) as i32,
-                        ],
-                    );
-                }
-            }
-        }
-    }
-    if let Some(pick) = &reference.pick {
-        let p = point(pick.point);
-        line(&mut image, [p[0] - 9, p[1]], [p[0] + 9, p[1]]);
-        line(&mut image, [p[0], p[1] - 9], [p[0], p[1] + 9]);
-    }
+    marks::paint(
+        &mut image,
+        (reference.frame.width, reference.frame.height),
+        annotations,
+        reference.pick.as_ref().map(|pick| pick.point),
+    );
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png).write_image(
         image.as_raw(),
@@ -244,25 +209,6 @@ fn decode(bytes: &[u8]) -> Result<image::DynamicImage> {
     limits.max_alloc = Some(16 * 1024 * 1024);
     reader.limits(limits);
     Ok(reader.decode()?)
-}
-
-fn line(image: &mut RgbaImage, a: [i32; 2], b: [i32; 2]) {
-    let steps = (b[0] - a[0]).abs().max((b[1] - a[1]).abs()).max(1);
-    for step in 0..=steps {
-        let x = a[0] + (b[0] - a[0]) * step / steps;
-        let y = a[1] + (b[1] - a[1]) * step / steps;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                if x + dx >= 0
-                    && y + dy >= 0
-                    && x + dx < image.width() as i32
-                    && y + dy < image.height() as i32
-                {
-                    image.put_pixel((x + dx) as u32, (y + dy) as u32, Rgba([255, 195, 50, 255]));
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

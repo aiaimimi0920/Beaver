@@ -1,4 +1,4 @@
-//! Deterministic target layout; grouping changes ownership, never relative paths.
+//! Deterministic target layout; preserve selected model resource paths without rewriting files.
 use crate::{
     object_catalog::{ObjectFile, ObjectRecord, ObjectVersion},
     object_file_import_preparation::{FileLayout, Preparation},
@@ -90,12 +90,73 @@ fn destination_roots(preparation: &Preparation) -> Result<BTreeMap<&str, Destina
         };
         roots.insert(source.as_str(), root);
     }
+    if preparation.layout_version == FileLayout::GroupedModelTreeV3 {
+        preserve_grouped_model_trees(preparation, &individual, &mut roots)?;
+    }
     Ok(roots)
+}
+
+// The explicit group is the only permission to treat a set of individual file
+// picks as one model tree. Never infer a common ancestor between model roots,
+// change folder-selected layouts, or add an unselected dependency.
+fn preserve_grouped_model_trees<'a>(
+    preparation: &'a Preparation,
+    individual: &BTreeSet<&str>,
+    roots: &mut BTreeMap<&'a str, DestinationRoot<'a>>,
+) -> Result<()> {
+    let model_paths: BTreeSet<_> = preparation
+        .source
+        .files
+        .iter()
+        .filter(|file| file.kind == "model")
+        .map(|file| file.path.as_str())
+        .collect();
+    for group in &preparation.groups {
+        let mut models = group
+            .paths
+            .iter()
+            .map(String::as_str)
+            .filter(|path| model_paths.contains(path));
+        let Some(model) = models.next() else { continue };
+        if models.next().is_some()
+            || !individual.contains(model)
+            || !Path::new(model).extension().is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("gltf") || extension.eq_ignore_ascii_case("glb")
+            })
+        {
+            continue;
+        }
+        let source_root = roots.get(model).context("IMPORT_SOURCE_ROOT_MISSING")?;
+        if source_root.directory.is_some() {
+            continue;
+        }
+        let directory = Path::new(model)
+            .parent()
+            .context("IMPORT_SOURCE_PARENT_MISSING")?;
+        let index = source_root.index;
+        for file in &group.paths {
+            let path = file.as_str();
+            if individual.contains(path)
+                && Path::new(path).starts_with(directory)
+                && roots.get(path).is_some_and(|root| root.directory.is_none())
+            {
+                roots.insert(
+                    path,
+                    DestinationRoot {
+                        index,
+                        directory: Some(directory),
+                    },
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn objects(preparation: &Preparation) -> Result<Vec<ObjectRecord>> {
     let roots = destination_roots(preparation)?;
     let mut objects = BTreeMap::<String, (ObjectRecord, Vec<VersionFile>)>::new();
+    let mut claimed_paths = BTreeSet::new();
     let mut total = 0u64;
     for file in &preparation.source.files {
         total = total.checked_add(file.bytes).context("IMPORT_TOO_LARGE")?;
@@ -131,6 +192,12 @@ pub(super) fn objects(preparation: &Preparation) -> Result<Vec<ObjectRecord>> {
             crate::object_version_manifest::valid_asset_path(&path),
             "IMPORT_TARGET_PATH_INVALID"
         );
+        if preparation.layout_version == FileLayout::GroupedModelTreeV3 {
+            ensure!(
+                claimed_paths.insert(path.to_lowercase()),
+                "IMPORT_TARGET_PATH_COLLISION: {path}"
+            );
+        }
         let (object, frozen) = objects.entry(id.clone()).or_insert_with(|| {
             (
                 ObjectRecord {

@@ -23,6 +23,7 @@ import { perform, useValidationQuery } from "./useValidation";
 export function RunDetail({
   projectId,
   runId,
+  active = true,
   tasks,
   feedback,
   mutate,
@@ -32,6 +33,7 @@ export function RunDetail({
 }: {
   projectId: string;
   runId: string;
+  active?: boolean;
   tasks: Task[];
   feedback: Feedback[];
   mutate: Mutate;
@@ -185,7 +187,12 @@ export function RunDetail({
           <CodeResults run={run} />
         ) : (
           <>
-            <EvidenceViewer run={run} selection={selected} change={change} />
+            <EvidenceViewer
+              run={run}
+              selection={selected}
+              active={active && panel === "results"}
+              change={change}
+            />
             <div className="validation-toolbar">
               <button onClick={() => setPanel("feedback")}>
                 <Icon name="tasks" />

@@ -49,6 +49,7 @@ pub(crate) enum FileLayout {
     #[default]
     PerSelectionV1,
     SiblingFilesV2,
+    GroupedModelTreeV3,
 }
 
 impl FileLayout {
@@ -110,7 +111,11 @@ pub fn prepare(target: &Mutex<Store>, request: &Request) -> Result<Preparation> 
         "IMPORT_SOURCE_CHANGED: inspect again"
     );
     let identity_map = identities(request, &request.snapshot)?;
-    let layout_version = FileLayout::SiblingFilesV2;
+    let layout_version = if request.groups.is_empty() {
+        FileLayout::SiblingFilesV2
+    } else {
+        FileLayout::GroupedModelTreeV3
+    };
     let prepared = Preparation {
         schema_version: 1,
         layout_version,

@@ -244,6 +244,7 @@ export function ValidationView({
                 key={runId}
                 projectId={projectId}
                 runId={runId}
+                active={page === "workbench"}
                 tasks={tasks}
                 feedback={data.feedback}
                 mutate={mutate}

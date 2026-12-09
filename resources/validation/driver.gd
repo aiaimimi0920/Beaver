@@ -174,10 +174,14 @@ func execute_step(step: Dictionary) -> String:
 				Input.parse_input_event(event)
 				await get_tree().process_frame
 		"waitFor":
-			for index in int(step.timeout):
+			var timeout := int(step.timeout)
+			for index in timeout + 1:
 				var node := get_node_or_null(NodePath(step.node))
 				if node != null and node.get_indexed(NodePath(step.property)) == step.equals:
 					return ""
+				# Observe the last allowed frame without waiting or sampling again.
+				if index == timeout:
+					break
 				await get_tree().process_frame
 				if spec.video and index % int(spec.config.fps) == 0:
 					await captures.capture(step, "waiting-" + str(index))

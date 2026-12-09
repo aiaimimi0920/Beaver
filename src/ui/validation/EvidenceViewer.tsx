@@ -1,33 +1,51 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { assetUrl } from "../api";
 import { Field } from "../components";
 import { Icon } from "../Icon";
+import { guardEvidencePlayback } from "./evidence-playback";
 import type { Evidence, Selection, ValidationRun } from "./types";
 import type { Region } from "./flow";
 
 function Media({
   runId,
   item,
+  active,
   videoRef,
   seek,
 }: {
   runId: string;
   item: Evidence;
+  active: boolean;
   videoRef?: React.RefObject<HTMLVideoElement | null>;
   seek?: (time: number) => void;
 }) {
   const [error, setError] = useState(false);
   const url = assetUrl("validation", `${runId}/${item.id}`);
+  const paneVideo = useRef<HTMLVideoElement>(null);
+  const source = videoRef ?? paneVideo;
+  useLayoutEffect(() => {
+    const video = source.current;
+    if (video)
+      return guardEvidencePlayback(video, video.ownerDocument, active, seek);
+  }, [source, url, item.kind, active, seek]);
   return (
     <>
       {item.kind === "video" ? (
         <video
           key={url}
-          ref={videoRef}
+          ref={source}
           controls
           preload="metadata"
           src={url}
-          onTimeUpdate={(e) => seek?.(e.currentTarget.currentTime)}
+          onTimeUpdate={(e) => {
+            const video = e.currentTarget;
+            if (
+              active &&
+              !video.ownerDocument.hidden &&
+              source.current === video
+            )
+              seek?.(video.currentTime);
+          }}
           onError={() => setError(true)}
         />
       ) : (
@@ -50,10 +68,12 @@ function Media({
 export function EvidenceViewer({
   run,
   selection,
+  active = true,
   change,
 }: {
   run: ValidationRun;
   selection: Selection;
+  active?: boolean;
   change: (value: Selection) => void;
 }) {
   const item = run.evidence.find((e) => e.id === selection.evidenceId);
@@ -183,9 +203,10 @@ export function EvidenceViewer({
                 }}
               >
                 <Media
-                  key={item.id}
+                  key={JSON.stringify([run.id, item.id])}
                   runId={run.id}
                   item={item}
+                  active={active}
                   videoRef={video}
                   seek={setCursor}
                 />
@@ -210,9 +231,10 @@ export function EvidenceViewer({
                   {baseline.record.snapshotId.slice(0, 10)}
                 </figcaption>
                 <Media
-                  key={previous.id}
+                  key={JSON.stringify([baseline.run.id, previous.id])}
                   runId={baseline.run.id}
                   item={previous}
+                  active={active}
                 />
                 {baseline.integrityError && (
                   <p className="validation-error">{baseline.integrityError}</p>
