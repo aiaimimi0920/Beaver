@@ -1,4 +1,4 @@
-use crate::scheduler_runtime_ops::{close_sessions, interrupt_all, interrupt_task};
+use crate::scheduler_runtime_ops::{close_sessions, interrupt_all, interrupt_task, ActiveSlot};
 use crate::{
     executor::{Control, Outcome},
     files::Files,
@@ -225,13 +225,14 @@ async fn run(
         }
         if should_claim && !closing.load(Ordering::SeqCst) {
             let claimed = runtimes().and_then(|visible| {
-                scheduler_work::claim(
-                    &visible,
-                    active.len(),
-                    &parallel_limit,
-                    objects.is_some(),
-                    &owner,
-                )
+                let slots: Vec<_> = active
+                    .iter()
+                    .map(|(id, entry)| match &entry.object {
+                        Some(writer) => ActiveSlot::object(&entry.runtime, writer),
+                        None => ActiveSlot::legacy(&entry.runtime, id),
+                    })
+                    .collect();
+                scheduler_work::claim(&visible, &slots, &parallel_limit, objects.is_some(), &owner)
             });
             match claimed {
                 Ok(batch) => {

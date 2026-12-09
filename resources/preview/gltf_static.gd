@@ -3,6 +3,7 @@ extends SceneTree
 const MAX_NODES := 16000
 const MIN_SIZE := 0.00005
 const MAX_COORDINATE := 1000000.0
+const CAMERA_ALGORITHM := "projected-bounds-v2"
 var config: Dictionary
 
 
@@ -19,7 +20,7 @@ func receipt(status: String, mesh_count := 0) -> void:
 		"status": status,
 		"sourceSha256": config.sourceSha256,
 		"meshCount": mesh_count,
-		"camera": "automatic-bounds-v1",
+		"camera": CAMERA_ALGORITHM,
 	}))
 	file.close()
 	quit(0 if status == "complete" else 2)
@@ -66,15 +67,21 @@ func make_camera(view: SubViewport, bounds: AABB) -> Camera3D:
 	var camera := Camera3D.new()
 	camera.environment = environment
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
-	var short_axis := minf(1.0, float(view.size.x) / float(view.size.y))
+	camera.keep_aspect = Camera3D.KEEP_HEIGHT
 	var diameter := maxf(bounds.size.length(), 0.0001)
-	camera.size = diameter * 1.18 / short_axis
 	camera.near = maxf(0.00001, diameter * 0.01)
 	camera.far = maxf(1.0, diameter * 6.0)
 	view.add_child(camera)
 	var center := bounds.get_center()
 	camera.position = center + Vector3(0.18, 0.12, 1.0).normalized() * diameter * 2.4
 	camera.look_at(center, Vector3.UP)
+	# The AABB's projected spans leave the same margin in either viewing axis.
+	# Orthographic size is height; convert the horizontal requirement to height.
+	var basis := camera.global_transform.basis
+	var horizontal := basis.x.abs().dot(bounds.size)
+	var vertical := basis.y.abs().dot(bounds.size)
+	var aspect := float(view.size.x) / float(view.size.y)
+	camera.size = maxf(0.0001, maxf(vertical, horizontal / aspect) * 1.18)
 	camera.make_current()
 	var key := DirectionalLight3D.new()
 	key.light_energy = 0.7

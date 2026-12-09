@@ -18,6 +18,8 @@ mod fixture;
 mod objects;
 #[path = "project_derivation_planning_rejection_tests.rs"]
 mod rejection;
+#[path = "project_derivation_planning_resume_tests.rs"]
+mod resume;
 use fixture::{current, Fixture};
 
 #[test]
@@ -25,6 +27,18 @@ fn project_derivation_planning_preserves_history_and_explicitly_adopts_then_comm
 {
     let f = Fixture::new()?;
     let before = data_backup::inventory(&f.base.source)?;
+    let source = ProjectStore::open(&f.base.source, "original")?.into_runtime();
+    let source_prompt = current(&source, "object-task-plan")?
+        .proposal
+        .unwrap()
+        .tasks[0]
+        .prompt
+        .clone();
+    assert!(source_prompt.starts_with("Do not replace original start-adopted in this text"));
+    assert!(
+        source_prompt.contains("保留 original / start-adopted / planning:start-adopted 叙述原文")
+    );
+    drop(source);
     copy::inspect_source(&f.base.source)?;
     let preparation = f.base.temp.path().join("prepared");
     let prepared = copy::prepare(f.base.request(), &preparation)?;
@@ -140,10 +154,7 @@ fn project_derivation_planning_preserves_history_and_explicitly_adopts_then_comm
     )?;
     let mut draft = adopted_now.adopted_draft.unwrap();
     assert_eq!(draft.plan.tasks[0].prompt, "original baseline");
-    assert_eq!(
-        draft.plan.tasks[1].prompt,
-        "Do not replace original start-adopted in this text"
-    );
+    assert_eq!(draft.plan.tasks[1].prompt, source_prompt);
     draft.plan.tasks[1].prompt.push_str(" edited in copy");
     object_tasks::save_draft(
         &runtime,

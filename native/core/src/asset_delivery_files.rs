@@ -1,14 +1,14 @@
 use crate::{
     asset_task,
-    files::{file_hash_limited, safe_path, Files, Snapshot},
+    files::{copy_with_digest, file_hash_limited, safe_path, Files, Snapshot},
     store::Store,
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{self, Read},
-    path::Path,
+    io::Read,
+    path::{Path, PathBuf},
 };
 
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -192,24 +192,57 @@ pub fn export(files: &Files, candidate: &Candidate) -> Result<std::path::PathBuf
     export_snapshot(files, &candidate.files)
 }
 
+fn export_blob(files: &Files, hash: &str) -> Result<(PathBuf, u64)> {
+    let blob = files.blob(hash)?;
+    let metadata = fs::symlink_metadata(&blob)?;
+    ensure!(
+        !crate::files::linked(&metadata)
+            && metadata.is_file()
+            && metadata.len() > 0
+            && metadata.len() <= MAX_FILE_BYTES,
+        "Frozen candidate file is missing, linked or invalid"
+    );
+    Ok((blob, metadata.len()))
+}
+
 pub fn export_snapshot(files: &Files, snapshot: &Snapshot) -> Result<std::path::PathBuf> {
-    // Bound the union as well as each retained file.
-    verify(files, snapshot)?;
+    // Check the union before staging. Digest the exact CAS bytes being copied
+    // below, rather than doing another full input read before staging.
+    let mut total = 0;
+    for hash in snapshot.values() {
+        total += export_blob(files, hash)?.1;
+    }
+    ensure!(
+        !snapshot.is_empty() && total <= MAX_TOTAL_BYTES,
+        "Invalid candidate size"
+    );
     let root = files.delivery_exports()?;
     fs::create_dir_all(&root)?;
     let directory = tempfile::Builder::new()
         .prefix("candidate-")
         .tempdir_in(root)?;
+    let mut copied_total = 0;
     for (path, hash) in snapshot {
         let target = safe_path(directory.path(), path)?;
         fs::create_dir_all(target.parent().context("Invalid export path")?)?;
-        let copied = io::copy(
-            &mut fs::File::open(files.blob(hash)?)?.take(MAX_FILE_BYTES + 1),
+        let (blob, expected_bytes) = export_blob(files, hash)?;
+        let limit = MAX_FILE_BYTES.min(MAX_TOTAL_BYTES - copied_total);
+        // At most one excess byte reaches the private stage to detect growth;
+        // nothing is retained or returned until the entire batch verifies.
+        let (copied, actual_hash) = copy_with_digest(
+            &mut fs::File::open(blob)?.take(limit + 1),
             &mut fs::File::create(&target)?,
+            None,
         )?;
         ensure!(
             copied <= MAX_FILE_BYTES,
             "Export file grew beyond size limit"
+        );
+        copied_total += copied;
+        ensure!(copied_total <= MAX_TOTAL_BYTES, "Invalid candidate size");
+        ensure!(
+            copied == expected_bytes && actual_hash == *hash,
+            "Frozen candidate hash mismatch"
         );
         ensure!(
             file_hash_limited(&target, Some(MAX_FILE_BYTES))?.as_ref() == Some(hash),
@@ -218,3 +251,7 @@ pub fn export_snapshot(files: &Files, snapshot: &Snapshot) -> Result<std::path::
     }
     Ok(directory.keep())
 }
+
+#[cfg(test)]
+#[path = "asset_delivery_export_tests.rs"]
+mod export_tests;

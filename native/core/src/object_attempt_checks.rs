@@ -7,7 +7,7 @@ use crate::{
     project_runtime::ProjectRuntime,
 };
 use anyhow::{ensure, Result};
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 #[path = "object_attempt_check_engine.rs"]
@@ -188,4 +188,55 @@ pub fn list(runtime: &ProjectRuntime, project: &str, attempt_id: &str) -> Result
             .then_with(|| a.request.request_id.cmp(&b.request.request_id))
     });
     Ok(reports)
+}
+
+// Only a well-formed locator for a different exact report is enough to skip
+// its payload here. The complete history/audit entry above remains unfiltered.
+const REVIEW_ROWS: &str = "
+    WITH located AS (
+        SELECT rowid,id,value,
+          json_extract(value,'$.request.requestId') AS record_id,
+          json_extract(value,'$.request.projectId') AS project_id,
+          json_extract(value,'$.request.target.attemptId') AS attempt_id
+        FROM entities WHERE kind=?1
+    )
+    SELECT id,value FROM located WHERE CASE
+      WHEN typeof(value) <> 'text' OR NOT json_valid(value) THEN 1
+      WHEN id = ?4 THEN 1
+      WHEN typeof(record_id) <> 'text' OR record_id IS NOT id
+        OR length(record_id) NOT BETWEEN 1 AND 128
+        OR instr(record_id,char(0)) <> 0 OR record_id GLOB '*[^A-Za-z0-9_.:-]*' THEN 1
+      WHEN typeof(project_id) <> 'text' OR project_id IS NOT ?2 THEN 1
+      WHEN typeof(attempt_id) <> 'text' OR length(attempt_id) NOT BETWEEN 1 AND 128
+        OR instr(attempt_id,char(0)) <> 0 OR attempt_id GLOB '*[^A-Za-z0-9_.:-]*' THEN 1
+      ELSE attempt_id = ?3
+    END ORDER BY rowid DESC";
+
+/// Verify every report scoped to the same attempt before returning the exact
+/// requested receipt. Untyped or ambiguous locators still take the strict path.
+pub(crate) fn checked_for_review(
+    connection: &Connection,
+    attempt: &Attempt,
+    request_id: &str,
+) -> Result<Option<Report>> {
+    let project = &attempt.preparation.project_id;
+    let mut query = connection.prepare(REVIEW_ROWS)?;
+    let mut rows = query.query(params![KIND, project, attempt.id, request_id])?;
+    let mut selected = None;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let report: Report = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+        if report.request.target.attempt_id != attempt.id {
+            continue;
+        }
+        ensure!(
+            id == report.request.request_id,
+            "OBJECT_CHECK_REPORT_MISMATCH"
+        );
+        verify_report(&report, attempt)?;
+        if id == request_id {
+            selected = Some(report);
+        }
+    }
+    Ok(selected)
 }

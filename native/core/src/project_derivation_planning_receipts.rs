@@ -20,6 +20,8 @@ pub(crate) fn validate(
     let mut cancels = BTreeSet::new();
     let mut revisions = BTreeSet::new();
     let mut answers: BTreeMap<String, Vec<AnswerRequest>> = BTreeMap::new();
+    let mut resumes: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    let mut first_terminal = BTreeMap::new();
     for entity in entities
         .iter()
         .filter(|e| e.kind == "object_task_planning_receipt")
@@ -65,6 +67,19 @@ pub(crate) fn validate(
                     input.expected_revision,
                 )
             }
+            "resume" => {
+                let input: SessionRequest = serde_json::from_value(receipt.request)?;
+                resumes
+                    .entry(session.id.clone())
+                    .or_default()
+                    .push(input.expected_revision);
+                (
+                    input.project_id,
+                    input.request_id,
+                    input.session_id,
+                    input.expected_revision,
+                )
+            }
             "adopt" | "cancel" => {
                 let input: SessionRequest = serde_json::from_value(receipt.request)?;
                 ensure!(
@@ -76,6 +91,10 @@ pub(crate) fn validate(
                     },
                     "DERIVATION_PLANNING_TERMINAL_RECEIPT"
                 );
+                first_terminal
+                    .entry(session.id.clone())
+                    .and_modify(|first: &mut u64| *first = (*first).min(input.expected_revision))
+                    .or_insert(input.expected_revision);
                 (
                     input.project_id,
                     input.request_id,
@@ -110,10 +129,25 @@ pub(crate) fn validate(
         );
         let mut receipts = answers.remove(&session.id).unwrap_or_default();
         receipts.sort_by_key(|r| r.expected_revision);
+        let mut resumed_at = resumes.remove(&session.id).unwrap_or_default();
         ensure!(
-            session.round as usize == receipts.len() + 1,
+            session.round as usize == receipts.len() + resumed_at.len() + 1,
             "DERIVATION_PLANNING_ANSWER_ROUNDS"
         );
+        if !resumed_at.is_empty() {
+            // A continuation writes Running. Another explicit continuation
+            // needs at least one intervening state write before its receipt.
+            resumed_at.extend(receipts.iter().map(|r| r.expected_revision));
+            resumed_at.sort_unstable();
+            ensure!(
+                resumed_at[0] >= 2
+                    && resumed_at.windows(2).all(|pair| pair[1] - pair[0] >= 2)
+                    && first_terminal
+                        .get(&session.id)
+                        .is_none_or(|end| *end > *resumed_at.last().unwrap()),
+                "DERIVATION_PLANNING_RESUME_REVISION"
+            );
+        }
         let manual: Vec<_> = session
             .decisions
             .iter()

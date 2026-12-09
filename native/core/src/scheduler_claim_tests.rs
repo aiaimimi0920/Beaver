@@ -28,7 +28,7 @@ fn runtime_claim_prefers_project_duplicate_over_host_task() -> Result<()> {
             .put("task", id, &queued_project_task(id, "legacy"))?;
     }
     let limit: ParallelLimit = Arc::new(|| Ok(2));
-    let claimed = claim_next_runtimes(&[project, host], 0, &limit).map_err(anyhow::Error::msg)?;
+    let claimed = claim_next_runtimes(&[project, host], &limit).map_err(anyhow::Error::msg)?;
     assert_eq!(claimed.len(), 2);
     assert_eq!(claimed[0].task["id"], "shared");
     assert!(matches!(claimed[0].runtime.owner(), RuntimeOwner::Project(id) if id == "project-a"));
@@ -53,7 +53,7 @@ fn runtime_claim_keeps_legacy_host_task_available() -> Result<()> {
         .unwrap()
         .put("task", "legacy", &queued_project_task("legacy", "legacy"))?;
     let limit: ParallelLimit = Arc::new(|| Ok(1));
-    let claimed = claim_next_runtimes(&[host], 0, &limit).map_err(anyhow::Error::msg)?;
+    let claimed = claim_next_runtimes(&[host], &limit).map_err(anyhow::Error::msg)?;
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].task["id"], "legacy");
     assert_eq!(claimed[0].runtime.owner(), &RuntimeOwner::Host);
@@ -77,13 +77,12 @@ fn runtime_claim_applies_global_capacity_across_project_and_host() -> Result<()>
     )?;
     let one_slot: ParallelLimit = Arc::new(|| Ok(1));
     assert!(
-        claim_next_runtimes(&[project.clone(), host.clone()], 0, &one_slot)
+        claim_next_runtimes(&[project.clone(), host.clone()], &one_slot)
             .map_err(anyhow::Error::msg)?
             .is_empty()
     );
     let two_slots: ParallelLimit = Arc::new(|| Ok(2));
-    let claimed =
-        claim_next_runtimes(&[project, host], 0, &two_slots).map_err(anyhow::Error::msg)?;
+    let claimed = claim_next_runtimes(&[project, host], &two_slots).map_err(anyhow::Error::msg)?;
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].task["id"], "host-queued");
     Ok(())

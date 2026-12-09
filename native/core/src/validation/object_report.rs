@@ -57,48 +57,54 @@ pub fn get(runtime: &ProjectRuntime, request: &Request) -> Result<Evidence> {
         valid_id(&request.request_id) && valid_id(&request.attempt_id),
         "INVALID_OBJECT_CHECK_REQUEST"
     );
-    let report = checks::list(runtime, &request.project_id, &request.attempt_id)?
-        .into_iter()
-        .find(|report| report.request.request_id == request.request_id)
+    let handle = runtime.store();
+    let store = handle
+        .lock()
+        .map_err(|_| anyhow::anyhow!("validation object store lock poisoned"))?;
+    let attempt = views::read(&store.connection, &request.project_id, &request.attempt_id)?;
+    let report = checks::checked_for_review(&store.connection, &attempt, &request.request_id)?
         .context("OBJECT_CHECK_REPORT_NOT_FOUND")?;
-    let stage_id = {
-        let handle = runtime.store();
-        let store = handle
-            .lock()
-            .map_err(|_| anyhow::anyhow!("validation object store lock poisoned"))?;
-        let attempt = views::read(&store.connection, &request.project_id, &request.attempt_id)?;
-        ensure!(
-            Target::from_record(&attempt) == report.request.target,
-            "OBJECT_ATTEMPT_STALE_TARGET"
-        );
-        attempt
-            .fine
-            .stage_id
-            .context("OBJECT_ATTEMPT_STAGE_REQUIRED")?
-    };
-    let mut candidate_reviews = Vec::new();
-    for review in candidate::list(runtime, &request.project_id, &request.attempt_id)? {
-        if review.request.check_request_id != request.request_id {
-            continue;
-        }
-        ensure!(
-            review.request.target == report.request.target
-                && review.output_digest == report.output_digest,
-            "OBJECT_CANDIDATE_REPORT_MISMATCH"
-        );
-        candidate_reviews.push(CandidateReview {
-            request_id: review.request.request_id,
-            source_digest: review.source_digest,
-            output_digest: review.output_digest,
-        });
-    }
+    let stage_id = attempt
+        .fine
+        .stage_id
+        .context("OBJECT_ATTEMPT_STAGE_REQUIRED")?;
+    let mut reviews = Vec::new();
+    candidate::visit_for_review(
+        &store.connection,
+        &request.project_id,
+        &request.attempt_id,
+        |review| {
+            if review.request.check_request_id == request.request_id {
+                ensure!(
+                    review.request.target == report.request.target
+                        && review.output_digest == report.output_digest,
+                    "OBJECT_CANDIDATE_REPORT_MISMATCH"
+                );
+                reviews.push((
+                    review.time,
+                    CandidateReview {
+                        request_id: review.request.request_id,
+                        source_digest: review.source_digest,
+                        output_digest: review.output_digest,
+                    },
+                ));
+            }
+            Ok(())
+        },
+    )?;
+    drop(store);
+    reviews.sort_by(|(time_a, a), (time_b, b)| {
+        time_a
+            .cmp(time_b)
+            .then_with(|| a.request_id.cmp(&b.request_id))
+    });
     Ok(Evidence {
         source: Source {
             kind: SourceKind::ObjectAttempt,
             project_id: request.project_id.clone(),
             target: report.request.target.clone(),
             stage_id,
-            candidate_reviews,
+            candidate_reviews: reviews.into_iter().map(|(_, review)| review).collect(),
         },
         report,
     })

@@ -22,7 +22,8 @@ use std::{
 mod dependencies;
 
 pub(crate) const PROJECT_CONFIG: &str = "gltf-static-v1";
-const RUNNER: &str = "beaver-gltf-static-v1";
+const RUNNER: &str = "beaver-gltf-static-v2";
+const CAMERA: &str = "projected-bounds-v2";
 const MAX_PNG_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_RECEIPT_BYTES: u64 = 16 * 1024;
 
@@ -170,7 +171,7 @@ pub(super) fn execute(
         result.code == 0
             && receipt.source_sha256.as_deref() == Some(source.sha256.as_str())
             && receipt.mesh_count.is_some_and(|count| count > 0)
-            && receipt.camera.as_deref() == Some("automatic-bounds-v1"),
+            && receipt.camera.as_deref() == Some(CAMERA),
         "PREVIEW_GLTF_RECEIPT_INVALID"
     );
     super::sandbox::check_output(&result)?;
@@ -218,3 +219,7 @@ fn validate_frame(path: &Path, size: (u32, u32)) -> Result<String> {
 #[cfg(test)]
 #[path = "gltf_preview/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "gltf_preview/framing_tests.rs"]
+mod framing_tests;

@@ -56,7 +56,7 @@ fn pre_unregister_snapshot_cannot_coordinate_or_claim_but_keeps_active_controls(
         }
     });
     assert!(!snapshot.is_draining());
-    assert!(claim_next_runtimes(&[snapshot.clone()], 0, &limit)
+    assert!(claim_next_runtimes(&[snapshot.clone()], &limit)
         .map_err(anyhow::Error::msg)?
         .is_empty());
     assert_eq!(
@@ -83,7 +83,7 @@ fn pre_unregister_snapshot_cannot_coordinate_or_claim_but_keeps_active_controls(
 
     host.lock().unwrap().put("project", "p", &project)?;
     let limit: ParallelLimit = Arc::new(|| Ok(6));
-    let claims = claim_next_runtimes(&[snapshot], 0, &limit).map_err(anyhow::Error::msg)?;
+    let claims = claim_next_runtimes(&[snapshot], &limit).map_err(anyhow::Error::msg)?;
     assert_eq!(claims.len(), 1);
     assert_eq!(claims[0].task["id"], "q");
     assert_eq!(

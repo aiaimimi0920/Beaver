@@ -12,6 +12,12 @@ use serde_json::json;
 #[path = "object_task_planning_brief.rs"]
 pub(crate) mod brief;
 
+#[path = "object_task_planning_resume.rs"]
+mod resume_command;
+pub use resume_command::resume;
+
+pub(crate) const MAX_ROUNDS: u32 = 12;
+
 pub use crate::object_task_planning_types::{
     AnswerRequest, Decision, RoundKey, Session, SessionRequest, StartRequest, Status, Transition,
 };
@@ -131,7 +137,10 @@ pub fn answer(runtime: &ProjectRuntime, input: &AnswerRequest) -> Result<Transit
             record.session.status == Status::AwaitingInput,
             "OBJECT_PLANNING_NOT_WAITING"
         );
-        ensure!(record.session.round < 12, "OBJECT_PLANNING_ROUND_LIMIT");
+        ensure!(
+            record.session.round < MAX_ROUNDS,
+            "OBJECT_PLANNING_ROUND_LIMIT"
+        );
         repository::scope(db, &record.session.input)?;
         let answers = crate::clarifications::validate_answers(
             &json!({"questions":record.session.questions}),

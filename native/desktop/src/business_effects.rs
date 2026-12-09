@@ -54,6 +54,7 @@ pub(crate) fn planning_notifies(method: &str) -> bool {
         method,
         "objectTaskPlanning.start"
             | "objectTaskPlanning.answer"
+            | "objectTaskPlanning.resume"
             | "objectTaskPlanning.cancel"
             | "objectTaskPlanning.adopt"
     )
@@ -129,7 +130,7 @@ mod tests {
             .filter(|_| planning_notifies("objectTaskPlanning.get"))
             .count();
         assert_eq!(polling_notifications, 0);
-        for transition in ["start", "answer", "cancel", "adopt"] {
+        for transition in ["start", "answer", "resume", "cancel", "adopt"] {
             assert!(planning_notifies(&format!(
                 "objectTaskPlanning.{transition}"
             )));

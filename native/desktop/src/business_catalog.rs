@@ -72,6 +72,7 @@ pub fn tools() -> Vec<Value> {
         ("objectTaskPlanning.get", "Read the current Codex planning session for a project draft.", "projectId:s,draftId:s", "", true),
         ("objectTask.suggestTitle", "Request a read-only Codex title suggestion from supplied draft text. Returns a candidate only; explicit user acceptance and draft saving remain separate.", "projectId:s,prompt:s,acceptance:s", "", true),
         ("objectTaskPlanning.answer", "Answer the current Codex planning questions and resume the round.", "projectId:s,sessionId:s,requestId:s,expectedRevision:i,answers:o", "", false),
+        ("objectTaskPlanning.resume", "Explicitly start a fresh read-only round for the interrupted current plan, retaining confirmed answers. It never executes tasks.", "projectId:s,sessionId:s,requestId:s,expectedRevision:i", "", false),
         ("objectTaskPlanning.cancel", "Cancel a running or awaiting Codex planning round.", "projectId:s,sessionId:s,requestId:s,expectedRevision:i", "", false),
         ("objectTaskPlanning.adopt", "Explicitly adopt a reviewed Codex proposal into the object-task draft; execution remains a separate commit.", "projectId:s,sessionId:s,requestId:s,expectedRevision:i", "", false),
         ("task.accept", "Accept a completed task and its feature baseline.", "id:s", "", false),
@@ -418,5 +419,13 @@ mod planning_contract_tests {
         invalid["expectedDraftRevision"] = json!("0");
         assert!(validate("objectTaskPlanning.start", &invalid).is_err());
         assert!(validate("objectTaskPlanning.get", &json!({"projectId":"p"})).is_err());
+        let mut resume =
+            json!({"projectId":"p","sessionId":"s","requestId":"restart","expectedRevision":2});
+        assert!(validate("objectTaskPlanning.resume", &resume).is_ok());
+        resume["expectedRevision"] = json!("2");
+        assert!(validate("objectTaskPlanning.resume", &resume).is_err());
+        resume["expectedRevision"] = json!(2);
+        resume.as_object_mut().unwrap().remove("sessionId");
+        assert!(validate("objectTaskPlanning.resume", &resume).is_err());
     }
 }

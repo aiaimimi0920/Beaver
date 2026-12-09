@@ -10,7 +10,7 @@ use crate::{
     project_runtime::ProjectRuntime,
 };
 use anyhow::{ensure, Context, Result};
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 #[path = "object_candidate_derivation.rs"]
@@ -224,4 +224,65 @@ pub fn list(runtime: &ProjectRuntime, project: &str, attempt_id: &str) -> Result
             .then_with(|| a.request.request_id.cmp(&b.request.request_id))
     });
     Ok(reports)
+}
+
+// Use both the persisted target and its frozen source identity to route a
+// receipt. Leave unclear or contradictory identities to strict Rust checking.
+const REVIEW_ROWS: &str = "
+    WITH located AS (
+        SELECT rowid,id,value,
+          json_extract(value,'$.report.request.requestId') AS record_id,
+          json_extract(value,'$.report.request.projectId') AS project_id,
+          json_extract(value,'$.report.request.target.attemptId') AS attempt_id,
+          json_extract(value,'$.report.request.checkRequestId') AS check_id,
+          json_extract(value,'$.source.records.attempt.id') AS frozen_id,
+          json_extract(value,'$.source.records.attempt.preparation.projectId') AS frozen_project
+        FROM entities WHERE kind=?1
+    )
+    SELECT id,value FROM located WHERE CASE
+      WHEN typeof(value) <> 'text' OR NOT json_valid(value) THEN 1
+      WHEN typeof(record_id) <> 'text' OR record_id IS NOT id
+        OR length(record_id) NOT BETWEEN 1 AND 128
+        OR instr(record_id,char(0)) <> 0 OR record_id GLOB '*[^A-Za-z0-9_.:-]*' THEN 1
+      WHEN typeof(project_id) <> 'text' OR project_id IS NOT ?2
+        OR frozen_project IS NOT project_id THEN 1
+      WHEN typeof(attempt_id) <> 'text' OR length(attempt_id) NOT BETWEEN 1 AND 128
+        OR instr(attempt_id,char(0)) <> 0 OR attempt_id GLOB '*[^A-Za-z0-9_.:-]*'
+        OR frozen_id IS NOT attempt_id THEN 1
+      WHEN typeof(check_id) <> 'text' OR length(check_id) NOT BETWEEN 1 AND 128
+        OR instr(check_id,char(0)) <> 0 OR check_id GLOB '*[^A-Za-z0-9_.:-]*' THEN 1
+      ELSE attempt_id = ?3
+    END ORDER BY rowid DESC";
+
+pub(crate) fn visit_for_review(
+    connection: &Connection,
+    project: &str,
+    attempt_id: &str,
+    mut visit: impl FnMut(Report) -> Result<()>,
+) -> Result<()> {
+    let mut query = connection.prepare(REVIEW_ROWS)?;
+    let mut rows = query.query(params![KIND, project, attempt_id])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let saved: Stored = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+        let request = &saved.report.request;
+        let frozen = saved.source.records.attempt.as_ref();
+        if request.target.attempt_id != attempt_id
+            && !frozen.is_some_and(|attempt| attempt.id == attempt_id)
+        {
+            continue;
+        }
+        ensure!(
+            id == request.request_id
+                && request.project_id == project
+                && frozen.is_some_and(|attempt| {
+                    attempt.id == attempt_id
+                        && attempt.preparation.project_id == project
+                        && Target::from_record(attempt) == request.target
+                }),
+            "OBJECT_CANDIDATE_REPORT_MISMATCH"
+        );
+        visit(checked(saved)?)?;
+    }
+    Ok(())
 }

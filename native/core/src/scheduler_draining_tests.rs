@@ -46,7 +46,7 @@ fn draining_project_blocks_claims_and_shadows_but_preserves_controls() -> Result
     )?;
     let limit: ParallelLimit = Arc::new(|| Ok(6));
     let runtimes = vec![host.clone(), active.clone().draining()];
-    let claims = claim_next_runtimes(&runtimes, 0, &limit).map_err(anyhow::Error::msg)?;
+    let claims = claim_next_runtimes(&runtimes, &limit).map_err(anyhow::Error::msg)?;
     assert_eq!(claims.len(), 1);
     assert_eq!(claims[0].task["id"], "legacy");
     assert_eq!(
@@ -74,7 +74,7 @@ fn draining_project_blocks_claims_and_shadows_but_preserves_controls() -> Result
     );
 
     let claims =
-        claim_next_runtimes(&[host.clone(), active], 0, &limit).map_err(anyhow::Error::msg)?;
+        claim_next_runtimes(&[host.clone(), active], &limit).map_err(anyhow::Error::msg)?;
     assert_eq!(claims.len(), 1);
     assert_eq!(claims[0].task["id"], "queued");
     assert_eq!(
@@ -137,7 +137,7 @@ fn closed_project_host_history_is_not_claimed_or_reconciled() -> Result<()> {
         )?;
     }
     let limit: ParallelLimit = Arc::new(|| Ok(6));
-    let claims = claim_next_runtimes(&[runtime], 0, &limit).map_err(anyhow::Error::msg)?;
+    let claims = claim_next_runtimes(&[runtime], &limit).map_err(anyhow::Error::msg)?;
     assert_eq!(claims.len(), 1);
     assert_eq!(claims[0].task["id"], "valid");
     let db = store.lock().unwrap();
@@ -168,16 +168,14 @@ fn draining_project_does_not_reconcile_completed_children() -> Result<()> {
         Arc::new(Files::new(temp.path().into())),
     );
     let limit: ParallelLimit = Arc::new(|| Ok(1));
-    assert!(
-        claim_next_runtimes(&[runtime.clone().draining()], 0, &limit)
-            .map_err(anyhow::Error::msg)?
-            .is_empty()
-    );
+    assert!(claim_next_runtimes(&[runtime.clone().draining()], &limit)
+        .map_err(anyhow::Error::msg)?
+        .is_empty());
     assert_eq!(
         store.lock().unwrap().get::<Value>("task", "parent")?,
         Some(parent)
     );
-    claim_next_runtimes(&[runtime], 0, &limit).map_err(anyhow::Error::msg)?;
+    claim_next_runtimes(&[runtime], &limit).map_err(anyhow::Error::msg)?;
     assert_eq!(
         store
             .lock()

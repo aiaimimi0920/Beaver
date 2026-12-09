@@ -80,7 +80,7 @@ fn validate_record(record: &Record, plans: &Plans) -> Result<()> {
     ensure!(
         session.revision > 0
             && session.revision <= MAX_REVISION
-            && (1..=12).contains(&session.round)
+            && (1..=crate::object_task_planning::MAX_ROUNDS).contains(&session.round)
             && input.expected_draft_revision <= MAX_REVISION
             && input.expected_plan_revision <= plans.state.revision,
         "DERIVATION_PLANNING_REVISION"

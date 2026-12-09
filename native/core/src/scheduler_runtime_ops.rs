@@ -5,9 +5,13 @@ use crate::{
     store::Store,
 };
 use serde_json::{json, Value};
-use std::collections::HashSet;
 #[cfg(test)]
 use std::sync::Mutex;
+use std::{collections::HashSet, sync::Arc};
+
+#[path = "scheduler_occupancy.rs"]
+mod occupancy;
+pub(crate) use occupancy::ActiveSlot;
 
 #[derive(Clone)]
 pub(crate) struct ClaimedTask {
@@ -58,36 +62,35 @@ fn claim(
 #[cfg(test)]
 pub(crate) fn claim_next_runtimes(
     runtimes: &[TaskRuntime],
-    active: usize,
     parallel_limit: &ParallelLimit,
 ) -> Result<Vec<ClaimedTask>, String> {
-    claim_batch(runtimes, active, parallel_limit).map(|(claimed, _)| claimed)
+    claim_batch(runtimes, &[], parallel_limit).map(|(claimed, _)| claimed)
 }
 
 pub(crate) fn claim_batch(
     runtimes: &[TaskRuntime],
-    active: usize,
+    active: &[ActiveSlot<'_>],
     parallel_limit: &ParallelLimit,
 ) -> Result<(Vec<ClaimedTask>, usize), String> {
     let limit = parallel_limit()?.clamp(1, 6);
     let mut snapshots = Vec::new();
-    let mut object_running = 0;
-    let mut object_projects = HashSet::new();
+    let mut slots = occupancy::Usage::new(active);
+    let mut counted_object_stores = HashSet::new();
     for runtime in runtimes {
         let store = runtime.store();
         let store = store.lock().map_err(|_| "数据库锁不可用".to_string())?;
         if let Some(project) = &runtime.project {
-            if object_projects.insert(project.project_id().to_owned()) {
-                object_running += store
+            if counted_object_stores.insert((Arc::as_ptr(&runtime.store), project.project_id())) {
+                for entry in store
                     .list::<crate::object_task_queue::QueueEntry>(
                         crate::object_task_queue::QUEUE_KIND,
                     )
                     .map_err(|error| error.to_string())?
-                    .into_iter()
-                    .filter(|entry| {
-                        entry.project_id == project.project_id() && entry.state == "running"
-                    })
-                    .count();
+                {
+                    if entry.project_id == project.project_id() && entry.state == "running" {
+                        slots.durable_object(runtime, &entry);
+                    }
+                }
             }
         }
         let tasks: Vec<Value> = store.list("task").map_err(|error| error.to_string())?;
@@ -130,19 +133,18 @@ pub(crate) fn claim_batch(
         )
         .map_err(|error| error.to_string())?;
     }
-    let running = snapshots
-        .iter()
-        .map(|(runtime, tasks)| {
-            tasks
-                .iter()
-                .filter(|task| {
-                    authoritative_task(runtime, task, &project_ids, &project_task_ids)
-                        && task["status"] == "running"
-                })
-                .count()
-        })
-        .sum::<usize>();
-    let mut remaining = limit.saturating_sub((running + object_running).max(active));
+    let mut counted_legacy_stores = HashSet::new();
+    for (runtime, tasks) in &snapshots {
+        if counted_legacy_stores.insert(Arc::as_ptr(&runtime.store)) {
+            for task in tasks.iter().filter(|task| {
+                authoritative_task(runtime, task, &project_ids, &project_task_ids)
+                    && task["status"] == "running"
+            }) {
+                slots.durable_legacy(runtime, task["id"].as_str());
+            }
+        }
+    }
+    let mut remaining = limit.saturating_sub(slots.used());
     let mut claimed = Vec::new();
     let mut claimed_ids = HashSet::new();
     for (runtime, tasks) in snapshots {

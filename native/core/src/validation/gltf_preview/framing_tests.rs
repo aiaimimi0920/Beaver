@@ -1,0 +1,176 @@
+use super::{tests::queue_version, CAMERA, PROJECT_CONFIG, RUNNER};
+use crate::{
+    files::file_hash,
+    object_catalog_test_fixture::Fixture,
+    object_scene_preview,
+    validation::{confirmation, evidence, model::Evidence, repository, runner},
+};
+use anyhow::{Context, Result};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path, sync::atomic::AtomicBool};
+
+#[path = "framing_fixture.rs"]
+mod fixture;
+
+const MODEL: &str = "framing.GLB";
+
+#[derive(Debug)]
+struct Visible {
+    min: [u32; 2],
+    max: [u32; 2],
+    count: u32,
+    red: u32,
+    yellow: u32,
+}
+
+fn foreground(frame: &image::RgbImage) -> Visible {
+    let background = frame.get_pixel(0, 0).0;
+    let mut measured = Visible {
+        min: [frame.width(), frame.height()],
+        max: [0, 0],
+        count: 0,
+        red: 0,
+        yellow: 0,
+    };
+    for (x, y, pixel) in frame.enumerate_pixels() {
+        if pixel
+            .0
+            .into_iter()
+            .zip(background)
+            .map(|(a, b)| u16::from(a.abs_diff(b)))
+            .sum::<u16>()
+            <= 12
+        {
+            continue;
+        }
+        for (axis, value) in [x, y].into_iter().enumerate() {
+            measured.min[axis] = measured.min[axis].min(value);
+            measured.max[axis] = measured.max[axis].max(value);
+        }
+        let [r, g, b] = pixel.0.map(u16::from);
+        measured.count += 1;
+        if r > g + 35 && r > b + 60 {
+            measured.red += 1;
+        }
+        if r > 170 && g > 150 && g > b + 70 {
+            measured.yellow += 1;
+        }
+    }
+    measured
+}
+
+#[test]
+#[ignore = "requires BEAVER_TEST_GODOT and an available graphical renderer"]
+fn gltf_static_preview_real_projected_framing_keeps_authored_extremes() -> Result<()> {
+    let engine = std::env::var("BEAVER_TEST_GODOT")?;
+    for (name, parts, axis, span, pixels) in [
+        ("wide", &fixture::WIDE, 0, 740, 18_000),
+        ("tall", &fixture::TALL, 1, 420, 8_000),
+        ("compact", &fixture::COMPACT, 1, 400, 145_000),
+    ] {
+        let f = Fixture::new()?;
+        let model = fixture::glb(parts)?;
+        let hash = format!("{:x}", Sha256::digest(&model));
+        fs::write(f.temp.path().join(MODEL), model)?;
+        let (mut run, target) = queue_version(&f, MODEL, &[MODEL])?;
+        assert_eq!(target.sha256, hash);
+        assert_eq!(run.snapshot[MODEL], hash);
+        let snapshot_id = run.snapshot_id.clone();
+        fs::remove_file(f.temp.path().join(MODEL))?;
+        runner::execute(
+            &f.runtime.files(),
+            Path::new(&engine),
+            None,
+            &mut run,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert_eq!(run.status, "completed", "{name}: {:?}", run.error);
+        assert_eq!(run.runner_version, RUNNER);
+        assert_eq!(run.snapshot_id, snapshot_id);
+        assert!(run.confirmations.is_empty());
+        assert_eq!(run.evidence.len(), 1);
+        let frame = &run.evidence[0];
+        assert_eq!(frame.state["sourceSha256"], hash);
+        assert_eq!(frame.state["cameraSource"], CAMERA);
+        assert_eq!(frame.state["renderer"], PROJECT_CONFIG);
+        assert_eq!(frame.state["meshCount"], parts.len() as u64);
+        let path = evidence::media_path(&f.runtime.files(), &run, &frame.id)?;
+        let image = image::open(path)?.to_rgb8();
+        assert_eq!(image.dimensions(), (960, 540));
+        let observed = foreground(&image);
+        assert!(observed.count >= pixels, "{name}: {observed:?}");
+        assert!(
+            observed.max[axis] - observed.min[axis] + 1 >= span,
+            "{name}: {observed:?}"
+        );
+        assert!(
+            observed.min[0] >= 25
+                && observed.min[1] >= 25
+                && image.width() - observed.max[0] > 25
+                && image.height() - observed.max[1] > 25,
+            "{name}: {observed:?}"
+        );
+        assert!(
+            observed.red > 30 && observed.yellow > 30,
+            "{name}: {observed:?}"
+        );
+        println!(
+            "{name}: {observed:?}, frozen source {hash}, PNG {}",
+            frame.sha256
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn gltf_static_preview_v1_receipt_remains_viewable_without_acceptance() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(f.temp.path().join(MODEL), fixture::glb(&fixture::COMPACT)?)?;
+    let (mut run, target) = queue_version(&f, MODEL, &[MODEL])?;
+    let directory = repository::run_dir(&f.runtime.files(), &run.id)?;
+    fs::create_dir_all(&directory)?;
+    let path = directory.join("model-render.png");
+    image::RgbImage::from_pixel(960, 540, image::Rgb([32, 128, 48])).save(&path)?;
+    let hash = file_hash(&path)?.context("fixture image missing")?;
+    run.runner_version = "beaver-gltf-static-v1".into();
+    run.engine_version = "4.6.stable".into();
+    run.status = "completed".into();
+    run.phase = "completed".into();
+    run.finished_at = Some(repository::now());
+    run.completed_steps = 1;
+    run.evidence.push(Evidence {
+        id: "old-frame".into(), file: "model-render.png".into(), sha256: hash, kind: "image".into(),
+        point: "preview:capture".into(), start: 0.0, end: 0.0, references: vec![],
+        state: json!({"renderer":PROJECT_CONFIG,"sourceSha256":target.sha256,"cameraSource":"automatic-bounds-v1","meshCount":4}),
+    });
+    let handle = f.runtime.store();
+    handle.lock().unwrap().put("validationRun", &run.id, &run)?;
+
+    let latest = object_scene_preview::latest(&f.runtime, &target)?;
+    assert!(latest["integrityError"].is_null());
+    assert_eq!(latest["projectConfig"], PROJECT_CONFIG);
+    assert_eq!(latest["run"]["runnerVersion"], "beaver-gltf-static-v1");
+    assert_eq!(
+        latest["run"]["evidence"][0]["state"]["cameraSource"],
+        "automatic-bounds-v1"
+    );
+    let viewed = evidence::media_path(&f.runtime.files(), &run, "old-frame")?;
+    assert_eq!(fs::read(viewed)?, fs::read(path)?);
+    let decision = confirmation::confirm(
+        &f.runtime.files(),
+        &mut handle.lock().unwrap(),
+        &run.id,
+        &run.snapshot_id,
+        &["old-frame".into()],
+        "must-not-accept",
+        "ui",
+    );
+    assert!(decision
+        .unwrap_err()
+        .to_string()
+        .contains("not acceptance evidence"));
+    assert_eq!(f.count("validationBaseline")?, 0);
+    Ok(())
+}

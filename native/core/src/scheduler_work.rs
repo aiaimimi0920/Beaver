@@ -5,6 +5,7 @@ use crate::{
     object_run_preparation::{self, PreparationClaim},
     scheduler::{ParallelLimit, RuntimeFactory},
     scheduler_runtime::TaskRuntime,
+    scheduler_runtime_ops::{self, ActiveSlot},
 };
 use serde_json::Value;
 use std::{
@@ -50,13 +51,13 @@ impl Work {
 
 pub(crate) fn claim(
     runtimes: &[TaskRuntime],
-    active: usize,
+    active: &[ActiveSlot<'_>],
     parallel_limit: &ParallelLimit,
     objects_enabled: bool,
     owner: &str,
 ) -> Result<Batch, String> {
     let (legacy, mut remaining) =
-        crate::scheduler_runtime_ops::claim_batch(runtimes, active, parallel_limit)?;
+        scheduler_runtime_ops::claim_batch(runtimes, active, parallel_limit)?;
     let mut claimed: Vec<_> = legacy
         .into_iter()
         .map(|task| Claimed {

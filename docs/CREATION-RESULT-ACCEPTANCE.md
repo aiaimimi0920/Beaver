@@ -35,7 +35,11 @@ GLB 也允许将资源保存在单独文件中。`object_publication_glb_sidecar
 
 此模式目前支持 glTF 2.0、标准 `.bin` 外置几何、PNG/JPEG/WebP 和有限的标准扩展。未识别的扩展、缺失或过短文件会明确报错，不用空图充当成果。上限为 16 MiB 清单、128 MiB 暂存数据、256 个外置文件；检查和渲染有独立时限。需要可用的 Godot 4.x 图形环境。此入口只提供静态预览，不开放交互镜头或编号批注，不代表确定材质、动画、画面或发布已通过验收，也不提供操作系统隔离。
 
+新渲染按正交相机看到的横纵范围取景，保持边距，长宽比不同的模型也能充分利用画面。预览仍只渲染一张图；已保存的旧版预览及其内容摘要可照常查看，不会被重新生成或冒充新版本。
+
 `cargo test --locked -p beaver-core --lib -- gltf_static_preview` 可测试无引擎的冻结、拒绝及接受边界。使用已配置的 `BEAVER_TEST_GODOT` 在隔离环境运行 `cargo test --locked -p beaver-core --lib -- gltf_static_preview_real_durable_edges_and_integrity --ignored` 可验证外置缓冲的模型在原文件变动后仍可生成真实图像，贴近边缘的几何不被裁掉，损坏输出后原预览不会继续显示为完整。不要把此合成场景测试替代真实游戏创作验收。
+
+`gltf_static_preview_real_projected_framing_keeps_authored_extremes` 是同一引擎上的定向渲染测试，检查横长、竖长和紧凑三件合成模型的画面占用、边距、端部彩色细节及同源摘要。Godot 4.6 的 960×540 同源对照中，横长模型的画面宽度占用约 47% → 84%（仍留 73 像素边距），紧凑模型可见像素 82,369 → 205,553，竖长模型保持约 84% 的画面高度占用。此对照只验证取景，不评判作品质量。
 
 ## 独立原生验收与耗时基线
 

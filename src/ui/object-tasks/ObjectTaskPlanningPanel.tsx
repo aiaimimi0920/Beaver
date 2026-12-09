@@ -8,6 +8,15 @@ import {
   ObjectTaskPlanningProposal,
   type PlanningProposalSession,
 } from "./ObjectTaskPlanningProposal";
+import {
+  clarificationAnswers,
+  clarificationScope,
+  clarificationText,
+  editClarificationDraft,
+  emptyClarificationDraft,
+  retainClarificationDraft,
+  type PlanningQuestion,
+} from "./planning-clarification";
 
 type PlanningStatus =
   | "running"
@@ -17,18 +26,19 @@ type PlanningStatus =
   | "cancelled"
   | "failed"
   | "interrupted";
-type Question = {
-  id: string;
-  question?: string;
-  recommended?: string;
-  reason?: string;
-};
 type Session = PlanningProposalSession & {
   id: string;
+  projectId: string;
   revision: number;
+  roundId: string;
+  round: number;
   status: PlanningStatus;
-  questions: Question[];
+  questions: PlanningQuestion[];
   error?: string | null;
+};
+type Props = {
+  projectId: string;
+  state: Extract<ObjectTaskWorkspaceState, { kind: "ready" }>;
 };
 
 const id = () => crypto.randomUUID();
@@ -43,26 +53,54 @@ const statusLabels = {
   interrupted: "规划已中断",
 } satisfies Record<PlanningStatus, string>;
 
-export function ObjectTaskPlanningPanel({
-  projectId,
-  state,
-}: {
-  projectId: string;
-  state: Extract<ObjectTaskWorkspaceState, { kind: "ready" }>;
-}) {
+export function ObjectTaskPlanningPanel(props: Props) {
+  return <ProjectPlanningPanel key={props.projectId} {...props} />;
+}
+
+function ProjectPlanningPanel({ projectId, state }: Props) {
   const [goal, setGoal] = useState("");
   const [acceptance, setAcceptance] = useState("");
-  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [answers, setAnswers] = useState(emptyClarificationDraft);
   const [session, setSession] = useState<Session | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [readState, setReadState] = useState<
+    "loading" | "ready" | "unconfirmed"
+  >("loading");
   const [submitting, setSubmitting] = useState(false);
   const requests = useRef({ submitting: false, reading: false, generation: 0 });
+  const resumeIntent = useRef<{
+    sessionId: string;
+    expectedRevision: number;
+    requestId: string;
+  } | null>(null);
   const locked =
     Boolean(state.committedRequestId) ||
     state.operation !== "idle" ||
     Boolean(state.conflict);
   const active =
     session?.status === "running" || session?.status === "awaitingInput";
+  const confirmed = readState === "ready";
+  const scope = clarificationScope(projectId, session);
+  const payload = clarificationAnswers(answers, scope);
+  const acceptSession = useCallback(
+    (next: Session | null) => {
+      if (next && next.projectId !== projectId)
+        throw Error("规划状态与当前项目不一致");
+      const nextScope = clarificationScope(projectId, next);
+      if (
+        resumeIntent.current &&
+        (!next ||
+          next.status !== "interrupted" ||
+          next.id !== resumeIntent.current.sessionId ||
+          next.revision !== resumeIntent.current.expectedRevision)
+      )
+        resumeIntent.current = null;
+      setSession(next);
+      setAnswers((previous) => retainClarificationDraft(previous, nextScope));
+      setReadState("ready");
+    },
+    [projectId],
+  );
   const refresh = useCallback(async () => {
     if (requests.current.submitting || requests.current.reading) return;
     requests.current.reading = true;
@@ -73,15 +111,18 @@ export function ObjectTaskPlanningPanel({
         draftId: OBJECT_TASK_DRAFT_ID,
       });
       if (generation === requests.current.generation) {
-        setSession(result);
+        acceptSession(result);
         setMessage((previous) => (previous === readError ? null : previous));
       }
     } catch {
-      if (generation === requests.current.generation) setMessage(readError);
+      if (generation === requests.current.generation) {
+        setReadState("unconfirmed");
+        setMessage(readError);
+      }
     } finally {
       requests.current.reading = false;
     }
-  }, [projectId]);
+  }, [projectId, acceptSession]);
   useEffect(() => {
     void refresh();
   }, [refresh]);
@@ -93,6 +134,7 @@ export function ObjectTaskPlanningPanel({
   const run = async (
     operation: () => Promise<Session>,
     settled?: (next: Session) => void,
+    requireRecheckOnError = false,
   ) => {
     if (requests.current.submitting) return;
     requests.current.submitting = true;
@@ -101,40 +143,44 @@ export function ObjectTaskPlanningPanel({
     try {
       setMessage(null);
       const next = await operation();
-      setSession(next);
+      acceptSession(next);
       settled?.(next);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
+      if (requireRecheckOnError) setReadState("unconfirmed");
     } finally {
       requests.current.submitting = false;
       setSubmitting(false);
     }
   };
-  const start = () =>
-    run(
-      () =>
-        call<Session>("objectTaskPlanning.start", {
-          projectId,
-          requestId: id(),
-          draftId: OBJECT_TASK_DRAFT_ID,
-          expectedDraftRevision: state.draftRevision,
-          expectedPlanRevision: state.planRevision,
-          goal,
-          acceptance,
-          askRatio: 30,
-        }),
-      () => setAnswers({}),
-    );
-  const answer = () => {
-    if (!session) return;
+  const start = () => {
+    if (!confirmed || locked || state.dirty || !goal.trim()) return;
     return run(() =>
-      call<Session>("objectTaskPlanning.answer", {
+      call<Session>("objectTaskPlanning.start", {
         projectId,
-        sessionId: session.id,
         requestId: id(),
-        expectedRevision: session.revision,
-        answers,
+        draftId: OBJECT_TASK_DRAFT_ID,
+        expectedDraftRevision: state.draftRevision,
+        expectedPlanRevision: state.planRevision,
+        goal,
+        acceptance,
+        askRatio: 30,
       }),
+    );
+  };
+  const answer = () => {
+    if (!session || !payload || !confirmed || locked) return;
+    return run(
+      () =>
+        call<Session>("objectTaskPlanning.answer", {
+          projectId,
+          sessionId: session.id,
+          requestId: id(),
+          expectedRevision: session.revision,
+          answers: payload,
+        }),
+      undefined,
+      true,
     );
   };
   const mutate = (method: "cancel" | "adopt") => {
@@ -151,9 +197,41 @@ export function ObjectTaskPlanningPanel({
         if (method === "cancel" && next.status === "cancelled") {
           setGoal(session.input.goal);
           setAcceptance(session.input.acceptance);
-          setAnswers({});
         }
       },
+    );
+  };
+  const interrupted = session?.status === "interrupted" ? session : null;
+  const resumeBlock =
+    interrupted &&
+    (!confirmed
+      ? "请先重新读取规划状态。"
+      : locked || state.dirty
+        ? "请先处理草稿锁定、冲突或未保存的修改。"
+        : interrupted.conflict ||
+            interrupted.input.expectedDraftRevision !== state.draftRevision ||
+            interrupted.input.expectedPlanRevision !== state.planRevision ||
+            interrupted.input.expectedPlanRevision !==
+              state.snapshot.planRevision
+          ? "草稿或计划版本已变化，不能继续这次规划。可基于当前版本开始新规划。"
+          : !Number.isInteger(interrupted.round) || interrupted.round >= 12
+            ? "当前规划不能再开启新的问答回合。"
+            : null);
+  const resume = () => {
+    if (!interrupted || resumeBlock) return;
+    const request = (resumeIntent.current ??= {
+      sessionId: interrupted.id,
+      requestId: id(),
+      expectedRevision: interrupted.revision,
+    });
+    return run(
+      () =>
+        call<Session>("objectTaskPlanning.resume", {
+          projectId,
+          ...request,
+        }),
+      undefined,
+      true,
     );
   };
   return (
@@ -177,32 +255,64 @@ export function ObjectTaskPlanningPanel({
             />
           </label>
           <button
-            disabled={!goal.trim() || state.dirty || locked || submitting}
+            disabled={
+              !confirmed || !goal.trim() || state.dirty || locked || submitting
+            }
             onClick={() => void start()}
           >
             开始规划
           </button>
         </>
       )}
-      {session && <p role="status">{statusLabels[session.status]}</p>}
-      {session?.questions.map((question) => (
+      {readState === "loading" && <p role="status">正在读取规划状态…</p>}
+      {session && (
+        <p role="status">
+          {confirmed ? "" : "上次确认："}
+          {statusLabels[session.status]}
+        </p>
+      )}
+      {interrupted && (
+        <div>
+          <p>
+            继续上次规划会沿用原目标与已提交的回答，开始新的规划回合；不会提交草稿或开始执行对象任务。
+          </p>
+          {resumeBlock && <p role="status">{resumeBlock}</p>}
+          <button
+            type="button"
+            disabled={submitting || !!resumeBlock}
+            onClick={() => void resume()}
+          >
+            继续上次规划
+          </button>
+        </div>
+      )}
+      {scope?.questions.map((question) => (
         <label key={question.id}>
           {question.question ?? question.id}
           <textarea
-            value={answers[question.id] ?? ""}
-            onChange={(event) =>
-              setAnswers((current) => ({
-                ...current,
-                [question.id]: event.target.value,
-              }))
-            }
+            maxLength={10000}
+            value={clarificationText(answers, scope, question)}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              setAnswers((current) =>
+                editClarificationDraft(current, scope, question, value),
+              );
+            }}
           />
         </label>
       ))}
       {session?.status === "awaitingInput" && (
-        <button disabled={locked || submitting} onClick={() => void answer()}>
-          提交回答
-        </button>
+        <>
+          {!scope && (
+            <p role="alert">当前问题记录无法核对，请重新读取规划状态。</p>
+          )}
+          <button
+            disabled={locked || submitting || !confirmed || !payload}
+            onClick={() => void answer()}
+          >
+            提交回答
+          </button>
+        </>
       )}
       {active && (
         <button disabled={submitting} onClick={() => void mutate("cancel")}>
@@ -219,9 +329,9 @@ export function ObjectTaskPlanningPanel({
         />
       )}
       {session?.error && <p role="alert">{session.error}</p>}
-      {message && (
-        <div role="alert">
-          <p>{message}</p>
+      {(message || (session?.status === "awaitingInput" && !scope)) && (
+        <div>
+          {message && <p role="alert">{message}</p>}
           <button
             disabled={submitting}
             onClick={() => {

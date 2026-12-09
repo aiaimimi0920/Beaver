@@ -76,6 +76,10 @@ pub fn call(
             let request: AnswerRequest = serde_json::from_value(input)?;
             Ok(serde_json::to_value(service.answer(runtime, &request)?)?)
         }
+        "objectTaskPlanning.resume" => {
+            let request: SessionRequest = serde_json::from_value(input)?;
+            Ok(serde_json::to_value(service.resume(runtime, &request)?)?)
+        }
         "objectTaskPlanning.cancel" | "objectTaskPlanning.adopt" => {
             let request: SessionRequest = serde_json::from_value(input)?;
             let result = if method.ends_with("cancel") {

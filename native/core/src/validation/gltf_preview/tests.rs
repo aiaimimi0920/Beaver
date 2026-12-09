@@ -161,11 +161,22 @@ fn gltf_static_preview_fails_closed_for_missing_corrupt_or_untrusted_dependencie
 
 fn queued(f: &Fixture, with_sidecar: bool) -> Result<(Run, object_scene_preview::Target)> {
     let _snapshot = snapshot(f, &document())?;
-    let mut registration = f.request("register-model");
-    registration.files = [MODEL, BUFFER, "project.godot", "unrelated.gd"]
+    let files: Vec<_> = [MODEL, BUFFER, "project.godot", "unrelated.gd"]
         .into_iter()
         .filter(|&path| with_sidecar || path != BUFFER)
-        .map(|path| ObjectFile {
+        .collect();
+    queue_version(f, MODEL, &files)
+}
+
+pub(super) fn queue_version(
+    f: &Fixture,
+    model: &str,
+    paths: &[&str],
+) -> Result<(Run, object_scene_preview::Target)> {
+    let mut registration = f.request("register-model");
+    registration.files = paths
+        .iter()
+        .map(|&path| ObjectFile {
             path: path.into(),
             role: "resource".into(),
         })
@@ -180,11 +191,11 @@ fn queued(f: &Fixture, with_sidecar: bool) -> Result<(Run, object_scene_preview:
         project_id: object.project_id,
         object_id: object.id,
         version_id: version.version_id.clone(),
-        path: MODEL.into(),
+        path: model.into(),
         sha256: manifest
             .files
             .iter()
-            .find(|f| f.path == MODEL)
+            .find(|f| f.path == model)
             .unwrap()
             .sha256
             .clone(),

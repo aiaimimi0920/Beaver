@@ -106,11 +106,13 @@ pub(crate) fn rewrite(
                     ids.id(&mut input.session_id, "object_planning_request")?;
                     ids.id(&mut input.request_id, "object_planning_request")
                 })?,
-                "adopt" | "cancel" => request_value::<SessionRequest>(&receipt.request, |input| {
-                    input.project_id = request.target_project_id.clone();
-                    ids.id(&mut input.session_id, "object_planning_request")?;
-                    ids.id(&mut input.request_id, "object_planning_request")
-                })?,
+                "adopt" | "cancel" | "resume" => {
+                    request_value::<SessionRequest>(&receipt.request, |input| {
+                        input.project_id = request.target_project_id.clone();
+                        ids.id(&mut input.session_id, "object_planning_request")?;
+                        ids.id(&mut input.request_id, "object_planning_request")
+                    })?
+                }
                 _ => bail!("DERIVATION_PLANNING_UNKNOWN_OPERATION"),
             };
             serde_json::to_value(receipt)?

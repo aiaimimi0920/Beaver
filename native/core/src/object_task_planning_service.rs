@@ -66,6 +66,11 @@ impl Service {
         self.launch(runtime, transition)
     }
 
+    pub fn resume(&self, runtime: ProjectRuntime, input: &SessionRequest) -> Result<Session> {
+        let transition = planning::resume(&runtime, input)?;
+        self.launch(runtime, transition)
+    }
+
     pub fn cancel(&self, runtime: &ProjectRuntime, input: &SessionRequest) -> Result<Session> {
         let session = planning::cancel(runtime, input)?;
         if let Some(job) = self
