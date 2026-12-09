@@ -472,3 +472,52 @@ fn legacy_export_keeps_external_templates_and_destination_rules() -> Result<()> 
     assert_eq!(fs::read_to_string(template)?, "external template");
     Ok(())
 }
+
+#[test]
+fn frozen_export_only_decodes_the_selected_release_template() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let files = fixture.runtime.files();
+    let preset_path = fixture.root.join("export_presets.cfg");
+    let config = format!(
+        "{PRESETS}runnable=true\nexport_filter=\"all_resources\"\ninclude_filter=\"\"\n\
+         exclude_filter=\"\"\n[preset.0.options]\n\
+         binary_format/embed_pck=false\ncustom_template/release=\"res://templates/win.exe\"\n\
+         [preset.1]\nname=\"Other\"\nplatform=\"Linux\"\nrunnable=false\n\
+         export_filter=\"all_resources\"\ninclude_filter=\"\"\nexclude_filter=\"\"\n\
+         [preset.1.options]\ncustom_template/release=&\"\" ; Godot StringName\n"
+    );
+    fs::create_dir(fixture.root.join("templates"))?;
+    fs::write(fixture.root.join("templates/win.exe"), "selected template")?;
+    fs::write(&preset_path, &config)?;
+    let frozen = files.capture(&fixture.root)?;
+    fs::write(&preset_path, PRESETS)?;
+
+    let job = fixture.prepare(&frozen)?;
+    assert_eq!(job.target.entry, "Game.exe");
+    assert!(job.requires_windows_pck);
+    assert_eq!(
+        job.template_directory,
+        Some(fs::canonicalize(job.workspace.path().join("templates"))?)
+    );
+    assert_eq!(
+        fs::read_to_string(job.workspace.path().join("export_presets.cfg"))?,
+        config
+    );
+    assert_eq!(fs::read_to_string(&preset_path)?, PRESETS);
+
+    let missing_scratch = fixture._temp.path().join("must-not-create-workspace");
+    let failure = prepare_snapshot(
+        &files,
+        &missing_scratch,
+        &fixture.project(),
+        &fixture.destination,
+        "Other",
+        &frozen,
+    )
+    .err()
+    .context("non-string selected template unexpectedly passed strict decoding")?;
+    assert!(failure.downcast_ref::<serde_json::Error>().is_some());
+    assert!(!missing_scratch.exists());
+    assert!(fs::read_dir(&fixture.destination)?.next().is_none());
+    Ok(())
+}

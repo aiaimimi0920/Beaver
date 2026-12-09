@@ -94,6 +94,56 @@ fn simulated_scene_edit(input: &Value, mode: &str) -> Result<()> {
     Ok(())
 }
 
+fn early_notifications(
+    stdout: &mut impl Write,
+    stdin: &mut impl Iterator<Item = std::io::Result<String>>,
+    transcript: &mut impl Write,
+    relevant: bool,
+) -> Result<bool> {
+    let lifecycle = json!({"method":"item/started","params":{
+        "threadId":"thread","turnId":"turn","item":{"type":"commandExecution","status":"inProgress"}
+    }});
+    let unobserved = [
+        json!({"method":"item/reasoning/textDelta","params":{
+            "threadId":"thread","turnId":"turn","delta":"fixture thinking"
+        }}),
+        json!({"method":"turn/plan/updated","params":{
+            "threadId":"thread","turnId":"turn","plan":[{"step":"fixture step"}]
+        }}),
+        json!({"method":"thread/tokenUsage/updated","params":{
+            "threadId":"thread","turnId":"turn","tokenUsage":{"last":{"inputTokens":12}}
+        }}),
+    ];
+    for batch in 0..17 {
+        for index in 0..32 {
+            let event = if relevant {
+                &lifecycle
+            } else {
+                &unobserved[index % unobserved.len()]
+            };
+            writeln!(stdout, "{event}")?;
+        }
+        // Require a response to drain each batch before writing the next.
+        // This exercises the handshake queue, not broadcast receiver lag.
+        let id = 10_000 + batch as u64;
+        writeln!(
+            stdout,
+            "{}",
+            callback(id, json!({"operation":"capabilities"}))
+        )?;
+        stdout.flush()?;
+        let Some(reply) = stdin.next() else {
+            return Ok(false);
+        };
+        let reply: Value = serde_json::from_str(&reply?)?;
+        assert_eq!(reply["id"], id);
+        assert_eq!(reply["error"]["message"], "OBJECT_ATTEMPT_NOT_READY");
+        writeln!(transcript, "{reply}")?;
+        transcript.flush()?;
+    }
+    Ok(true)
+}
+
 #[test]
 fn fake_server() -> Result<()> {
     let Some(root) = std::env::var_os("BEAVER_ATTEMPT_FAKE_ROOT") else {
@@ -108,7 +158,8 @@ fn fake_server() -> Result<()> {
         .append(true)
         .open(root.join("rpc.jsonl"))?;
     let mut stdout = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
+    let mut stdin = std::io::stdin().lock().lines();
+    while let Some(line) = stdin.next() {
         let input: Value = serde_json::from_str(&line?)?;
         writeln!(transcript, "{input}")?;
         transcript.flush()?;
@@ -143,12 +194,44 @@ fn fake_server() -> Result<()> {
             if reference_mode(&mode) {
                 fs::remove_file("child-output.txt")?;
             }
-            if mode == "early" {
+            if matches!(
+                mode.as_str(),
+                "early-noise" | "early-noise-error" | "early-relevant-limit"
+            ) && !early_notifications(
+                &mut stdout,
+                &mut stdin,
+                &mut transcript,
+                mode == "early-relevant-limit",
+            )? {
+                return Ok(());
+            }
+            if matches!(
+                mode.as_str(),
+                "early" | "early-noise" | "early-noise-error" | "early-relevant-limit"
+            ) {
                 for phase in ["item/started", "item/completed"] {
                     writeln!(
                         stdout,
                         "{}",
                         json!({"method":phase,"params":{"threadId":"thread","turnId":"turn","item":{"type":"commandExecution","status":if phase == "item/started" { "inProgress" } else { "completed" },"command":"test-provider-secret"}}})
+                    )?;
+                }
+                if mode == "early-noise-error" {
+                    writeln!(
+                        stdout,
+                        "{}",
+                        json!({"method":"error","params":{
+                            "threadId":"thread","turnId":"turn","willRetry":true,
+                            "error":{"message":"synthetic transient early error"}
+                        }})
+                    )?;
+                    writeln!(
+                        stdout,
+                        "{}",
+                        json!({"method":"error","params":{
+                            "threadId":"thread","turnId":"turn","willRetry":false,
+                            "error":{"message":"synthetic terminal early error"}
+                        }})
                     )?;
                 }
                 writeln!(stdout, "{}", completed("thread", "turn"))?;
@@ -196,7 +279,8 @@ fn fake_server() -> Result<()> {
                     "threadId":"thread","turnId":"turn","willRetry":false,
                     "error":{"message":"Provider rejected test-provider-secret"}}})
                 )?,
-                "early" | "hang" => {}
+                "early" | "early-noise" | "early-noise-error" | "early-relevant-limit" | "hang" => {
+                }
                 mode if reference_mode(mode) => {
                     writeln!(stdout, "{}", callback(300, json!({"operation":"context"})))?;
                 }

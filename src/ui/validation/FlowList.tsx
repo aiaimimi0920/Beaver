@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { Task } from "../../shared/types";
 import { Field } from "../components";
 import { Icon } from "../Icon";
 import { categories, type Flow } from "./flow";
 import { label, tone, verdictLabel, type ValidationRun } from "./types";
+import { indexValidationRuns } from "./validation-run-scope";
 
 export function FlowList({
   flows,
@@ -25,17 +26,10 @@ export function FlowList({
   const [category, setCategory] = useState("");
   const [status, setStatus] = useState("");
   const [query, setQuery] = useState("");
-  const code = runs.find(
-    (r) => r.kind === "code" && (!taskId || r.taskId === taskId),
+  const { code, byFlow } = useMemo(
+    () => indexValidationRuns(runs, taskId),
+    [runs, taskId],
   );
-  const latest = (flow: Flow) =>
-    runs.find(
-      (run) =>
-        run.flow?.id === flow.id &&
-        (!taskId ||
-          run.taskId === taskId ||
-          flow.definition.taskIds.includes(taskId)),
-    );
   const matchesStatus = (run: ValidationRun | undefined) => {
     const state = run ? tone(run) : "none";
     return (
@@ -48,14 +42,11 @@ export function FlowList({
   const search = query.trim().toLowerCase();
   const visible = flows.filter((flow) => {
     const def = flow.definition;
+    const recent = byFlow.get(flow.id);
     return (
       (!category || def.category === category) &&
-      (!taskId ||
-        def.taskIds.includes(taskId) ||
-        runs.some(
-          (run) => run.flow?.id === flow.id && run.taskId === taskId,
-        )) &&
-      matchesStatus(latest(flow)) &&
+      (!taskId || def.taskIds.includes(taskId) || recent !== undefined) &&
+      matchesStatus(recent) &&
       `${def.name} ${def.purpose}`.toLowerCase().includes(search)
     );
   });
@@ -151,7 +142,7 @@ export function FlowList({
                   <span>{group.length}</span>
                 </h3>
                 {group.map((flow) => {
-                  const recent = latest(flow);
+                  const recent = byFlow.get(flow.id);
                   return (
                     <button
                       key={flow.id}

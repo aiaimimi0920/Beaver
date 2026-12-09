@@ -9,6 +9,7 @@ import { ValidationFeedbackDrafts } from "./feedback-review-drafts";
 import { ValidationRecords } from "./ValidationRecords";
 import { RunDetail } from "./RunDetail";
 import { ValidationSettings } from "./ValidationSettings";
+import { validationRunMatchesTask } from "./validation-run-scope";
 import {
   label,
   running,
@@ -74,9 +75,7 @@ export function ValidationView({
   const history = data.runs.filter(
     (r) =>
       (flowId === "code" ? r.kind === "code" : r.flow?.id === flowId) &&
-      (!taskId ||
-        r.taskId === taskId ||
-        r.flow?.definition.taskIds.includes(taskId)),
+      validationRunMatchesTask(r, taskId),
   );
   const runId = selected.runId ?? history[0]?.id;
   const openRun = (id: string) => {

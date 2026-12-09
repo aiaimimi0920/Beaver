@@ -166,11 +166,8 @@ fn export_options(config: &str, preset: &ConfiguredTarget<'_>) -> Result<ExportO
             section = line;
         } else if let Some((key, value)) = line.split_once('=') {
             match key.trim() {
-                "custom_template/release" => {
-                    let path = serde_json::from_str::<String>(value.trim())?;
-                    if section == options {
-                        custom_template = Some(path);
-                    }
+                "custom_template/release" if section == options => {
+                    custom_template = Some(serde_json::from_str::<String>(value.trim())?);
                 }
                 "binary_format/embed_pck" if section == options => {
                     // Only the selected preset's explicit boolean false creates

@@ -4,7 +4,7 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{BufReader, Write},
     path::{Path, PathBuf},
 };
 
@@ -182,7 +182,9 @@ pub fn verify(root: &Path) -> Result<Manifest> {
         fs::metadata(&manifest_path)?.len() <= 64 * 1024 * 1024,
         "backup manifest too large"
     );
-    let manifest: Manifest = serde_json::from_reader(File::open(manifest_path)?)?;
+    // The JSON reader consumes one byte at a time. Buffer the file without
+    // changing validation order, stored bytes or end-of-document checks.
+    let manifest: Manifest = serde_json::from_reader(BufReader::new(File::open(manifest_path)?))?;
     ensure!(
         manifest.format == "beaver-data-backup-v1",
         "unsupported backup format"
@@ -235,6 +237,83 @@ mod tests {
     use super::*;
     use crate::store::Store;
     use serde_json::json;
+
+    #[test]
+    fn buffered_manifest_verification_preserves_inventory_and_consumes_trailing_input() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let data = root.join("data");
+        let store = Store::open(&data)?;
+        store.put(
+            "task",
+            "creator",
+            &json!({"status":"completed","title":"城市场景"}),
+        )?;
+        drop(store);
+        fs::create_dir(data.join("assets"))?;
+        for i in 0..65 {
+            fs::write(
+                data.join(format!("assets/材质_{i:03}.tres")),
+                format!("colour={i}"),
+            )?;
+        }
+        let manifest = Manifest {
+            format: "beaver-data-backup-v1".into(),
+            scope: "application-data-only; external projects require separate backup".into(),
+            source: root.join("original"),
+            entries: inventory(&data)?,
+        };
+        let valid = serde_json::to_vec_pretty(&manifest)?;
+        assert!(valid.len() > 8192, "fixture must span buffered reads");
+        let path = root.join(MANIFEST);
+        fs::write(&path, &valid)?;
+        assert_eq!(
+            serde_json::to_value(verify(root)?)?,
+            serde_json::to_value(manifest)?
+        );
+        assert_eq!(fs::read(&path)?, valid);
+
+        let mut trailing = valid.clone();
+        trailing.extend(b"\n {}");
+        fs::write(&path, &trailing)?;
+        let error = verify(root).unwrap_err();
+        assert!(error.to_string().contains("trailing characters"));
+        fs::write(&path, &valid[..valid.len() - 2])?;
+        let error = verify(root).unwrap_err();
+        assert!(error
+            .downcast_ref::<serde_json::Error>()
+            .is_some_and(|error| error.is_eof()));
+
+        fs::write(&path, &valid)?;
+        fs::write(data.join("assets/材质_000.tres"), b"colour=9")?;
+        assert_eq!(
+            verify(root).unwrap_err().to_string(),
+            "backup is incomplete or modified"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn manifest_size_and_missing_file_errors_precede_inventory() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let path = root.join(MANIFEST);
+        let absent = verify(root).unwrap_err();
+        assert!(matches!(
+            absent.downcast_ref::<std::io::Error>(),
+            Some(error) if error.kind() == std::io::ErrorKind::NotFound
+        ));
+
+        let input = File::create(path)?;
+        input.set_len(64 * 1024 * 1024 + 1)?;
+        drop(input);
+        assert_eq!(
+            verify(root).unwrap_err().to_string(),
+            "backup manifest too large"
+        );
+        Ok(())
+    }
 
     #[test]
     fn offline_backup_restores_exact_bytes_and_rejects_drift() -> Result<()> {

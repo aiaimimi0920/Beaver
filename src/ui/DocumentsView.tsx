@@ -11,6 +11,7 @@ import {
   type DocumentEditorState,
   type DocumentReadIntent,
 } from "./document-read-intent";
+import { saveExactDocument } from "./document-save-receipt";
 import { errorMessage } from "./notification-state";
 import { z } from "zod";
 
@@ -134,16 +135,11 @@ export function DocumentsView({
     const file = selected;
     setBusy(true);
     void run(async () => {
-      await call("document.save", {
-        id: projectId,
-        path: file,
-        text: submitted,
-        revision: doc.revision,
-      });
-      const value = await call<DocumentContents>("document.read", {
-        id: projectId,
-        path: file,
-      });
+      const value = await saveExactDocument(
+        { id: projectId, path: file, text: submitted, revision: doc.revision },
+        (input) => call("document.save", input),
+        "__TAURI__" in window,
+      );
       setEditor((state) => {
         const nextDrafts = { ...state.drafts };
         if (nextDrafts[file] === submitted) delete nextDrafts[file];

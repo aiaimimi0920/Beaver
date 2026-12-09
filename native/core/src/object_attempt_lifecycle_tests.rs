@@ -93,6 +93,114 @@ async fn early_completion_waits_for_entire_writer_tree_and_freezes_prompt() -> R
 }
 
 #[tokio::test]
+async fn early_notification_backlog_keeps_lifecycle_order_and_relevant_limit() -> Result<()> {
+    use crate::object_attempt_trace as trace;
+
+    for (mode, state, expected_error, barriers) in [
+        ("early-noise", State::AwaitingGate, None, 17),
+        (
+            "early-noise-error",
+            State::Failed,
+            Some("synthetic terminal early error"),
+            17,
+        ),
+        (
+            "early-relevant-limit",
+            State::Failed,
+            Some("OBJECT_ATTEMPT_EVENT_OVERFLOW"),
+            16,
+        ),
+    ] {
+        let fixture = fixture()?;
+        queue_fixture::enqueue(&fixture, &["head", "next"])?;
+        let claim =
+            object_run_preparation::claim_next(&fixture.runtime, "project-1", "worker")?.unwrap();
+        let root = fixture.temp.path().join("early-notifications");
+        let (_controls, receiver) = mpsc::channel(16);
+        object_attempt_worker::execute(
+            fixture.runtime.clone(),
+            claim,
+            factory(root.clone(), mode, Duration::from_secs(10)),
+            Arc::new(AtomicBool::new(false)),
+            receiver,
+            Arc::new(|| {}),
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        rpc::assert_closed(&root)?;
+        let attempt = attempts(&fixture, "head")?.remove(0);
+        assert_eq!(attempt.state, state, "{mode}: {:?}", attempt.error);
+        assert_eq!(attempt.error.as_deref(), expected_error);
+        assert_eq!(attempt.turn_id.is_none(), mode == "early-relevant-limit");
+        let output = attempt.output.as_ref().unwrap();
+        assert!(output.contains_key("result.txt") && output.contains_key("child-output.txt"));
+        assert_eq!(task_record(&fixture, "next")?.status, "planned");
+        let messages = rpc::transcript(&root)?;
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|event| event["method"] == "turn/start")
+                .count(),
+            1
+        );
+        let responses: Vec<_> = messages
+            .iter()
+            .filter(|event| event["id"].as_u64().is_some_and(|id| id >= 10_000))
+            .collect();
+        assert_eq!(responses.len(), barriers);
+        assert!(responses.iter().all(|event| {
+            event["error"]["message"] == "OBJECT_ATTEMPT_NOT_READY" && event["result"].is_null()
+        }));
+        let trace = trace::read(
+            &fixture.runtime,
+            &trace::Request {
+                project_id: "project-1".into(),
+                run_id: attempt.preparation.run.id,
+                attempt_id: attempt.id,
+            },
+        )?;
+        let entries: Vec<_> = trace
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.operation.as_str(),
+                    entry.phase.as_str(),
+                    entry.status.as_str(),
+                )
+            })
+            .collect();
+        let command = [
+            ("commandExecution", "started", "inProgress"),
+            ("commandExecution", "completed", "completed"),
+        ];
+        match mode {
+            "early-noise" => {
+                assert_eq!(
+                    entries.as_slice(),
+                    &[command[0], command[1], ("turn", "completed", "completed")]
+                );
+            }
+            "early-noise-error" => {
+                assert_eq!(
+                    entries.as_slice(),
+                    &[
+                        command[0],
+                        command[1],
+                        ("provider", "error", "retrying"),
+                        ("provider", "error", "failed")
+                    ]
+                );
+            }
+            _ => assert!(entries.is_empty()),
+        }
+        assert!(!trace.truncated);
+        assert!(!serde_json::to_string(&trace)?.contains("test-provider-secret"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn object_attempt_callback_roundtrip_freezes_result_and_waits_for_gate() -> Result<()> {
     let fixture = fixture()?;
     let version =

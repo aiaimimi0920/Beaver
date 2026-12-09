@@ -131,9 +131,15 @@ async fn handshake(
             event = events.recv() => match event.map_err(|_| "OBJECT_ATTEMPT_EVENT_STREAM_LOST")? {
                 Event::ServerRequest { id, .. } => rpc.reject(id, "OBJECT_ATTEMPT_NOT_READY").await?,
                 Event::Exit => return Err("OBJECT_ATTEMPT_PROCESS_EXITED".into()),
-                event @ Event::Notification { .. } => {
+                Event::Notification { method, params } => {
+                    // Keep only methods the bound conversation can act on.
+                    // Progress deltas and usage can arrive before the turn ack,
+                    // but this worker never consumes or records them.
+                    if !matches!(method.as_str(), "item/started" | "item/completed" | "turn/completed" | "error") {
+                        continue;
+                    }
                     if pending.len() >= 512 { return Err("OBJECT_ATTEMPT_EVENT_OVERFLOW".into()); }
-                    pending.push_back(event);
+                    pending.push_back(Event::Notification { method, params });
                 }
                 Event::Log(_) => {},
             }
