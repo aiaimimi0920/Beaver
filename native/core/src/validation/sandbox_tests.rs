@@ -204,3 +204,86 @@ fn gut_overlay_real_engine_restores_legacy_and_directory_warning_policies() -> R
     assert_eq!(f.files.capture(&f.project)?, original);
     Ok(())
 }
+
+#[test]
+fn gut_reuse_keeps_exact_members_and_repairs_equal_length_changes() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let original = fixture.files.capture(&fixture.project)?;
+    let run = fixture.run(None)?;
+    let sandbox = sandbox::Sandbox::prepare(&fixture.files, &run)?;
+    sandbox.install_gut()?;
+
+    let unchanged = sandbox
+        .project
+        .join("addons/gut/fonts/LobsterTwo-Regular.ttf");
+    let changed = sandbox
+        .project
+        .join("addons/gut/fonts/LobsterTwo-Italic.ttf");
+    let original_contents = fs::read(&changed)?;
+    let mut corrupted = original_contents.clone();
+    corrupted[0] ^= 0x17;
+    fs::write(&changed, corrupted)?;
+    fs::File::options()
+        .write(true)
+        .open(&unchanged)?
+        .set_times(
+            fs::FileTimes::new()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800)),
+        )?;
+    let timestamp = fs::metadata(&unchanged)?.modified()?;
+
+    sandbox.install_gut()?;
+    assert_eq!(fs::metadata(&unchanged)?.modified()?, timestamp);
+    assert_eq!(fs::read(&changed)?, original_contents);
+    assert_eq!(
+        fs::read(sandbox.project.join("addons/gut/gut_loader.gd"))?,
+        include_bytes!("../../../../resources/validation/gut_loader.gd")
+    );
+    assert_eq!(fixture.files.capture(&fixture.project)?, original);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn gut_reuse_does_not_skip_readonly_or_nonregular_members() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let run = fixture.run(None)?;
+    let sandbox = sandbox::Sandbox::prepare(&fixture.files, &run)?;
+    sandbox.install_gut()?;
+    let member = sandbox
+        .project
+        .join("addons/gut/fonts/LobsterTwo-Regular.ttf");
+    let original = fs::metadata(&member)?.permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&member, readonly)?;
+    let result = sandbox.install_gut();
+    let still_readonly = fs::metadata(&member)?.permissions().readonly();
+    fs::set_permissions(&member, original)?;
+    assert!(result.is_err() && still_readonly);
+
+    fs::rename(&member, sandbox.output.join("original_test_member"))?;
+    fs::create_dir(&member)?;
+    assert!(sandbox.install_gut().is_err());
+    assert!(fs::metadata(&member)?.is_dir());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn gut_reuse_retains_the_existing_symbolic_link_rejection() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let run = fixture.run(None)?;
+    let sandbox = sandbox::Sandbox::prepare(&fixture.files, &run)?;
+    sandbox.install_gut()?;
+    let member = sandbox
+        .project
+        .join("addons/gut/fonts/LobsterTwo-Regular.ttf");
+    let other = sandbox.output.join("known_test_member");
+    fs::rename(&member, &other)?;
+    let contents = fs::read(&other)?;
+    std::os::unix::fs::symlink(&other, &member)?;
+    assert!(sandbox.install_gut().is_err());
+    assert_eq!(fs::read(&other)?, contents);
+    Ok(())
+}

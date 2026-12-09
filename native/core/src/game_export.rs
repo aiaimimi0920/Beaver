@@ -1,6 +1,7 @@
 use crate::{
     export_bundle,
     files::{safe_path, Files, Snapshot},
+    godot_bundle::preset_syntax,
     process,
 };
 use anyhow::{bail, Context, Result};
@@ -30,7 +31,7 @@ fn configured_targets(config: &str) -> Vec<ConfiguredTarget<'_>> {
     let mut rows = Vec::new();
     let mut current: Option<(&str, String, String)> = None;
     for line in config.lines().chain(std::iter::once("[end]")) {
-        let line = line.trim();
+        let line = preset_syntax(line);
         if line.starts_with('[') {
             if let Some((section, name, platform)) = current.take() {
                 let entry = match platform.as_str() {
@@ -156,7 +157,7 @@ fn export_options(config: &str, preset: &ConfiguredTarget<'_>) -> Result<ExportO
     let mut section = "";
     let mut custom_template = None;
     let mut explicit_sidecar = false;
-    for line in config.lines().map(str::trim) {
+    for line in config.lines().map(preset_syntax) {
         if line.starts_with('[') {
             section = line;
         } else if let Some((key, value)) = line.split_once('=') {
@@ -170,7 +171,7 @@ fn export_options(config: &str, preset: &ConfiguredTarget<'_>) -> Result<ExportO
                 "binary_format/embed_pck" if section == options => {
                     // Only the selected preset's explicit boolean false creates
                     // this requirement; do not guess an engine default.
-                    explicit_sidecar = value.split(';').next().map(str::trim) == Some("false");
+                    explicit_sidecar = value.trim() == "false";
                 }
                 _ => {}
             }

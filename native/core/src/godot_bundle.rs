@@ -84,6 +84,29 @@ pub fn discover(executable: &Path, cancelled: &AtomicBool) -> Result<Option<Bund
     }))
 }
 
+/// Read Godot's semicolon comments without changing quoted preset names or paths.
+/// Callers that rewrite a preset keep the original lines for output.
+pub(crate) fn preset_syntax(line: &str) -> &str {
+    let line = line.trim();
+    if !line.contains(';') {
+        return line;
+    }
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, byte) in line.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+        } else if quoted && byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            quoted = !quoted;
+        } else if !quoted && byte == b';' {
+            return line[..index].trim_end();
+        }
+    }
+    line
+}
+
 impl Bundle {
     pub fn receipt(&self, executable: &Path) -> Value {
         json!({"source":"editor-siblings", "engine":executable, "version":self.version,
@@ -94,7 +117,7 @@ impl Bundle {
         let mut section = "";
         let mut selected = Vec::new();
         let header = regex::Regex::new(r"^\[preset\.\d+\]$")?;
-        for line in config.lines().map(str::trim) {
+        for line in config.lines().map(preset_syntax) {
             if line.starts_with('[') {
                 section = line;
             }
@@ -112,7 +135,7 @@ impl Bundle {
         let mut output = Vec::new();
         let mut found = false;
         for line in config.lines() {
-            let trimmed = line.trim();
+            let trimmed = preset_syntax(line);
             if trimmed.starts_with('[') {
                 section = trimmed;
                 if section == options {

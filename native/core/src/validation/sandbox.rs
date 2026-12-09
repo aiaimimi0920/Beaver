@@ -1,6 +1,6 @@
 use super::{model::Run, repository::run_dir};
 use crate::{
-    files::{safe_path, Files},
+    files::{checked_asset_metadata, linked, safe_path, Files},
     process,
 };
 use anyhow::{bail, Context, Result};
@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Cursor,
+    io::{Cursor, Read},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
     time::Duration,
@@ -84,6 +84,7 @@ impl Sandbox {
         if format!("{:x}", Sha256::digest(GUT)) != HASH {
             bail!("Bundled GUT checksum mismatch");
         }
+        let reuse_existing = safe_path(&self.project, "addons/gut").is_ok_and(|path| path.is_dir());
         let mut archive = zip::ZipArchive::new(Cursor::new(GUT))?;
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index)?;
@@ -96,6 +97,27 @@ impl Sandbox {
             }
             let path = safe_path(&self.project, &name)?;
             fs::create_dir_all(path.parent().context("Archive member parent missing")?)?;
+            if reuse_existing {
+                let size = entry.size();
+                if let Some(mut existing) = writable_gut_member(&path, size) {
+                    let mut decoded = Vec::new();
+                    entry.take(size + 1).read_to_end(&mut decoded)?;
+                    anyhow::ensure!(
+                        decoded.len() as u64 == size,
+                        "Invalid bundled GUT member size"
+                    );
+                    if same_gut_member(&mut existing, &decoded)
+                        && checked_asset_metadata(&self.project, &name).is_ok_and(|current| {
+                            gut_member_still_at_path(&existing, &current, size)
+                        })
+                    {
+                        continue;
+                    }
+                    drop(existing);
+                    fs::write(safe_path(&self.project, &name)?, decoded)?;
+                    continue;
+                }
+            }
             std::io::copy(&mut entry, &mut fs::File::create(path)?)?;
         }
         // Apply the tracked compatibility overlay only to this disposable copy.
@@ -152,6 +174,72 @@ impl Sandbox {
         check_output(&output)?;
         Ok(output.text)
     }
+}
+
+fn eligible_gut_member(metadata: &fs::Metadata, size: u64) -> bool {
+    metadata.is_file()
+        && !linked(metadata)
+        && !metadata.permissions().readonly()
+        && metadata.len() == size
+}
+
+fn gut_member_still_at_path(file: &fs::File, current: &fs::Metadata, size: u64) -> bool {
+    if !eligible_gut_member(current, size) {
+        return false;
+    }
+    let Ok(opened) = file.metadata() else {
+        return false;
+    };
+    if !eligible_gut_member(&opened, size) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        opened.dev() == current.dev() && opened.ino() == current.ino() && current.nlink() == 1
+    }
+    #[cfg(not(unix))]
+    {
+        // On Windows the comparison handle is exclusive and not share-delete.
+        opened
+            .modified()
+            .ok()
+            .zip(current.modified().ok())
+            .is_some_and(|(a, b)| a == b)
+    }
+}
+
+fn writable_gut_member(path: &Path, size: u64) -> Option<fs::File> {
+    // Keep the original write-access requirement. Only compare a regular,
+    // non-linked file from one non-truncating handle in this disposable copy.
+    if !eligible_gut_member(&fs::symlink_metadata(path).ok()?, size) {
+        return None;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0).custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(path).ok()?;
+    eligible_gut_member(&file.metadata().ok()?, size).then_some(file)
+}
+
+fn same_gut_member(file: &mut fs::File, expected: &[u8]) -> bool {
+    let mut block = [0; 8192];
+    for part in expected.chunks(block.len()) {
+        let available = &mut block[..part.len()];
+        if file.read_exact(available).is_err() || available != part {
+            return false;
+        }
+    }
+    file.read(&mut block[..1]).ok() == Some(0)
 }
 
 pub(super) fn reports_engine_error(text: &str) -> bool {

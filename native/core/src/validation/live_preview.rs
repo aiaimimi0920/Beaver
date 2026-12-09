@@ -169,7 +169,7 @@ impl Sessions {
             if let Some(session) = slot.as_mut() {
                 if session.project == project && session.run == run_id && session.request == request
                 {
-                    return response(session, true);
+                    return response(session, true, None);
                 }
                 ensure!(session.confirm_finished()?, "PREVIEW_SESSION_LIMIT");
             }
@@ -263,7 +263,7 @@ impl Sessions {
                 close_error: None,
                 close_confirmed: false,
             });
-            return response(slot.as_ref().unwrap(), true);
+            return response(slot.as_ref().unwrap(), true, None);
         }
         let id = operations::string(input, "sessionId")?;
         let session = slot.as_ref().context("PREVIEW_SESSION_NOT_FOUND")?;
@@ -306,7 +306,10 @@ impl Sessions {
                 super::preview_frames::call(state, method, input, Some(frame))?
                     .context("PREVIEW_SAVE_FAILED")
             }
-            "validation.preview.read" => response(session, true),
+            "validation.preview.read" => {
+                let known = KnownFrame::from_input(input)?;
+                response(session, true, known.as_ref())
+            }
             "validation.preview.view" => {
                 let revision = input["revision"]
                     .as_u64()
@@ -392,13 +395,72 @@ impl Sessions {
 #[cfg(test)]
 #[path = "live_preview_close_tests.rs"]
 mod close_tests;
-fn response(session: &Session, touch: bool) -> Result<Value> {
+#[cfg(test)]
+#[path = "live_preview_response_tests.rs"]
+mod response_tests;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KnownFrame {
+    revision: u64,
+    sequence: u64,
+    sha256: String,
+}
+
+impl KnownFrame {
+    fn from_input(input: &Value) -> Result<Option<Self>> {
+        let Some(raw) = input.get("knownFrame") else {
+            return Ok(None);
+        };
+        let known = Self::deserialize(raw).context("PREVIEW_FRAME_CURSOR_INVALID")?;
+        ensure!(
+            known.sequence > 0
+                && known.sha256.len() == 64
+                && known
+                    .sha256
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+            "PREVIEW_FRAME_CURSOR_INVALID"
+        );
+        Ok(Some(known))
+    }
+
+    fn matches(&self, session_id: &str, frame: &Value) -> bool {
+        frame["sessionId"] == session_id
+            && frame["sequence"].as_u64() == Some(self.sequence)
+            && frame["revision"].as_u64() == Some(self.revision)
+            && frame["sha256"].as_str() == Some(self.sha256.as_str())
+            && frame["dataUrl"].is_string()
+    }
+}
+
+fn response(session: &Session, touch: bool, known: Option<&KnownFrame>) -> Result<Value> {
     let mut view = session
         .view
         .lock()
         .map_err(|_| anyhow::anyhow!("Preview view unavailable"))?;
     if touch {
         view.touched = Instant::now();
+    }
+    // Pick receipts may change while a frozen image keeps its identity. Omit
+    // only the already-received PNG, not the frame metadata or session state.
+    if view.status == "ready"
+        && !session.stop.load(Ordering::SeqCst)
+        && known.is_some_and(|cursor| cursor.matches(&session.id, &view.frame))
+    {
+        let frame: serde_json::Map<_, _> = view
+            .frame
+            .as_object()
+            .context("PREVIEW_FRAME_INVALID")?
+            .iter()
+            .filter(|(key, _)| *key != "dataUrl")
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        return Ok(json!({
+            "sessionId":session.id, "projectId":session.project, "runId":session.run,
+            "snapshotId":session.snapshot, "status":view.status, "error":view.error,
+            "frame":frame, "frameImageUnchanged":true,
+        }));
     }
     Ok(
         json!({"sessionId":session.id,"projectId":session.project,"runId":session.run,

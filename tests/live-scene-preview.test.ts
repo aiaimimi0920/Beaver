@@ -313,3 +313,123 @@ test("camera writes coalesce and a failed latest write is retried by polling", a
   assert.equal(session.getSnapshot().error, "");
   session.close();
 });
+
+function withoutImage(
+  received = response(3),
+  changes: Record<string, unknown> = {},
+) {
+  const { dataUrl: _dataUrl, ...metadata } = received.frame;
+  return {
+    ...received,
+    frameImageUnchanged: true,
+    frame: { ...metadata, ...changes },
+  };
+}
+
+test("a viewer lease reuses only exact PNG data and still receives new pick metadata", async () => {
+  const original = response(3);
+  const result = {
+    requestId: "later-pick",
+    sessionId: original.sessionId,
+    sequence: original.frame.sequence,
+    revision: original.frame.revision,
+    sha256: original.frame.sha256,
+    point: { x: 0.2, y: 0.3 },
+    capability: "frozen-static-mesh-ray",
+    triangles: 1,
+    skipped: 0,
+    hit: null,
+  };
+  let next: unknown = original;
+  const calls: { method: string; input: unknown }[] = [];
+  const session = new LiveScenePreview(
+    "p",
+    "r",
+    "snapshot",
+    async (method, input) => {
+      calls.push({ method, input });
+      return next;
+    },
+  );
+  await session.refresh();
+  assert.equal(calls[0]?.method, "validation.preview.open");
+  assert.ok(!("knownFrame" in (calls[0]?.input as object)));
+
+  next = withoutImage(original, { picks: [result] });
+  await session.refresh();
+  assert.deepEqual(calls[1], {
+    method: "validation.preview.read",
+    input: {
+      projectId: "p",
+      sessionId: "s",
+      knownFrame: {
+        revision: original.frame.revision,
+        sequence: original.frame.sequence,
+        sha256: original.frame.sha256,
+      },
+    },
+  });
+  assert.equal(session.getSnapshot().frame?.dataUrl, original.frame.dataUrl);
+  assert.deepEqual(session.getSnapshot().frame?.picks, [result]);
+
+  next = {
+    ...response(4),
+    frame: { ...response(4).frame, dataUrl: "data:image/png;base64,AQ==" },
+  };
+  await session.refresh(); // Also permits a full legacy reply.
+  assert.equal(session.getSnapshot().frame?.sequence, 4);
+  assert.equal(
+    session.getSnapshot().frame?.dataUrl,
+    "data:image/png;base64,AQ==",
+  );
+  assert.equal(session.getSnapshot().frame?.picks, undefined);
+  assert.equal(calls.length, 3);
+  session.close();
+});
+
+test("condensed preview replies cannot supply an image when the exact cached identity is absent", async () => {
+  let next: unknown = withoutImage();
+  const calls: string[] = [];
+  const session = new LiveScenePreview("p", "r", "snapshot", async (method) => {
+    calls.push(method);
+    return next;
+  });
+  await session.refresh();
+  assert.equal(session.getSnapshot().frame, null);
+  assert.match(
+    session.getSnapshot().error,
+    /PREVIEW_FRAME_IMAGE_IDENTITY_MISMATCH/,
+  );
+  assert.deepEqual(calls, ["validation.preview.open"]);
+
+  next = response(3);
+  await session.refresh();
+  const verified = session.getSnapshot().frame;
+  for (const mismatched of [
+    { ...withoutImage(), projectId: "other-project" },
+    { ...withoutImage(), runId: "other-run" },
+    { ...withoutImage(), snapshotId: "other-snapshot" },
+    { ...withoutImage(), sessionId: "other-session" },
+    withoutImage(response(3), { sessionId: "other-session" }),
+    withoutImage(response(3), { sha256: "b".repeat(64) }),
+    withoutImage(response(3), { width: 480 }),
+    withoutImage(response(3), { height: 480 }),
+    withoutImage(response(3), { frozen: true }),
+    withoutImage(response(3), { revision: 2 }),
+    withoutImage(response(2)),
+    { ...withoutImage(), status: "closed" },
+    withoutImage(response(3), { dataUrl: "data:image/png;base64,AQ==" }),
+  ]) {
+    next = mismatched;
+    const before = calls.length;
+    await session.refresh();
+    assert.equal(calls.length, before + 1);
+    assert.equal(session.getSnapshot().frame, verified);
+    assert.ok(session.getSnapshot().error);
+  }
+  next = withoutImage();
+  await session.refresh();
+  assert.equal(session.getSnapshot().error, "");
+  assert.equal(session.getSnapshot().frame?.dataUrl, verified?.dataUrl);
+  session.close();
+});

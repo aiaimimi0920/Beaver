@@ -6,6 +6,7 @@ import type { ObjectTaskWorkspace } from "./object-task-workspace";
 import type { ObjectTaskWorkspaceState } from "./object-task-workspace";
 import { ObjectTaskAssumptionsEditor } from "./ObjectTaskAssumptionsEditor";
 import { ObjectTaskBaselineEditor } from "./ObjectTaskBaselineEditor";
+import { ObjectTaskDependencyInput } from "./ObjectTaskDependencyInput";
 import { objectChoices, parentTasks } from "./object-task-draft-choices";
 import { ObjectTaskTitleSuggestion } from "./ObjectTaskTitleSuggestion";
 import { ObjectTaskRequirementField } from "./ObjectTaskRequirementField";
@@ -426,22 +427,15 @@ export function ObjectTaskDraftEditor({
                 />
               </label>
             )}
-            <label>
-              依赖任务 ID（逗号分隔）
-              <input
-                value={task.dependsOn.join(", ")}
-                onChange={(event) =>
-                  workspace.updatePlan(
-                    updateTask(state.plan, task.id, {
-                      dependsOn: event.currentTarget.value
-                        .split(",")
-                        .map((value) => value.trim())
-                        .filter(Boolean),
-                    }),
-                  )
-                }
-              />
-            </label>
+            <ObjectTaskDependencyInput
+              key={`${workspace.projectId}/${task.id}`}
+              ids={task.dependsOn}
+              onChange={(dependsOn) =>
+                workspace.updatePlan((plan) =>
+                  updateTask(plan, task.id, { dependsOn }),
+                )
+              }
+            />
           </article>
         ))}
       </fieldset>

@@ -65,6 +65,46 @@ fn binding_only_rewrites_selected_options_and_adds_missing_options() -> Result<(
 }
 
 #[test]
+fn commented_sibling_binding_matches_exact_preset_and_preserves_other_lines() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut bundle = bundle(temp.path())?;
+    bundle.release = temp.path().join("template; stable.exe");
+    fs::write(&bundle.release, "fixture template")?;
+    let name = r#"桌面; "fallback" \\ beta;"#;
+    let quoted = serde_json::to_string(name)?;
+    let unrelated =
+        "[preset.1.options] ; other\ncustom_template/release=\"leave; this.exe\" ; untouched";
+    let selected = "[preset.0.options] ; preserve section comment";
+    let authored = "notes=\"literal; text\" ; preserve this option exactly";
+    let config = format!(
+        "[preset.0] ; release preset\nname={quoted} ; selected label\n\
+         platform=\"Windows Desktop\" ; platform\n{selected}\n\
+         custom_template/release=\"res://template; stable.exe\" ; already matches sibling\n\
+         binary_format/architecture=\"x86_64\" ; explicit architecture\n{authored}\n\
+         [preset.1]\nname=\"Other\"\n{unrelated}\n"
+    );
+    let output = bundle.preset(&config, name, temp.path())?;
+    assert!(output.contains(unrelated) && output.contains(authored));
+    let after_header = output.split_once(selected).unwrap().1;
+    assert!(after_header.starts_with("\ncustom_template/debug="));
+    assert!(after_header.contains("template; stable.exe"));
+    assert!(output.contains("binary_format/architecture=\"x86_64\" ; explicit architecture"));
+    assert_eq!(output.matches("custom_template/release=").count(), 2);
+    assert_eq!(bundle.preset(&output, name, temp.path())?, output);
+    let mismatch = config.replace(
+        "custom_template/release=\"res://template; stable.exe\"",
+        "custom_template/release=\"res://other.exe\"",
+    );
+    fs::write(temp.path().join("other.exe"), "unrelated")?;
+    assert!(bundle.preset(&mismatch, name, temp.path()).is_err());
+    let architecture = config.replace("\"x86_64\"", "\"arm64\"");
+    assert!(bundle.preset(&architecture, name, temp.path()).is_err());
+    let duplicate = format!("{config}[preset.2] ; duplicate\nname={quoted} ; duplicate\n");
+    assert!(bundle.preset(&duplicate, name, temp.path()).is_err());
+    Ok(())
+}
+
+#[test]
 fn conflicting_templates_architectures_and_ambiguous_presets_are_rejected() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let bundle = bundle(temp.path())?;

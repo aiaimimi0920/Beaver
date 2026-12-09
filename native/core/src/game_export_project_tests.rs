@@ -154,8 +154,14 @@ fn ambiguous_export_names_fail_before_preparing_a_workspace() -> Result<()> {
     let fixture = Fixture::new()?;
     let files = fixture.runtime.files();
     let missing_scratch = fixture._temp.path().join("must-not-create-workspace");
-    for platform in ["Windows Desktop", "Web"] {
-        let config = format!("{PRESETS}[preset.1]\nname=\"Desktop\"\nplatform=\"{platform}\"\n");
+    for (platform, comment) in [
+        ("Windows Desktop", ""),
+        ("Web", ""),
+        ("Linux", " ; duplicate preset annotation"),
+    ] {
+        let config = format!(
+            "{PRESETS}[preset.1]{comment}\nname=\"Desktop\"{comment}\nplatform=\"{platform}\"{comment}\n"
+        );
         fs::write(fixture.root.join("export_presets.cfg"), &config)?;
         let snapshot = files.capture(&fixture.root)?;
         let preflight = snapshot_preset(&files, &snapshot, "Desktop")
@@ -175,6 +181,80 @@ fn ambiguous_export_names_fail_before_preparing_a_workspace() -> Result<()> {
         assert_eq!(error.to_string(), preflight.to_string());
         assert!(!missing_scratch.exists());
         assert!(fs::read_dir(&fixture.destination)?.next().is_none());
+        assert_eq!(
+            fs::read_to_string(files.blob(&snapshot["export_presets.cfg"])?)?,
+            config
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn annotated_windows_preset_freezes_exact_selection_and_template() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let files = fixture.runtime.files();
+    let name = r#"出口; "fallback" \\ beta;"#;
+    let quoted = serde_json::to_string(name)?;
+    let config = format!(
+        "{PRESETS}[preset.1] ; publisher route\nname={quoted} ; release label\n\
+         platform=\"Windows Desktop\" ; target\n[preset.1.options] ; exported separately\n\
+         custom_template/release=\"res://bin/template; stable.exe\" ; selected template\n\
+         binary_format/embed_pck=false ; deliver Game.pck too\n\
+         [preset.0.options] ; not selected\ncustom_template/release=\"unused.exe\" ; unchanged\n"
+    );
+    fs::create_dir(fixture.root.join("bin"))?;
+    fs::write(fixture.root.join("bin/template; stable.exe"), "fixture")?;
+    let path = fixture.root.join("export_presets.cfg");
+    fs::write(&path, &config)?;
+    assert_eq!(presets(&fixture.root)?, ["Desktop", name]);
+    let snapshot = files.capture(&fixture.root)?;
+    snapshot_preset(&files, &snapshot, name)?;
+    // Live changes cannot override the requested frozen preset.
+    fs::write(&path, PRESETS)?;
+    let job = prepare_snapshot(
+        &files,
+        &fixture.scratch,
+        &fixture.project(),
+        &fixture.destination,
+        name,
+        &snapshot,
+    )?;
+    assert_eq!(job.target.name, name);
+    assert_eq!(job.target.entry, "Game.exe");
+    assert!(job.requires_windows_pck);
+    assert_eq!(
+        job.template_directory,
+        Some(fs::canonicalize(job.workspace.path().join("bin"))?)
+    );
+    assert_eq!(
+        fs::read_to_string(job.workspace.path().join("export_presets.cfg"))?,
+        config
+    );
+    assert_eq!(
+        fs::read_to_string(files.blob(&snapshot["export_presets.cfg"])?)?,
+        config
+    );
+    assert_eq!(fs::read_to_string(&path)?, PRESETS);
+    assert!(fs::read_dir(&fixture.destination)?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn annotated_preset_keeps_template_validation_failures() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let files = fixture.runtime.files();
+    for template in [
+        r#""unclosed ; comment"#,
+        r#""invalid\q.exe" ; invalid escape"#,
+        r#""res://missing.exe" ; not a local template"#,
+    ] {
+        let config =
+            format!("{PRESETS}[preset.0.options] ; selected\ncustom_template/release={template}\n");
+        fs::write(fixture.root.join("export_presets.cfg"), &config)?;
+        let snapshot = files.capture(&fixture.root)?;
+        assert!(fixture.prepare(&snapshot).is_err(), "{template}");
+        assert!(fs::read_dir(&fixture.destination)?.next().is_none());
+        assert!(fs::read_dir(&fixture.scratch)?.next().is_none());
         assert_eq!(
             fs::read_to_string(files.blob(&snapshot["export_presets.cfg"])?)?,
             config

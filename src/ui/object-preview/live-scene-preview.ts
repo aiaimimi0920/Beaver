@@ -47,6 +47,36 @@ const responseSchema = z.object({
   error: z.string().nullable(),
   frame: frameSchema.nullable(),
 });
+const knownImageResponseSchema = responseSchema.extend({
+  status: z.literal("ready"),
+  frameImageUnchanged: z.literal(true),
+  frame: frameSchema
+    .omit({ dataUrl: true })
+    .extend({ dataUrl: z.never().optional() }),
+});
+
+function parseResponse(raw: unknown, previous: LiveFrame | null) {
+  if (!raw || typeof raw !== "object" || !("frameImageUnchanged" in raw))
+    return responseSchema.parse(raw);
+
+  const result = knownImageResponseSchema.parse(raw);
+  const frame = result.frame;
+  if (
+    !previous ||
+    frame.sessionId !== previous.sessionId ||
+    frame.revision !== previous.revision ||
+    frame.sequence !== previous.sequence ||
+    frame.sha256 !== previous.sha256 ||
+    frame.width !== previous.width ||
+    frame.height !== previous.height ||
+    frame.frozen !== previous.frozen
+  )
+    throw new Error("PREVIEW_FRAME_IMAGE_IDENTITY_MISMATCH");
+
+  // Only the exact image is inherited. In particular, use the freshly
+  // returned selection receipts, errors, and status rather than cached ones.
+  return { ...result, frame: { ...frame, dataUrl: previous.dataUrl } };
+}
 export type LiveFrame = z.infer<typeof frameSchema>;
 export const resolutions = {
   "540p": { width: 960, height: 540 },
@@ -225,17 +255,28 @@ export class LiveScenePreview {
   }
   private async read() {
     if (!this.sessionId) this.openRequested = true;
+    const previous = this.state.frame;
     const raw = await this.call(
       this.sessionId ? "validation.preview.read" : "validation.preview.open",
       this.sessionId
-        ? { projectId: this.projectId, sessionId: this.sessionId }
+        ? {
+            projectId: this.projectId,
+            sessionId: this.sessionId,
+            ...(previous && {
+              knownFrame: {
+                revision: previous.revision,
+                sequence: previous.sequence,
+                sha256: previous.sha256,
+              },
+            }),
+          }
         : {
             projectId: this.projectId,
             runId: this.runId,
             requestId: this.requestId,
           },
     );
-    const result = responseSchema.parse(raw);
+    const result = parseResponse(raw, previous);
     if (
       result.projectId !== this.projectId ||
       result.runId !== this.runId ||

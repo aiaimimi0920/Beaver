@@ -77,17 +77,7 @@ impl<'a> Journal<'a> {
                 &self.store.connection,
                 project,
             )?
-            || self
-                .store
-                .list::<FileOperation>("operation")?
-                .iter()
-                .any(|operation| {
-                    operation.project_id == project
-                        && matches!(
-                            operation.state,
-                            OperationState::Applying | OperationState::Aborting
-                        )
-                }))
+            || file_operations_blocked(&self.store.connection, project)?)
     }
     fn project(&self, operation: &FileOperation) -> Result<PathBuf> {
         let project: Value = self
@@ -276,6 +266,26 @@ impl<'a> Journal<'a> {
         Ok(())
     }
 }
+fn file_operations_blocked(connection: &Connection, project: &str) -> Result<bool> {
+    let mut statement =
+        connection.prepare("SELECT id,value FROM entities WHERE kind=? ORDER BY rowid DESC")?;
+    let rows = statement.query_map(["operation"], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut blocked = false;
+    // An earlier match must not hide a malformed receipt below it.
+    for row in rows {
+        let (_, value) = row?;
+        let operation: FileOperation = serde_json::from_str(&value)?;
+        blocked |= operation.project_id == project
+            && matches!(
+                operation.state,
+                OperationState::Applying | OperationState::Aborting
+            );
+    }
+    Ok(blocked)
+}
+
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -293,6 +303,10 @@ fn put(connection: &Connection, kind: &str, id: &str, value: &Value) -> Result<(
     connection.execute("INSERT INTO entities(kind,id,value) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET value=excluded.value", params![kind,id,serde_json::to_string(value)?])?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "journal_blocked_tests.rs"]
+mod blocked_tests;
 
 #[cfg(test)]
 mod tests {

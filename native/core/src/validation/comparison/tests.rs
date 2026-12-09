@@ -366,3 +366,69 @@ fn video_event_order_is_still_checked_before_recording_a_comparison() -> Result<
     assert_eq!(run.judgments.len(), 1);
     Ok(())
 }
+
+#[test]
+fn identical_verified_pngs_preserve_threshold_scene_and_differently_encoded_results() -> Result<()>
+{
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let mut fixture = Fixture::new()?;
+    let mut flow = fixture.flow()?;
+    flow.definition.config.threshold = 1.0;
+    flow.definition.config.masks = MANY_MASKS.to_vec();
+    let initial = fixture.visual(&flow)?;
+    let baseline = approve(&mut fixture, &initial)?;
+    let mut run = fixture.visual(&flow)?;
+    assert_eq!(run.evidence[0].sha256, baseline.1.evidence[0].sha256);
+
+    compare_with(&fixture.files, &mut run, Some(&baseline))?;
+    let exact = &run.judgments.last().unwrap()["findings"][0];
+    assert_eq!(run.verdict, "autoPassed");
+    assert_eq!(exact["score"].as_f64().unwrap().to_bits(), 1.0f64.to_bits());
+    assert_eq!(
+        exact["worstTile"].as_f64().unwrap().to_bits(),
+        1.0f64.to_bits()
+    );
+    assert_eq!(exact["passed"], true);
+    assert_eq!(run.judgments.last().unwrap()["threshold"], 1.0);
+
+    // The same authenticated pixels cannot make a different scene pass.
+    run.evidence[0].state["scene"] = json!("res://different-scene.tscn");
+    compare_with(&fixture.files, &mut run, Some(&baseline))?;
+    let scene_changed = &run.judgments.last().unwrap()["findings"][0];
+    assert_eq!(scene_changed["score"], 1.0);
+    assert_eq!(scene_changed["passed"], false);
+    assert_eq!(run.verdict, "needsReview");
+
+    // Different encodings of the same RGBA values still use the scorer and
+    // arrive at the same finding; the digest hint is not an equality gate.
+    run.evidence[0].state["scene"] = baseline.1.evidence[0].state["scene"].clone();
+    let same_rgba = RgbaImage::from_pixel(64, 64, image::Rgba([32, 64, 96, 255]));
+    let file = evidence_file(&fixture, &run, &run.evidence[0])?;
+    PngEncoder::new_with_quality(
+        fs::File::create(&file)?,
+        CompressionType::Best,
+        FilterType::NoFilter,
+    )
+    .write_image(same_rgba.as_raw(), 64, 64, ExtendedColorType::Rgba8)?;
+    run.evidence[0].sha256 = crate::files::file_hash(&file)?.unwrap();
+    assert_ne!(run.evidence[0].sha256, baseline.1.evidence[0].sha256);
+    compare_with(&fixture.files, &mut run, Some(&baseline))?;
+    let encoded = &run.judgments.last().unwrap()["findings"][0];
+    assert_eq!(encoded["score"], 1.0);
+    assert_eq!(encoded["worstTile"], 1.0);
+    assert_eq!(encoded["passed"], true);
+    assert_eq!(run.verdict, "autoPassed");
+    Ok(())
+}
+
+#[test]
+fn identical_pixel_shortcut_requires_a_provably_unmasked_pixel() {
+    assert!(definitely_unmasked((64, 64), &MANY_MASKS));
+    assert!(!definitely_unmasked((0, 64), &[]));
+    assert!(!definitely_unmasked((64, 64), &[[0, 0, 64, 64]]));
+    assert!(!definitely_unmasked((64, 64), &[[0, 0, 32, 64]; 2]));
+    assert!(!definitely_unmasked((64, 64), &[[u32::MAX, 0, 1, 1]]));
+    assert!(!definitely_unmasked((64, 64), &[[63, 0, 2, 1]]));
+}

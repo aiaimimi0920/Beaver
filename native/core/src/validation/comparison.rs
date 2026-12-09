@@ -144,7 +144,17 @@ fn compare_artifacts(
                 "基准画面证据",
                 old,
             )?;
-            verified_similarity_pixels(&a, &b, masks)?
+            // A recorded digest is only a fast-path hint. Both independently
+            // verified PNGs above must still have exactly the same pixels.
+            if current.sha256 == old.sha256
+                && a.dimensions() == b.dimensions()
+                && a.as_raw() == b.as_raw()
+                && definitely_unmasked(a.dimensions(), masks)
+            {
+                (1.0, 1.0)
+            } else {
+                verified_similarity_pixels(&a, &b, masks)?
+            }
         } else {
             artifact(current_capture.verify(current), "当前画面证据", current)?;
             artifact(previous_capture.verify(old), "基准画面证据", old)?;
@@ -193,6 +203,24 @@ fn similarity_pixels(a: &RgbaImage, b: &RgbaImage, masks: &[[u32; 4]]) -> Result
                 .any(|[mx, my, w, h]| px >= *mx && px < mx + w && py >= *my && py < my + h)
         }
     })
+}
+
+fn definitely_unmasked(dimensions: (u32, u32), masks: &[[u32; 4]]) -> bool {
+    let (width, height) = dimensions;
+    let Some(pixels) = u64::from(width).checked_mul(u64::from(height)) else {
+        return false;
+    };
+    // Counting overlapping masks separately overestimates coverage. Only a
+    // lower total proves a visible pixel; otherwise keep the original scorer.
+    masks
+        .iter()
+        .try_fold(0_u64, |covered, &[x, y, w, h]| {
+            if x.checked_add(w)? > width || y.checked_add(h)? > height {
+                return None;
+            }
+            covered.checked_add(u64::from(w).checked_mul(u64::from(h))?)
+        })
+        .is_some_and(|covered| covered < pixels)
 }
 
 fn verified_similarity_pixels(

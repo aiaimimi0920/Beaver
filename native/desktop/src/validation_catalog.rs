@@ -6,7 +6,7 @@ pub fn tools() -> Vec<Value> {
         ("validation.preview.pick", "Query frozen Godot or Blender static meshes by ray or optional normalized rectangle (x,y,width,height; point inside). Box selection clips triangles to the camera frustum and includes occluded meshes; up to 32 nodePaths with explicit truncation. Excludes unsupported geometry. Poll the same request until ready. Exact frame identity required; at most 32 queries per frame.", "sessionId:s,revision:i,sequence:i,sha256:s,requestId:s,point:o", "rectangle:o", false),
         ("validation.preview.saved", "Read and verify saved interactive frames without starting an engine.", "runId:s", "", true),
         ("validation.preview.open", "Open an ephemeral Godot or Blender camera session from a completed frozen object preview. One session globally; same request reuses it. Not acceptance evidence.", "runId:s,requestId:s", "", false),
-        ("validation.preview.read", "Read the latest engine frame and renew the visible viewer lease. Stops automatically after 15 seconds without reads.", "sessionId:s", "", false),
+        ("validation.preview.read", "Read the latest engine frame and renew the visible viewer lease. An exact knownFrame can omit only the PNG with frameImageUnchanged:true; metadata remains current. Stops automatically after 15 seconds without reads.", "sessionId:s", "knownFrame:o", false),
         ("validation.preview.view", "Set camera, resolution and optional frozen state atomically. Frozen retains one acknowledged frame; Godot pauses its SceneTree. Blender renders a static scene on camera changes, without animation; static mesh picking excludes modifiers, shape keys and instances. False resumes camera interaction. Wait for a frame with matching revision and frozen before saving. Sizes: 960x540, 1280x720, 1920x1080. Revision must increase.", "sessionId:s,revision:i,camera:o,width:i,height:i", "frozen:b", false),
         ("validation.preview.close", "Request stop of only the specified preview session. Returns closed:false until its worker finishes and is joined; retry the same projectId/sessionId. Never cancels production tasks.", "sessionId:s", "", false),
         ("validation.list", "List project code results, four visual categories, feedback, coverage and release checks.", "", "", true),
@@ -43,6 +43,15 @@ pub fn tools() -> Vec<Value> {
                 "mode" => schema["enum"] = json!(["new","child","followup","review"]),
                 "evidenceIds" => schema["items"] = json!({"type":"string"}),
                 "range" | "region" => schema["items"] = json!({"type":"number"}),
+                "knownFrame" => schema = json!({
+                    "type":"object","additionalProperties":false,
+                    "properties":{
+                        "revision":{"type":"integer","minimum":0},
+                        "sequence":{"type":"integer","minimum":1},
+                        "sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    },
+                    "required":["revision","sequence","sha256"],
+                }),
                 "settings" => schema = json!({"type":"object","properties":{"visualRequired":{"type":"boolean"},"ffmpeg":{"type":"string"},"revision":{"type":"integer"}},"required":["visualRequired","ffmpeg"],"additionalProperties":false}),
                 _ => {}
             }
@@ -51,4 +60,29 @@ pub fn tools() -> Vec<Value> {
         let required: Vec<_> = required.split(',').filter(|s| !s.is_empty()).map(|s| s.split(':').next().unwrap()).collect();
         json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read,"destructiveHint":false,"openWorldHint":true}})
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn preview_read_cursor_is_optional_in_desktop_catalog() {
+        let tools = super::tools();
+        let read = tools
+            .iter()
+            .find(|tool| tool["name"] == "validation.preview.read")
+            .unwrap();
+        let input = &read["inputSchema"];
+        assert_eq!(
+            input["required"],
+            serde_json::json!(["projectId", "sessionId"])
+        );
+        let cursor = &input["properties"]["knownFrame"];
+        assert_eq!(cursor["additionalProperties"], false);
+        assert_eq!(cursor["properties"]["sequence"]["minimum"], 1);
+        assert_eq!(cursor["properties"]["sha256"]["pattern"], "^[a-f0-9]{64}$");
+        assert_eq!(
+            cursor["required"],
+            serde_json::json!(["revision", "sequence", "sha256"])
+        );
+    }
 }
