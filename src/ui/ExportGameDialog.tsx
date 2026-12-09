@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { call, type Run } from "./api";
 import { Dialog, Field } from "./components";
 import { useNotify } from "./Notifications";
@@ -37,6 +37,13 @@ export function ExportGameDialog({
     initialReleaseId ? "formal" : "internal",
   );
   const [releaseId, setReleaseId] = useState(initialReleaseId);
+  const activeExport = useRef<symbol | null>(null);
+  useLayoutEffect(
+    () => () => {
+      activeExport.current = null;
+    },
+    [projectId, releaseId, purpose],
+  );
   const locked = purpose === "formal" && Boolean(releaseId);
   const { state: candidate, refresh } = useFormalReleaseRead(
     projectId,
@@ -264,7 +271,14 @@ export function ExportGameDialog({
           onClick={() => {
             if (!canExport) return;
             void run(async () => {
-              const result = await call<{ path: string }>("game.export", {
+              const request = Symbol();
+              activeExport.current = request;
+              const result = await call<{
+                path: string;
+                bundleVerified?: boolean;
+                runtimeVerified?: boolean;
+                startupCaseWarning?: string;
+              }>("game.export", {
                 id: projectId,
                 preset: exportPreset,
                 destination,
@@ -277,9 +291,18 @@ export function ExportGameDialog({
                     }
                   : {}),
               });
+              if (activeExport.current !== request) return;
+              activeExport.current = null;
+              const completed = `${purpose === "formal" ? "正式游戏" : "内部验证"}导出完成：${result.path}`;
+              const warning =
+                purpose === "formal" &&
+                result.bundleVerified === true &&
+                result.runtimeVerified === false
+                  ? result.startupCaseWarning
+                  : undefined;
               notify({
-                tone: "success",
-                text: `${purpose === "formal" ? "正式游戏" : "内部验证"}导出完成：${result.path}`,
+                tone: warning ? "warning" : "success",
+                text: warning ? `${completed}。${warning}` : completed,
               });
               close();
             });

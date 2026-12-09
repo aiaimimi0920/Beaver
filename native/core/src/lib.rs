@@ -62,6 +62,7 @@ mod framework_plugins;
 mod frozen_media;
 mod frozen_scene_preview;
 pub mod game_export;
+pub mod game_export_entry;
 pub mod game_play;
 pub mod godot_bundle;
 pub mod journal;

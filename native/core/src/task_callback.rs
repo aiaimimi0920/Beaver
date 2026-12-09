@@ -35,7 +35,12 @@ fn task(db: &Connection, id: &str) -> Result<Value> {
 
 pub(crate) fn active(db: &Connection, id: &str, thread: &str, turn: &str) -> Result<Value> {
     let task = task(db, id)?;
-    crate::object_framework::require_legacy(&task)?;
+    require_active(&task, thread, turn)?;
+    Ok(task)
+}
+
+fn require_active(task: &Value, thread: &str, turn: &str) -> Result<()> {
+    crate::object_framework::require_legacy(task)?;
     ensure!(
         !thread.is_empty()
             && !turn.is_empty()
@@ -44,7 +49,7 @@ pub(crate) fn active(db: &Connection, id: &str, thread: &str, turn: &str) -> Res
             && task["turnId"] == turn,
         "Stale execution: callback must belong to this running task's current thread and turn"
     );
-    Ok(task)
+    Ok(())
 }
 
 fn inspect_db(db: &Connection, id: &str, request_id: Option<&str>) -> Result<Value> {
@@ -120,7 +125,7 @@ pub(crate) fn call_prepared(
         crate::object_framework::require_legacy(&task)?;
         if !(task["status"] == "awaitingInput" && task["waitingDelivery"].is_string()
             && task["threadId"] == thread && task["turnId"] == turn) {
-            active(db, id, thread, turn)?;
+            require_active(&task, thread, turn)?;
         }
         let (request_id, expected) = match &request {
             Request::State => return inspect_db(db, id, None),
@@ -139,7 +144,8 @@ pub(crate) fn call_prepared(
                 "Request ID conflict: the saved request has different content or execution identity");
             return Ok(receipt["response"].clone());
         }
-        active(db, id, thread, turn)?;
+        // No task write occurs between loading this row and checking it again.
+        require_active(&task, thread, turn)?;
         let current = revision(db, id)?;
         ensure!(current == expected, "Callback revision changed; query state or receipt before retrying");
         if crate::task_callback_prepare::required(&request) {

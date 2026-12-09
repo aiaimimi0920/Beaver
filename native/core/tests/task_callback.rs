@@ -230,3 +230,46 @@ fn callback_input_limits_and_bounded_query_preserve_full_receipt_history() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn callback_authority_is_fresh_after_another_connection_parks_or_replaces_the_turn() -> Result<()> {
+    let (temp, mut store) = fixture()?;
+    let request = report("checkpoint", 0);
+    let response = call(&mut store, &request)?;
+    let writer = Store::open(temp.path())?;
+    let mut task: Value = writer.get("task", "task")?.unwrap();
+    task["status"] = json!("awaitingInput");
+    task["waitingDelivery"] = json!("review-candidate");
+    writer.put("task", "task", &task)?;
+
+    assert_eq!(call(&mut store, &request)?, response);
+    let mut conflict = request.clone();
+    conflict["report"]["summary"] = json!("A different checkpoint");
+    assert!(call(&mut store, &conflict)
+        .unwrap_err()
+        .to_string()
+        .contains("Request ID conflict"));
+    // No fresh report may pass the active guard, even with a good revision.
+    let second = report("after-checkpoint", 1);
+    assert!(call(&mut store, &second)
+        .unwrap_err()
+        .to_string()
+        .contains("Stale execution"));
+    assert_eq!(store.events("task")?.len(), 1);
+
+    task["status"] = json!("running");
+    task["waitingDelivery"] = Value::Null;
+    task["turnId"] = json!("replacement");
+    writer.put("task", "task", &task)?;
+    assert!(call(&mut store, &request)
+        .unwrap_err()
+        .to_string()
+        .contains("Stale execution"));
+    assert_eq!(
+        task_callback::call(&mut store, "task", "thread-task", "replacement", &second)?["revision"],
+        2
+    );
+    assert_eq!(store.events("task")?.len(), 2);
+    assert_eq!(writer.get::<Value>("task", "task")?.unwrap(), task);
+    Ok(())
+}

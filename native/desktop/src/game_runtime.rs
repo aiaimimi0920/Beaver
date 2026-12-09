@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use beaver_core::{
-    export_bundle, game_export, journal::Journal, preferences, process,
+    export_bundle, game_export, game_export_entry, journal::Journal, preferences, process,
     project_storage_router::ProjectStorageRouter, store::Store, tools, validation,
 };
 use serde_json::{json, Value};
@@ -77,7 +77,8 @@ pub fn call(backend: &Backend, method: &str, input: Value) -> Result<Value, Stri
         return verify_export(&backend.project_storage, &backend.store, &input);
     }
     let mut authorized: Option<validation::model::Release> = None;
-    let result = (|| -> Result<Value> {
+    let mut startup_case_warning = None;
+    let mut result = (|| -> Result<Value> {
         if backend.closing.load(Ordering::SeqCst) {
             bail!("应用正在退出");
         }
@@ -135,6 +136,12 @@ pub fn call(backend: &Backend, method: &str, input: Value) -> Result<Value, Stri
                     &release.snapshot,
                 )?
                 .with_provenance(provenance);
+                if !job.uses_custom_template() {
+                    startup_case_warning = game_export_entry::formal_startup_case_warning(
+                        &storage.files,
+                        &release.snapshot,
+                    );
+                }
                 authorized = Some(release);
                 (job, configured, Some(version))
             } else {
@@ -178,6 +185,14 @@ pub fn call(backend: &Backend, method: &str, input: Value) -> Result<Value, Stri
             let mut current: validation::model::Release =
                 validation::repository::get(&store, "validationRelease", &release.id)
                     .map_err(|error| error.to_string())?;
+            if current.id != release.id
+                || current.project_id != release.project_id
+                || current.snapshot_id != release.snapshot_id
+                || current.scope_id != release.scope_id
+                || current.preset != release.preset
+            {
+                startup_case_warning = None;
+            }
             let mut receipt = game_export::delivery_record(&result);
             receipt["releaseCheckId"] = json!(release.id);
             receipt["snapshotId"] = json!(release.snapshot_id);
@@ -196,6 +211,15 @@ pub fn call(backend: &Backend, method: &str, input: Value) -> Result<Value, Stri
         store
             .put("project", &storage.project_id, &project)
             .map_err(|e| e.to_string())?;
+        // The warning is only part of this response, after existing receipts are saved.
+        if let (Ok(value), Some(warning)) = (&mut result, startup_case_warning) {
+            if value["bundleVerified"] == true
+                && value["runtimeVerified"] == false
+                && value.get("toolchain") == Some(&Value::Null)
+            {
+                value["startupCaseWarning"] = json!(warning);
+            }
+        }
     }
     result
 }

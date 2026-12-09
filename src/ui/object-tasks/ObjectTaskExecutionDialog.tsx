@@ -3,7 +3,10 @@ import { Dialog } from "../components";
 import type { ObjectTaskExecution } from "./object-task-execution";
 import { ObjectTaskRecoveryPanel } from "./ObjectTaskRecoveryPanel";
 import { ObjectTaskCheckpointFiles } from "./ObjectTaskCheckpointFiles";
-import { ObjectAttemptCheckPanel } from "./ObjectAttemptCheckPanel";
+import {
+  matchesAttemptCheck,
+  ObjectAttemptCheckHistory,
+} from "./ObjectAttemptCheckHistory";
 import { ObjectStageAdvancePanel } from "./ObjectStageAdvancePanel";
 import { ObjectCandidateReviewPanel } from "./ObjectCandidateReviewPanel";
 import { successorFor } from "./object-stage-advance";
@@ -57,6 +60,11 @@ export function ObjectTaskExecutionDialog({
     close();
   };
   const busy = state.refreshing || state.phase === "submitting";
+  const selectedAttemptId =
+    initialCheck &&
+    state.executions.find(({ attempt }) =>
+      matchesAttemptCheck(attempt, initialCheck),
+    )?.attempt.target.attemptId;
   return (
     <Dialog title="任务执行记录" close={dismiss}>
       <p>当前迭代：{session.task.title}</p>
@@ -69,12 +77,11 @@ export function ObjectTaskExecutionDialog({
       </p>
       {state.phase === "loading" && <p role="status">正在读取执行记录…</p>}
       {state.error && <p role="alert">{state.error}</p>}
-      {initialCheck &&
-        state.phase === "ready" &&
-        !state.executions.some(
-          ({ attempt }) =>
-            attempt.target.attemptId === initialCheck.target.attemptId,
-        ) && <p role="alert">指定尝试不存在，以下为该迭代的其他历史记录。</p>}
+      {initialCheck && state.phase === "ready" && !selectedAttemptId && (
+        <p role="alert">
+          指定尝试不存在或没有匹配的冻结输出，以下为该迭代的其他历史记录。
+        </p>
+      )}
       {state.phase === "submitting" && (
         <p role="status">正在停止执行并保存输出。关闭窗口后请求仍可能完成。</p>
       )}
@@ -93,18 +100,18 @@ export function ObjectTaskExecutionDialog({
             <li
               key={attempt.target.attemptId}
               aria-current={
-                initialCheck?.target.attemptId === attempt.target.attemptId
+                selectedAttemptId === attempt.target.attemptId
                   ? "true"
                   : undefined
               }
             >
               <article className="object-task-record">
-                {initialCheck?.target.attemptId ===
-                  attempt.target.attemptId && (
-                  <p role="status">
-                    测试页所选尝试 · 报告 {initialCheck.requestId}
-                  </p>
-                )}
+                {selectedAttemptId === attempt.target.attemptId &&
+                  initialCheck && (
+                    <p role="status">
+                      测试页所选尝试 · 报告 {initialCheck.requestId}
+                    </p>
+                  )}
                 <header>
                   <h3>{definition.title}</h3>
                   <span className="object-task-status">
@@ -147,17 +154,18 @@ export function ObjectTaskExecutionDialog({
                     </p>
                   )}
                 {attempt.outputCaptured && (
-                  <ObjectAttemptCheckPanel
-                    session={session.checksFor(attempt)}
+                  <ObjectAttemptCheckHistory
+                    key={JSON.stringify([attempt.projectId, attempt.target])}
+                    execution={session}
+                    attempt={attempt}
                     selectedRequestId={
-                      initialCheck?.target.attemptId ===
-                      attempt.target.attemptId
-                        ? initialCheck.requestId
+                      selectedAttemptId === attempt.target.attemptId
+                        ? initialCheck?.requestId
                         : undefined
                     }
                   />
                 )}
-                {attempt.outputCaptured && (
+                {attempt.outputCaptured && attempt.state === "awaitingGate" && (
                   <ObjectStageAdvancePanel
                     session={session}
                     attempt={attempt}

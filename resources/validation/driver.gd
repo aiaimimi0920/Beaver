@@ -171,12 +171,14 @@ func execute_step(step: Dictionary) -> String:
 			var location := click_location(node)
 			var motion := InputEventMouseMotion.new()
 			motion.position = location
+			apply_replay_modifiers(motion)
 			Input.parse_input_event(motion)
 			for pressed in [true, false]:
 				var event := InputEventMouseButton.new()
 				event.position = location
 				event.button_index = MOUSE_BUTTON_LEFT
 				event.pressed = pressed
+				apply_replay_modifiers(event)
 				Input.parse_input_event(event)
 				await get_tree().process_frame
 		"waitFor":
@@ -213,11 +215,15 @@ func send_replay_key(code: int, pressed: bool) -> void:
 	event.keycode = code
 	event.physical_keycode = code
 	event.pressed = pressed
+	apply_replay_modifiers(event)
+	Input.parse_input_event(event)
+
+
+func apply_replay_modifiers(event: InputEventWithModifiers) -> void:
 	event.ctrl_pressed = held_keys.has(KEY_CTRL)
 	event.shift_pressed = held_keys.has(KEY_SHIFT)
 	event.alt_pressed = held_keys.has(KEY_ALT)
 	event.meta_pressed = held_keys.has(KEY_META)
-	Input.parse_input_event(event)
 
 
 func click_location(node: Control) -> Vector2:

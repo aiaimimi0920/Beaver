@@ -1,6 +1,7 @@
 use super::{Control, Execution, Outcome};
 use crate::{call_log, execution_health::IdleLimits, files::Files, store::Store};
 use anyhow::{ensure, Context, Result};
+use fs2::FileExt;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -56,6 +57,8 @@ fn recovered_watchdog_pipe_fixture() -> Result<()> {
         fs::canonicalize(PathBuf::from(workspace))? == fs::canonicalize(std::env::current_dir()?)?,
         "must run in its synthetic workspace"
     );
+    let process_lease = fs::File::create("fixture-process-lease")?;
+    process_lease.lock_exclusive()?;
     let mut starts = 0;
     for line in io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line?)?;
@@ -88,7 +91,9 @@ fn recovered_watchdog_pipe_fixture() -> Result<()> {
                         );
                     }
                     2 => {
-                        send(json!({"id":id,"result":{"turn":{"id":NEW}}}))?;
+                        if mode != "hold-retry-ack" {
+                            send(json!({"id":id,"result":{"turn":{"id":NEW}}}))?;
+                        }
                         if mode == "complete" {
                             when_signalled("finish-new", terminal(NEW, "completed", None));
                         }
@@ -122,16 +127,15 @@ async fn wait_for(mut check: impl FnMut() -> Result<bool>) -> Result<()> {
     .await?
 }
 
-async fn run_case(mode: &str) -> Result<(Outcome, Option<String>)> {
-    let temp = tempfile::tempdir()?;
-    let project = temp.path().join("project");
+fn prepare_case(temp: &Path, mode: &str) -> Result<(Execution, Command, PathBuf, PathBuf)> {
+    let project = temp.join("project");
     fs::create_dir(&project)?;
     fs::write(project.join("project.godot"), "[application]\n")?;
-    let data = temp.path().join("data");
+    let data = temp.join("data");
     let store = Arc::new(Mutex::new(Store::open(&data)?));
     let files = Arc::new(Files::new(data));
     let baseline = files.capture(&project)?;
-    let workspace = temp.path().join("workspace");
+    let workspace = temp.join("workspace");
     files.restore_copy(&baseline, &workspace)?;
     let workspace = fs::canonicalize(workspace)?;
     store
@@ -163,6 +167,13 @@ async fn run_case(mode: &str) -> Result<(Outcome, Option<String>)> {
         .env(FIXTURE, mode)
         .env(WORKSPACE, &workspace)
         .current_dir(&workspace);
+    Ok((execution, command, project, workspace))
+}
+
+async fn run_case(mode: &str) -> Result<(Outcome, Option<String>)> {
+    let temp = tempfile::tempdir()?;
+    let (execution, command, project, workspace) = prepare_case(temp.path(), mode)?;
+    let store = execution.store.clone();
     let (sender, controls) = mpsc::channel(4);
     let task = tokio::spawn(execution.run_with_limits(
         command,
@@ -232,5 +243,110 @@ async fn recovery_ack_starts_new_idle_budget_but_does_not_extend_silent_or_cance
         run_case("cancel").await?,
         (Outcome::Interrupted, Some(NEW.into()))
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn task_deadline_still_applies_while_the_automatic_retry_ack_is_pending() -> Result<()> {
+    for (mode, manual, acknowledged, completed) in [
+        ("hold-retry-ack", false, false, false),
+        ("hold-retry-ack", true, false, false),
+        ("silent", false, true, false),
+        ("complete", false, true, true),
+    ] {
+        let temp = tempfile::tempdir()?;
+        let (execution, command, project, workspace) = prepare_case(temp.path(), mode)?;
+        let store = execution.store.clone();
+        let (sender, mut controls) = mpsc::channel(4);
+        let budget = if manual || completed {
+            Duration::from_secs(4)
+        } else {
+            Duration::from_secs(2)
+        };
+        let worker = tokio::spawn(async move {
+            execution
+                .run_inner(
+                    command,
+                    &mut controls,
+                    IdleLimits::default(),
+                    None,
+                    Some(budget),
+                )
+                .await
+        });
+        wait_for(|| {
+            Ok(store.lock().unwrap().events("t")?.iter().any(|event| {
+                event.kind == "execution" && event.text.contains("\"phase\":\"model\"")
+            }))
+        })
+        .await?;
+        fs::write(workspace.join("fail-old"), "trigger the one retry")?;
+        wait_for(|| {
+            Ok(fs::read_to_string(workspace.join("starts.txt"))
+                .is_ok_and(|starts| starts.lines().count() == 2))
+        })
+        .await?;
+        if manual {
+            sender.send(Control::Interrupt).await?;
+        }
+        if completed {
+            wait_for(|| {
+                let state = store.lock().unwrap().get::<Value>("task", "t")?;
+                Ok(state.is_some_and(|task| task["turnId"] == NEW))
+            })
+            .await?;
+            fs::write(workspace.join("finish-new"), "complete valid retry")?;
+        }
+        assert_eq!(
+            timeout(WAIT, worker).await??,
+            if completed {
+                Outcome::Completed
+            } else {
+                Outcome::Interrupted
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.join("starts.txt"))?
+                .lines()
+                .count(),
+            2
+        );
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(workspace.join("fixture-process-lease"))?
+            .try_lock_exclusive()?;
+        let interrupted = fs::read_to_string(workspace.join("interrupted.txt")).ok();
+        assert_eq!(
+            interrupted.as_deref(),
+            (acknowledged && !completed).then_some(NEW)
+        );
+        let database = store.lock().unwrap();
+        let task: Value = database.get("task", "t")?.unwrap();
+        assert_eq!(task["turnId"], if acknowledged { NEW } else { OLD });
+        assert_eq!(
+            task["automaticRetries"],
+            if acknowledged { json!(1) } else { Value::Null }
+        );
+        let limit_markers = database
+            .events("t")?
+            .into_iter()
+            .filter(|event| event.kind == "system" && event.text == super::TASK_TIME_LIMIT)
+            .count();
+        assert_eq!(limit_markers, usize::from(!manual && !completed));
+        assert!(!project.join("starts.txt").exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_queued_interrupt_precedes_an_already_expired_retry_deadline() -> Result<()> {
+    let (sender, mut controls) = mpsc::channel(1);
+    sender.send(Control::Interrupt).await?;
+    let future = async { panic!("a cancelled retry must not poll its request") };
+    let result = super::retry_stage(future, &mut controls, Some(tokio::time::Instant::now()))
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert!(matches!(result, super::RetryStage::Interrupted));
     Ok(())
 }

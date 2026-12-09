@@ -19,10 +19,15 @@ use tokio::{
 
 #[path = "executor_delivery_probe.rs"]
 mod delivery_probe;
+#[path = "executor_retry_clock.rs"]
+mod retry_clock;
+use retry_clock::{retry_stage, task_deadline, RetryStage};
 
 #[cfg(test)]
 #[path = "executor_recovery_health_tests.rs"]
 mod recovery_health_tests;
+
+const TASK_TIME_LIMIT: &str = "达到任务时间限制，正在中止。";
 
 pub enum Control {
     Interrupt,
@@ -149,8 +154,10 @@ impl Execution {
                 .ok()
             })
         });
+        let max_runtime = (self.max_minutes > 0)
+            .then(|| Duration::from_secs(self.max_minutes.saturating_mul(60)));
         let mut outcome = self
-            .run_inner(command, controls, limits, asset.as_ref())
+            .run_inner(command, controls, limits, asset.as_ref(), max_runtime)
             .await;
         if let Err(error) = self.end_work_turn() {
             outcome = Outcome::Failed(error);
@@ -193,6 +200,7 @@ impl Execution {
         controls: &mut mpsc::Receiver<Control>,
         limits: IdleLimits,
         asset: Option<&asset_agent::Context>,
+        max_runtime: Option<Duration>,
     ) -> Outcome {
         if let Err(error) = self.task().and_then(|task| self.workspace(&task)) {
             return Outcome::Failed(self.redact(&error));
@@ -202,7 +210,7 @@ impl Execution {
             Err(error) => return Outcome::Failed(self.redact(&error)),
         };
         let result = self
-            .execute(&rpc, &mut events, controls, limits, asset)
+            .execute(&rpc, &mut events, controls, limits, asset, max_runtime)
             .await;
         let _ = self.event("execution", &json!({"phase":"finishing","lastProgressAt":chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis,true),"activeTools":0,"retries":0,"pauseAfterSeconds":limits.pause_after.as_secs_f64()}).to_string());
         if let Err(error) = rpc.close().await {
@@ -221,6 +229,7 @@ impl Execution {
         controls: &mut mpsc::Receiver<Control>,
         limits: IdleLimits,
         asset: Option<&asset_agent::Context>,
+        max_runtime: Option<Duration>,
     ) -> Result<Outcome, String> {
         let task = self.task()?;
         let mut activity = crate::call_log::Activity::new(self.store.clone(), &task);
@@ -309,18 +318,8 @@ impl Execution {
         let mut recovery_attempts = 0;
         let mut notices = std::collections::HashSet::new();
         let mut feedback = asset.map(asset_agent::FeedbackNoticeWatch::new);
-        let deadline = if self.max_minutes > 0 {
-            Instant::now().checked_add(Duration::from_secs(self.max_minutes.saturating_mul(60)))
-        } else {
-            None
-        };
+        let deadline = max_runtime.and_then(|duration| Instant::now().checked_add(duration));
         loop {
-            let limit = async {
-                match deadline {
-                    Some(time) => tokio::time::sleep_until(time).await,
-                    None => std::future::pending::<()>().await,
-                }
-            };
             tokio::select! {
                 _ = heartbeat.tick() => {
                     if delivery_probe::waiting(&self.store, &self.task_id)? {
@@ -354,8 +353,8 @@ impl Execution {
                         return Ok(Outcome::Failed(message));
                     }
                 }
-                _ = limit => {
-                    self.event("system", "达到任务时间限制，正在中止。")?;
+                _ = task_deadline(deadline) => {
+                    self.event("system", TASK_TIME_LIMIT)?;
                     interrupt(rpc, &thread_id, &turn_id).await;
                     return Ok(Outcome::Interrupted);
                 }
@@ -426,7 +425,17 @@ impl Execution {
                                         recovery_attempts += 1;
                                         health.retry();
                                         self.event("recovery", "已确认本轮因临时连接故障结束；自动恢复 1/1。先检查已有结果，不重放成功操作。")?;
-                                        let Some(next) = stage(rpc.request("turn/start", json!({"threadId":thread_id,"cwd":workspace,"input":[{"type":"text","text":"上轮连接故障已结束。先检查已有文件和操作结果，再从未完成处继续；不要重放已成功操作。若仍失败，请明确报告。","text_elements":[]}]})), controls).await? else { return Ok(Outcome::Interrupted); };
+                                        let retry = rpc.request("turn/start", json!({"threadId":thread_id,"cwd":workspace,"input":[{"type":"text","text":"上轮连接故障已结束。先检查已有文件和操作结果，再从未完成处继续；不要重放已成功操作。若仍失败，请明确报告。","text_elements":[]}]}));
+                                        let next = match retry_stage(retry, controls, deadline).await? {
+                                            RetryStage::Acknowledged(next) => next,
+                                            RetryStage::Interrupted => return Ok(Outcome::Interrupted),
+                                            RetryStage::Deadline => {
+                                                self.event("system", TASK_TIME_LIMIT)?;
+                                                // There is no verified new turn ID. The normal
+                                                // close path stops the child without guessing one.
+                                                return Ok(Outcome::Interrupted);
+                                            }
+                                        };
                                         turn_id = next["turn"]["id"].as_str().filter(|id|!id.is_empty()).ok_or("恢复未返回轮次标识")?.to_owned();
                                         self.update(&[("turnId",json!(turn_id)),("automaticRetries",json!(recovery_attempts))])?;
                                         health.confirmed_next_turn();

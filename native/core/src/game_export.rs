@@ -134,6 +134,10 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    pub fn uses_custom_template(&self) -> bool {
+        self.template_directory.is_some()
+    }
+
     pub fn with_provenance(mut self, provenance: Value) -> Self {
         self.provenance = provenance;
         self
