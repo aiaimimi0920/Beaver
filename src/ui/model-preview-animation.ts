@@ -37,14 +37,39 @@ export class ModelPreviewAnimation {
     this.selected = index;
   }
 
+  get elapsed() {
+    return this.action?.time;
+  }
+
+  private actionForClip() {
+    const clip = this.clips[this.selected];
+    if (!clip) return undefined;
+    this.mixer ??= new AnimationMixer(this.model);
+    return (this.action ??= this.mixer.clipAction(clip).play());
+  }
+
+  seek(seconds: number) {
+    const clip = this.clips[this.selected];
+    if (
+      this.closed ||
+      !clip ||
+      !Number.isFinite(seconds) ||
+      seconds < 0 ||
+      seconds > clip.duration
+    )
+      return false;
+    const action = this.actionForClip();
+    if (!action) return false;
+    this.playing = false;
+    this.resetClock();
+    // Evaluate without advancing loop state so the authored endpoint is visible.
+    action.time = seconds;
+    this.mixer?.update(0);
+    return true;
+  }
+
   toggle() {
-    if (this.closed) return false;
-    if (!this.playing) {
-      const clip = this.clips[this.selected];
-      if (!clip) return false;
-      this.mixer ??= new AnimationMixer(this.model);
-      this.action ??= this.mixer.clipAction(clip).play();
-    }
+    if (this.closed || (!this.playing && !this.actionForClip())) return false;
     this.playing = !this.playing;
     this.resetClock();
     return this.playing;

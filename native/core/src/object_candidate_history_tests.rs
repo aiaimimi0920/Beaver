@@ -1,6 +1,8 @@
 //! Candidate history remains strict while retaining only the requested attempt.
 use super::{read_selected_reports, summary, Request, Source, Stored, KIND};
-use crate::{object_attempt_view::Target, project_storage::ProjectStore};
+use crate::{
+    object_attempt_view::Target, object_catalog::ObjectFile, project_storage::ProjectStore,
+};
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -157,5 +159,104 @@ fn candidate_history_checks_unrelated_typed_rows_before_selected_identity() -> R
             .to_string(),
         "OBJECT_CANDIDATE_REPORT_MISMATCH"
     );
+    Ok(())
+}
+
+fn add_shared_owner_paths(source: &mut Source) {
+    let first = "Props/Änchor.tscn";
+    let alias = "props/änchor.tscn";
+    let output = source
+        .records
+        .attempt
+        .as_mut()
+        .unwrap()
+        .output
+        .as_mut()
+        .unwrap();
+    for path in [
+        first,
+        alias,
+        "materials/base.tres",
+        "pieces/center.tscn",
+        "notes/没有归属.txt",
+        "zz-calibration/review-a.dat",
+        "zz-calibration/review-b.dat",
+        "zz-calibration/review-c.dat",
+    ] {
+        output.insert(path.into(), EMPTY_DIGEST.into());
+    }
+    source.objects[0].files.push(ObjectFile {
+        path: "materials/base.tres".into(),
+        role: "material".into(),
+    });
+    // One object can record a path more than once. Two stored objects with the
+    // same logical id still each contribute, in the saved object order.
+    for (id, paths) in [
+        ("z", [first, alias]),
+        ("a", [alias, alias]),
+        ("z", [alias, alias]),
+    ] {
+        let mut object = source.objects[0].clone();
+        object.id = id.into();
+        object.files = paths
+            .into_iter()
+            .map(|path| ObjectFile {
+                path: path.into(),
+                role: "scene".into(),
+            })
+            .collect();
+        source.objects.push(object);
+    }
+}
+
+#[test]
+fn candidate_history_indexed_owners_preserve_v1_and_v2_golden_receipts() -> Result<()> {
+    let fixture = History::new()?;
+    let db = fixture.project.store();
+    let connection = fixture.connect()?;
+    let attempt_id = "owner-fixture";
+    let mut expected = Vec::new();
+    for (version, old_digest) in [
+        (
+            1,
+            "3315b4a52ae1848dcb00ce474fea3eb06864bd624de58e0642d852a32d496d0b",
+        ),
+        (
+            2,
+            "224532672aac4377421889e40c7a81778a0cef8750d42dbab91212831d4debb8",
+        ),
+    ] {
+        let id = format!("owners-v{version}");
+        let mut entry = stored(&id, attempt_id)?;
+        add_shared_owner_paths(&mut entry.source);
+        entry.report = summary::build(
+            &entry.source,
+            &entry.report.request,
+            vec![],
+            entry.report.time.clone(),
+            version,
+        )?;
+        // Digest of the entire serialized report from the pre-index scanner.
+        assert_eq!(crate::framework_checks::digest(&entry.report)?, old_digest);
+        assert_eq!(entry.report.files.len(), 9);
+        assert_eq!(entry.report.files[0].owners, ["z", "a", "z"]);
+        assert_eq!(entry.report.files[4].owners, ["z", "a", "z"]);
+        db.put(KIND, &id, &entry)?;
+        expected.push(entry.report.clone());
+        assert_eq!(
+            serde_json::to_vec(&read_selected_reports(&connection, PROJECT, attempt_id)?)?,
+            serde_json::to_vec(&expected)?,
+        );
+        if version == 2 {
+            entry.report.files[0].owners.swap(0, 1);
+            db.put(KIND, &id, &entry)?;
+            assert_eq!(
+                read_selected_reports(&connection, PROJECT, attempt_id)
+                    .unwrap_err()
+                    .to_string(),
+                "OBJECT_CANDIDATE_REPORT_MISMATCH",
+            );
+        }
+    }
     Ok(())
 }

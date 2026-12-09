@@ -341,6 +341,23 @@ function dispose(model: THREE.Object3D) {
 
 function ClipControls({ playback }: { playback: Playback }) {
   const [active, setActive] = useState(false);
+  const [index, setIndex] = useState(0);
+  const [seconds, setSeconds] = useState("0");
+  const [inspecting, setInspecting] = useState<number>();
+  const duration = playback.driver.clips[index]!.duration;
+  const target = Number(seconds);
+  const valid =
+    seconds.trim() !== "" &&
+    Number.isFinite(target) &&
+    target >= 0 &&
+    target <= duration;
+  const seek = (value: number) => {
+    if (!playback.driver.seek(value)) return;
+    setActive(false);
+    setInspecting(value);
+    setSeconds(String(value));
+    playback.repaint();
+  };
   return (
     <div
       role="group"
@@ -350,23 +367,30 @@ function ClipControls({ playback }: { playback: Playback }) {
         left: 8,
         top: 8,
         display: "flex",
+        alignItems: "center",
+        flexWrap: "wrap",
         gap: 8,
-        width: "max-content",
         maxWidth: "calc(100% - 16px)",
       }}
     >
       <select
         aria-label="模型动画"
-        style={{ minWidth: 0 }}
+        style={{ minWidth: 0, maxWidth: "100%" }}
+        value={index}
         onChange={(event) => {
-          playback.driver.select(Number(event.target.value));
+          const next = Number(event.target.value);
+          if (!playback.driver.clips[next]) return;
+          playback.driver.select(next);
+          setIndex(next);
           setActive(false);
+          setSeconds("0");
+          setInspecting(undefined);
           playback.repaint();
         }}
       >
-        {playback.driver.clips.map((clip, index) => (
-          <option key={index} value={index}>
-            {clip.name || "动画 " + (index + 1)}
+        {playback.driver.clips.map((clip, i) => (
+          <option key={i} value={i}>
+            {clip.name || "动画 " + (i + 1)}
           </option>
         ))}
       </select>
@@ -375,11 +399,47 @@ function ClipControls({ playback }: { playback: Playback }) {
         style={{ flexShrink: 0 }}
         onClick={() => {
           setActive(playback.driver.toggle());
+          setInspecting(playback.driver.elapsed);
           playback.repaint();
         }}
       >
         {active ? "暂停动画" : "播放动画"}
       </button>
+      <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
+        动画定位（秒）
+        <input
+          type="number"
+          aria-label="动画定位时间（秒）"
+          min={0}
+          max={duration}
+          step="any"
+          inputMode="decimal"
+          style={{ width: "5rem" }}
+          value={seconds}
+          onChange={(event) => setSeconds(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            if (valid) seek(target);
+          }}
+        />
+      </label>
+      <button type="button" disabled={!valid} onClick={() => seek(target)}>
+        定位并暂停
+      </button>
+      <button type="button" onClick={() => seek(duration)}>
+        查看末帧
+      </button>
+      <small>
+        {!active && inspecting !== undefined
+          ? `当前 ${displaySeconds(inspecting)} 秒 · `
+          : ""}
+        时长 {displaySeconds(duration)} 秒
+      </small>
     </div>
   );
+}
+
+function displaySeconds(seconds: number) {
+  return Number(seconds.toPrecision(7)).toString();
 }

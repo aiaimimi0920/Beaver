@@ -1,5 +1,6 @@
 import { Field } from "../components";
 import type { Definition } from "./flow";
+import { FlowLineListField } from "./FlowLineListField";
 
 export function FlowConfig({
   definition,
@@ -77,11 +78,9 @@ export function FlowConfig({
           </Field>
         </div>
         <Field label="初始存档（项目相对路径，每行一项）">
-          <textarea
-            value={config.saves.join("\n")}
-            onChange={(e) =>
-              update({ saves: e.target.value.split("\n").filter(Boolean) })
-            }
+          <FlowLineListField
+            items={config.saves}
+            onItems={(saves) => update({ saves })}
           />
         </Field>
         <label className="check">
@@ -122,16 +121,13 @@ export function FlowConfig({
           {roaming && (
             <>
               <Field label="可用游戏动作（每行一项）">
-                <textarea
+                <FlowLineListField
                   required
-                  value={roaming.actions.join("\n")}
-                  onChange={(e) =>
+                  items={roaming.actions}
+                  onItems={(actions) =>
                     change({
                       ...definition,
-                      roaming: {
-                        ...roaming,
-                        actions: e.target.value.split("\n").filter(Boolean),
-                      },
+                      roaming: { ...roaming, actions },
                     })
                   }
                 />

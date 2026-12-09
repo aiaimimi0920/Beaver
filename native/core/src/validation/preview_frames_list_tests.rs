@@ -126,3 +126,48 @@ fn saved_preview_list_preserves_receipt_wire_and_validates_every_frame() -> Resu
     check_wire(&saved)?;
     Ok(())
 }
+
+#[test]
+fn saved_preview_digest_preserves_legacy_bytes_and_failure_precedence() -> Result<()> {
+    let mut saved = json!({
+        "id": null,
+        "frame": preview_frame(1)?,
+        "source":{"target":{"path":"source/scene.tscn"}},
+        "options":{"id":"保留嵌套 id", "notes":["quote:\"\n\\", 1.25, null, true]},
+    });
+    // The historical digest omitted exactly the top-level id and kept all
+    // other members, including unknown fields and nested occurrences of id.
+    let mut legacy_unsigned = saved.clone();
+    legacy_unsigned.as_object_mut().unwrap().remove("id");
+    saved["id"] = json!(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&legacy_unsigned)?)
+    ));
+    let fixture = Fixture::new()?;
+    fixture.store.put(KIND, "archived", &[&saved])?;
+    let data = fixture._temp.path().join("data");
+    let before = serde_json::to_vec(&saved)?;
+    let mut items: Vec<Value> = Store::open(&data)?
+        .get(KIND, "archived")?
+        .context("Archived preview row missing")?;
+    let mut item = items.pop().context("Archived preview frame missing")?;
+    super::validate_saved(&item)?;
+    assert_eq!(serde_json::to_vec(&item)?, before);
+
+    item["options"]["id"] = json!("changed");
+    assert_eq!(
+        super::validate_saved(&item).unwrap_err().to_string(),
+        "PREVIEW_SAVED_DIGEST_MISMATCH"
+    );
+    item.as_object_mut().unwrap().remove("id");
+    assert_eq!(
+        super::validate_saved(&item).unwrap_err().to_string(),
+        "PREVIEW_SAVED_ID_MISSING"
+    );
+    item["frame"]["sha256"] = json!("wrong");
+    assert_eq!(
+        super::validate_saved(&item).unwrap_err().to_string(),
+        "PREVIEW_FRAME_HASH_MISMATCH"
+    );
+    Ok(())
+}

@@ -144,3 +144,56 @@ test("static and zero-duration assets stay passive", () => {
   assert(!animation.frame(1000));
   assert.equal(scene.position.x, 5);
 });
+
+test("explicit inspection samples the authored start, interpolation and exact loop endpoint without advancing", () => {
+  const scene = model();
+  const animation = new ModelPreviewAnimation(scene, [clip("Slide", 10)]);
+  assert.equal(animation.elapsed, undefined);
+  assert.equal(scene.position.x, 5);
+  assert(animation.seek(0));
+  assert.equal(animation.elapsed, 0);
+  near(scene.position.x, 0);
+  assert(animation.seek(0.5));
+  near(scene.position.x, 5);
+  assert.equal(animation.elapsed, 0.5);
+  assert(!animation.frame(4000));
+  near(scene.position.x, 5);
+  assert(animation.seek(1));
+  assert.equal(animation.elapsed, 1);
+  near(scene.position.x, 10);
+  assert(animation.toggle());
+  assert(animation.frame(8000));
+  near(scene.position.x, 10);
+  assert(animation.frame(8050));
+  near(scene.position.x, 0.5);
+});
+
+test("invalid seeks cannot interrupt active playback or apply another clip's pose", () => {
+  const scene = model();
+  const animation = new ModelPreviewAnimation(scene, [
+    clip("Slide", 10),
+    new AnimationClip("Small", 0.5, [
+      new VectorKeyframeTrack(".position", [0, 0.5], [0, 0, 0, 20, 0, 0]),
+    ]),
+  ]);
+  assert(animation.toggle());
+  assert(animation.frame(0));
+  for (const invalid of [-1, 1.01, NaN, Infinity, -Infinity]) {
+    assert(!animation.seek(invalid));
+    assert.equal(animation.elapsed, 0);
+  }
+  assert(animation.frame(100));
+  near(scene.position.x, 1);
+  assert(animation.seek(0.3));
+  assert(!animation.frame(200));
+  near(scene.position.x, 3);
+  animation.select(1);
+  assert.equal(animation.elapsed, undefined);
+  near(scene.position.x, 5);
+  assert(!animation.seek(1));
+  assert(animation.seek(0.5));
+  near(scene.position.x, 20);
+  animation.close();
+  near(scene.position.x, 5);
+  assert(!animation.seek(0.1));
+});

@@ -1,7 +1,10 @@
 use super::{Request, Rule, Source};
+use crate::object_catalog::ObjectRecord;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+const DIRECT_OWNER_PATHS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -48,6 +51,42 @@ pub struct Report {
     pub files: Vec<FileChange>,
     pub rules: Vec<Rule>,
     pub blockers: Vec<String>,
+}
+
+#[derive(Default)]
+struct Owners<'a> {
+    last_object: Option<usize>,
+    ids: Vec<&'a str>,
+}
+
+fn owner_index<'a>(
+    paths: &BTreeSet<&String>,
+    objects: &'a [ObjectRecord],
+) -> BTreeMap<String, Owners<'a>> {
+    // Index only candidate paths, not every asset name in the project.
+    let mut index: BTreeMap<_, Owners<'_>> = paths
+        .iter()
+        .map(|path| (path.to_lowercase(), Owners::default()))
+        .collect();
+    for (position, object) in objects.iter().enumerate() {
+        let mut remaining = index.len();
+        for file in &object.files {
+            let Some(owners) = index.get_mut(&file.path.to_lowercase()) else {
+                continue;
+            };
+            // Original scans used any() per row. Do not dedupe historical
+            // rows by logical id or let aliases add one row more than once.
+            if owners.last_object != Some(position) {
+                owners.last_object = Some(position);
+                owners.ids.push(&object.id);
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    index
 }
 
 pub(super) fn build(
@@ -117,20 +156,30 @@ pub(super) fn build(
         .reference_versions(&records.object.id)
         .flat_map(|version| version.files.iter().map(|file| file.path.to_lowercase()))
         .collect();
+    let paths: BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    let index = (paths.len() > DIRECT_OWNER_PATHS).then(|| owner_index(&paths, &source.objects));
     let mut files = Vec::new();
-    for path in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+    for path in paths {
         let folded = path.to_lowercase();
-        let owners: Vec<_> = source
-            .objects
-            .iter()
-            .filter(|object| {
-                object
-                    .files
-                    .iter()
-                    .any(|file| file.path.to_lowercase() == folded)
-            })
-            .map(|object| object.id.clone())
-            .collect();
+        let owners: Vec<_> = match &index {
+            Some(index) => index
+                .get(&folded)
+                .into_iter()
+                .flat_map(|owners| &owners.ids)
+                .map(|id| (*id).to_owned())
+                .collect(),
+            None => source
+                .objects
+                .iter()
+                .filter(|object| {
+                    object
+                        .files
+                        .iter()
+                        .any(|file| file.path.to_lowercase() == folded)
+                })
+                .map(|object| object.id.clone())
+                .collect(),
+        };
         let reference = fixed_paths.contains(&folded);
         // Show unchanged files too: ownership and reference closure cover the whole candidate.
         if !reference && (owners.len() != 1 || owners[0] != records.object.id) {
@@ -147,6 +196,7 @@ pub(super) fn build(
             reference,
         });
     }
+    drop(index);
     Ok(Report {
         schema_version,
         request: request.clone(),

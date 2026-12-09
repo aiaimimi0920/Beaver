@@ -35,6 +35,12 @@ fn object_blender_real_mesh_picking_and_archive() -> Result<()> {
     exercise("picking")
 }
 
+#[test]
+#[ignore = "requires BEAVER_TEST_BLENDER and a graphical Blender render device"]
+fn object_blender_real_collection_instance_orbits_around_generated_center() -> Result<()> {
+    exercise("collection-instance")
+}
+
 fn exercise(mode: &str) -> Result<()> {
     let engine = std::env::var("BEAVER_TEST_BLENDER").context("Set BEAVER_TEST_BLENDER")?;
     let (f, target) = capture(&engine, mode)?;
@@ -86,6 +92,10 @@ fn exercise(mode: &str) -> Result<()> {
         let first = wait(&service, &read, 0)?;
         assert_eq!(first["width"], 960);
         assert_eq!(first["picking"]["capability"], "frozen-static-mesh-ray");
+        if mode == "collection-instance" {
+            assert_eq!(first["picking"]["triangles"], 0);
+            assert_eq!(first["picking"]["skipped"], 1);
+        }
         if mode == "picking" {
             let live_pick = json!({
                 "projectId": target.project_id, "sessionId": opened["sessionId"],
@@ -107,12 +117,16 @@ fn exercise(mode: &str) -> Result<()> {
         if mode == "picking" {
             // Deliberately distant clipping fixtures enlarge the orbit bounds.
             view["camera"] = json!({"yaw":0.025,"pitch":0.01,"panX":0,"panY":0,"zoom":0});
+        } else if mode == "collection-instance" {
+            view["camera"] = json!({"yaw":100,"pitch":0,"panX":0,"panY":0,"zoom":0});
         }
         service.preview("validation.preview.view", &view)?;
         let moved = wait(&service, &read, 1)?;
         assert_ne!(moved["sha256"], first["sha256"]);
         assert_ne!(moved["camera"]["transform"], first["camera"]["transform"]);
         assert_eq!(moved["picking"], first["picking"]);
+        assert_eq!(moved["camera"]["near"], first["camera"]["near"]);
+        assert_eq!(moved["camera"]["far"], first["camera"]["far"]);
         {
             use base64::{engine::general_purpose::STANDARD, Engine};
             let bytes = STANDARD.decode(

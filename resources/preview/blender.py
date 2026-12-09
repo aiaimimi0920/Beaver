@@ -66,6 +66,7 @@ def prepare(source, root, width, height):
             raise RuntimeError("BLENDER_PREVIEW_DEPENDENCY_NOT_FROZEN: " + dependency)
     scene = bpy.context.scene
     camera_source = "frozen"
+    center = None
     if scene.camera is None:
         points = automatic_mesh_points(scene)
         if not points:
@@ -98,13 +99,13 @@ def prepare(source, root, width, height):
     scene.display.shading.light = "STUDIO"
     scene.display.shading.color_type = "MATERIAL"
     scene.display.shading.background_type = "WORLD"
-    return scene, camera_source
+    return scene, camera_source, center
 
 
 def render():
     source, root, output, width, height = sys.argv[sys.argv.index("--") + 1:]
     output = Path(output)
-    scene, camera_source = prepare(source, root, width, height)
+    scene, camera_source, _ = prepare(source, root, width, height)
     scene.render.filepath = str(output / "blender.png")
     bpy.ops.render.render(write_still=True)
     state = {"complete": True, "renderer": "BLENDER_WORKBENCH",

@@ -5,6 +5,7 @@ import { errorMessage } from "../notification-state";
 import { categories, newDefinition, type Category, type Flow } from "./flow";
 import type { Mutate } from "./types";
 import { FlowConfig } from "./FlowConfig";
+import { FlowLineListField } from "./FlowLineListField";
 import { focusInvalidStepJson, StepsEditor } from "./StepsEditor";
 
 export function FlowEditor({
@@ -178,20 +179,20 @@ export function FlowEditor({
               />
             )}
             <Field label="相关代码或资源（每行一项，更多定位可用高级 JSON）">
-              <textarea
-                value={definition.references.map((r) => r.path).join("\n")}
-                onChange={(e) =>
+              <FlowLineListField
+                items={definition.references.map((r) => r.path)}
+                onItems={(paths) =>
                   setDefinition({
                     ...definition,
-                    references: e.target.value
-                      .split("\n")
-                      .filter(Boolean)
-                      .map(
-                        (path) =>
-                          definition.references.find(
-                            (r) => r.path === path,
-                          ) ?? { path, node: "", symbol: "", source: "author" },
-                      ),
+                    references: paths.map(
+                      (path) =>
+                        definition.references.find((r) => r.path === path) ?? {
+                          path,
+                          node: "",
+                          symbol: "",
+                          source: "author",
+                        },
+                    ),
                   })
                 }
               />

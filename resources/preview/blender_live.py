@@ -24,7 +24,7 @@ def atomic_json(path, value):
 def run():
     source, root, destination, width, height, session = sys.argv[sys.argv.index("--") + 1:]
     output = Path(destination)
-    scene, _ = prepare(source, root, width, height)
+    scene, _, automatic_center = prepare(source, root, width, height)
     bpy.context.view_layer.update()
     camera = scene.camera
     if camera.data.type not in {"PERSP", "ORTHO"}:
@@ -47,6 +47,11 @@ def run():
         high = Vector(tuple(max(p[i] for p in points) for i in range(3)))
         distance = (initial.translation - (low + high) / 2).dot(back)
     distance = max(observer.data.clip_start * 10, min(distance, observer.data.clip_end / 2))
+    orbit_distance = distance
+    if not points and automatic_center is not None:
+        # The automatic camera already framed an attested collection instance.
+        orbit_distance = (initial.translation - automatic_center).dot(back)
+        orbit_distance = max(observer.data.clip_start * 10, min(orbit_distance, observer.data.clip_end / 2))
     ortho = observer.data.ortho_scale
     revision, sequence, previous = -1, 0, None
     frame, meshes, digest, handled = None, None, None, None
@@ -73,9 +78,11 @@ def run():
         pitch = Quaternion(yaw @ right, math.radians(view["pitch"]))
         rotation = pitch @ yaw
         scale = math.exp(view["zoom"])
-        pivot = initial.translation - back * distance
-        pivot += right * view["panX"] * distance + up * view["panY"] * distance
-        position = pivot + (rotation @ back) * distance * scale
+        # Keep the neutral startup/reset calculation and its exact receipt.
+        span = orbit_distance if any(view[key] for key in ("yaw", "pitch", "panX", "panY", "zoom")) else distance
+        pivot = initial.translation - back * span
+        pivot += right * view["panX"] * span + up * view["panY"] * span
+        position = pivot + (rotation @ back) * span * scale
         observer.matrix_world = Matrix.LocRotScale(position, rotation @ basis, None)
         if observer.data.type == "ORTHO":
             observer.data.ortho_scale = ortho * scale

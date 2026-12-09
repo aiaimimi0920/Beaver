@@ -100,14 +100,22 @@ pub(crate) fn validate_saved(item: &Value) -> Result<()> {
     if let Some(selection) = item.get("selection") {
         super::preview_selection::validate(selection, &item["frame"])?;
     }
-    let mut unsigned = item.clone();
-    let id = unsigned
-        .as_object_mut()
-        .context("PREVIEW_SAVED_INVALID")?
-        .remove("id")
-        .context("PREVIEW_SAVED_ID_MISSING")?;
+    let signed = item.as_object().context("PREVIEW_SAVED_INVALID")?;
+    let id = signed.get("id").context("PREVIEW_SAVED_ID_MISSING")?;
+    // Apply the old removal to shallow keys so even serde_json's
+    // optional preserve_order behavior matches the stored digest.
+    let mut keys: serde_json::Map<String, Value> = signed
+        .keys()
+        .map(|key| (key.clone(), Value::Null))
+        .collect();
+    keys.remove("id");
+    let mut digest = Sha256::new();
+    serde::Serializer::collect_map(
+        &mut serde_json::Serializer::new(&mut digest),
+        keys.keys().map(|key| (key, &signed[key])),
+    )?;
     ensure!(
-        id == repository::digest(&unsigned)?,
+        *id == format!("{:x}", digest.finalize()),
         "PREVIEW_SAVED_DIGEST_MISMATCH"
     );
     Ok(())
