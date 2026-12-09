@@ -462,6 +462,11 @@ export function ObjectTaskDraftEditor({
             <ObjectTaskDependencyInput
               key={`${workspace.projectId}/${task.id}`}
               ids={task.dependsOn}
+              picker={{
+                projectId: workspace.projectId,
+                taskId: task.id,
+                draft: state,
+              }}
               onChange={(dependsOn) =>
                 workspace.updatePlan((plan) =>
                   updateTask(plan, task.id, { dependsOn }),

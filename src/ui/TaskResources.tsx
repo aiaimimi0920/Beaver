@@ -1,14 +1,28 @@
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { Task } from "../shared/types";
 import { assetUrl, call, type Run } from "./api";
 import { PagedText } from "./PagedText";
 import { PagedEditor } from "./PagedEditor";
 import { ModelPreview } from "./ModelPreview";
 import { listedObjMtl } from "./model-preview-obj";
-import { z } from "zod";
+import { saveExactDocument } from "./document-save-receipt";
+import {
+  getResourceDraft,
+  newResourceDraft,
+  readResourceDocument,
+  settleResourceDraft,
+  storeResourceDraft,
+  type ResourceDraft,
+} from "./task-resource-document-draft";
 
 type Resource = { path: string; origin: string; exists: boolean };
-type Document = { path: string; text: string; revision: string };
+
 type ResourceCatalog = {
   taskId: string;
   projectId: string;
@@ -16,32 +30,49 @@ type ResourceCatalog = {
   items: Resource[];
 };
 
-export function TaskResources({
-  task,
-  run,
-  feedback,
-}: {
+type TaskResourcesProps = {
   task: Task;
   run: Run;
   feedback: (path: string) => void;
-}) {
+};
+
+export function TaskResources(props: TaskResourcesProps) {
+  return (
+    <ScopedTaskResources
+      key={JSON.stringify([props.task.projectId, props.task.id])}
+      {...props}
+    />
+  );
+}
+
+function ScopedTaskResources({ task, run, feedback }: TaskResourcesProps) {
   const [catalog, setCatalog] = useState<ResourceCatalog>();
   const items = catalog?.items ?? [];
   const [selected, setSelected] = useState("");
   const [revision, refresh] = useState(0);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
-  const [editing, setEditing] = useState<Document>();
+  const [editing, setEditing] = useState<ResourceDraft>();
   const [busy, setBusy] = useState(false);
-  const draftKey = `beaver.task-document.${task.id}.${selected}`;
-  useEffect(() => {
-    if (!editing) return;
+  const scope = { taskId: task.id, projectId: task.projectId, path: selected };
+  const active = useRef<object | null>(null);
+  const pane = useRef<HTMLElement>(null);
+  const [draftError, setDraftError] = useState("");
+  useLayoutEffect(() => {
+    active.current = {};
+    return () => {
+      active.current = null;
+    };
+  }, [task.id, task.projectId]);
+  function persist(draft: ResourceDraft) {
     try {
-      localStorage.setItem(draftKey, JSON.stringify(editing));
+      storeResourceDraft(localStorage, scope, draft);
+      setDraftError("");
     } catch {
-      setError("草稿缓存失败，请保存或复制后离开。");
+      setDraftError("草稿缓存失败，请保存或复制后离开。");
     }
-  }, [draftKey, editing]);
+  }
+
   useEffect(() => {
     let live = true;
     setError("");
@@ -87,6 +118,7 @@ export function TaskResources({
     },
     [catalog, revision, selected, task.id, task.projectId],
   );
+  const currentCatalog = catalog?.revision === revision;
   const item = items.find((entry) => entry.path === selected);
   const image = /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(selected);
   const audio = /\.(wav|ogg|mp3|flac|m4a)$/i.test(selected);
@@ -110,7 +142,7 @@ export function TaskResources({
     };
   }, [task.id, selected, revision, item?.exists, readable]);
   return (
-    <section className="task-resources">
+    <section ref={pane} className="task-resources">
       <header>
         <select
           aria-label="任务相关文件"
@@ -161,18 +193,38 @@ export function TaskResources({
         {editing ? (
           <div className="resource-editor">
             <small>编辑项目当前版本 · 不覆盖执行副本</small>
+            {draftError && <p role="alert">{draftError}</p>}
             <PagedEditor
               label="修正相关文档"
               value={editing.text}
               disabled={busy}
-              change={(value) => setEditing({ ...editing, text: value })}
+              change={(value) => {
+                const next = newResourceDraft(task.projectId, {
+                  path: editing.path,
+                  text: value,
+                  revision: editing.revision,
+                });
+                persist(next);
+                setEditing(next);
+              }}
             />
             <footer>
               <button
                 disabled={busy}
                 onClick={() => {
-                  localStorage.removeItem(draftKey);
-                  setEditing(undefined);
+                  const intent = active.current;
+                  setBusy(true);
+                  void settleResourceDraft(localStorage, scope, editing)
+                    .then(() => {
+                      if (active.current === intent) setEditing(undefined);
+                    })
+                    .catch(() => {
+                      if (active.current === intent)
+                        setDraftError("无法更新本地草稿，原文仍保留。");
+                    })
+                    .finally(() => {
+                      if (active.current === intent) setBusy(false);
+                    });
                 }}
               >
                 取消
@@ -181,18 +233,38 @@ export function TaskResources({
                 className="primary"
                 disabled={busy}
                 onClick={() => {
+                  const intent = active.current;
                   setBusy(true);
                   void run(async () => {
-                    await call("document.save", {
-                      id: task.projectId,
-                      ...editing,
-                    });
-                    localStorage.removeItem(draftKey);
-                    setEditing(undefined);
-                    feedback(
-                      `${selected}（已人工修正项目版本，请检查差异并保留修正）`,
+                    await saveExactDocument(
+                      {
+                        id: task.projectId,
+                        path: editing.path,
+                        text: editing.text,
+                        revision: editing.revision,
+                      },
+                      (input) => call("document.save", input),
+                      "__TAURI__" in window,
                     );
-                  }).finally(() => setBusy(false));
+                    try {
+                      await settleResourceDraft(localStorage, scope, editing);
+                    } catch {
+                      if (active.current === intent)
+                        setDraftError(
+                          "项目文档已保存，但本地草稿缓存未能更新；原文仍保留。",
+                        );
+                      return;
+                    }
+                    if (active.current !== intent) return;
+                    setEditing(undefined);
+                    if (!pane.current?.getClientRects().length) return;
+                    feedback(
+                      editing.path +
+                        "（已人工修正项目版本，请检查差异并保留修正）",
+                    );
+                  }).finally(() => {
+                    if (active.current === intent) setBusy(false);
+                  });
                 }}
               >
                 保存修正
@@ -237,31 +309,31 @@ export function TaskResources({
         </button>
         {selected.endsWith(".md") && (
           <button
-            disabled={!!editing || busy}
+            disabled={!!editing || busy || !currentCatalog}
             onClick={() => {
+              const intent = active.current;
+              setDraftError("");
               setBusy(true);
               void run(async () => {
-                const cached = localStorage.getItem(draftKey);
+                const cached = await getResourceDraft(localStorage, scope);
                 if (cached) {
-                  const parsed = z
-                    .object({
-                      path: z.literal(selected),
-                      text: z.string(),
-                      revision: z.string().regex(/^[a-f0-9]{64}$/),
-                    })
-                    .safeParse(JSON.parse(cached));
-                  if (parsed.success) {
-                    setEditing(parsed.data);
-                    return;
-                  }
+                  if (active.current === intent) setEditing(cached);
+                  return;
                 }
-                setEditing(
-                  await call<Document>("document.read", {
-                    id: task.projectId,
-                    path: selected,
-                  }),
-                );
-              }).finally(() => setBusy(false));
+                const raw = await call("document.read", {
+                  id: task.projectId,
+                  path: selected,
+                });
+                if (active.current === intent)
+                  setEditing(
+                    newResourceDraft(
+                      task.projectId,
+                      readResourceDocument(selected, raw),
+                    ),
+                  );
+              }).finally(() => {
+                if (active.current === intent) setBusy(false);
+              });
             }}
           >
             编辑项目文档

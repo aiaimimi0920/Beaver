@@ -232,3 +232,76 @@ fn validation_terminal_legacy_history_keeps_gate_errors_and_read_only_visibility
     );
     Ok(())
 }
+
+#[test]
+fn validation_discovery_preserves_gate_order_and_rejects_late_corrupt_history() -> Result<()> {
+    let fixture = Fixture::new()?;
+    for project in ["q", "r"] {
+        fixture
+            .store
+            .put("project", project, &json!({"id":project}))?;
+    }
+    let mut template = fixture.run(None)?;
+    template.kind = "code".into();
+    template.managed = true;
+    let mut malformed = serde_json::to_value(&template)?;
+    malformed["snapshot"]["outdated.gd"] = json!(false);
+    // The newest rows look eligible, but a much older terminal row still
+    // has to parse before any project gate is probed.
+    fixture
+        .store
+        .put("validationRun", "older-damaged", &malformed)?;
+    for (project, run, status) in [
+        ("p", "a", "queued"),
+        ("p", "b", "queued"),
+        ("q", "q-terminal", "completed"),
+        ("r", "r-terminal", "completed"),
+    ] {
+        save_run(&fixture, &template, run, project, 0, status)?;
+    }
+    let expected = fixture
+        .store
+        .list::<Run>("validationRun")
+        .unwrap_err()
+        .to_string();
+    let h = Harness::new(fixture, None);
+    let before = h.state.store.lock().unwrap().connection.total_changes();
+    let failed = claim_with_upgrade_gate(&h.state, "code", |_, _| {
+        panic!("typed history error must precede all project gates");
+    });
+    assert_eq!(failed.err().unwrap().to_string(), expected);
+    assert_eq!(
+        h.state.store.lock().unwrap().connection.total_changes(),
+        before
+    );
+    assert!(h.state.active.lock().unwrap().is_empty());
+    h.state
+        .store
+        .lock()
+        .unwrap()
+        .remove("validationRun", "older-damaged")?;
+
+    let mut probes = Vec::new();
+    let failed = claim_with_upgrade_gate(&h.state, "code", |_, project| {
+        probes.push(project.to_owned());
+        if project == "q" {
+            anyhow::bail!("q terminal gate failed");
+        }
+        Ok(false)
+    });
+    assert_eq!(failed.err().unwrap().to_string(), "q terminal gate failed");
+    assert_eq!(probes, ["r", "q"]);
+    assert!(h.state.active.lock().unwrap().is_empty());
+
+    probes.clear();
+    let claim = claim_with_upgrade_gate(&h.state, "code", |store, project| {
+        probes.push(project.to_owned());
+        crate::workflows::upgrade_blocked(store, project)
+    })?
+    .expect("oldest queue key");
+    assert_eq!(probes, ["r", "q", "p", "p"]);
+    assert_eq!(claim.0.id, "a"); // Same timestamp; newer SQL row was b.
+    assert_eq!(claim.0.status, "running");
+    assert_eq!(h.poll("p", "b")?.1["status"], "queued");
+    Ok(())
+}

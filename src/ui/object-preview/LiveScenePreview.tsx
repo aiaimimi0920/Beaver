@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { call } from "../api";
 import { PreviewFrameRegions } from "./PreviewFrameRegions";
 import type { PreviewSelection } from "../../shared/preview-selection";
@@ -29,6 +35,43 @@ export function submitLiveCameraIntent(
   return session.getSnapshot().revision === revision ? current : view;
 }
 
+type SceneWheel = Pick<
+  WheelEvent,
+  | "altKey"
+  | "cancelable"
+  | "ctrlKey"
+  | "defaultPrevented"
+  | "deltaX"
+  | "deltaY"
+  | "metaKey"
+  | "preventDefault"
+  | "shiftKey"
+>;
+
+export function acceptLiveCameraWheel(
+  event: SceneWheel,
+  session: Pick<Session, "getSnapshot" | "setCamera">,
+  current: CameraView,
+): CameraView {
+  if (
+    !event.cancelable ||
+    event.defaultPrevented ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    !Number.isFinite(event.deltaY) ||
+    Math.abs(event.deltaY) <= Math.abs(event.deltaX)
+  )
+    return current;
+  const next = submitLiveCameraIntent(session, current, {
+    ...current,
+    zoom: Math.max(-4, Math.min(4, current.zoom + event.deltaY * 0.001)),
+  });
+  if (next !== current) event.preventDefault();
+  return next;
+}
+
 export function LiveScenePreview({
   projectId,
   runId,
@@ -55,6 +98,24 @@ export function LiveScenePreview({
     session.getSnapshot,
   );
   const camera = useRef(initialCamera());
+  // React delegates wheel events passively. Only consume zoom over this image
+  // when the current live session actually accepts a new camera revision.
+  const wheelSurface = useCallback(
+    (image: HTMLImageElement | null) => {
+      if (!image || !visible) return;
+      const wheel = (event: WheelEvent) => {
+        if (!document.hidden)
+          camera.current = acceptLiveCameraWheel(
+            event,
+            session,
+            camera.current,
+          );
+      };
+      image.addEventListener("wheel", wheel, { passive: false });
+      return () => image.removeEventListener("wheel", wheel);
+    },
+    [session, visible],
+  );
   const drag = useRef<{ x: number; y: number; pan: boolean } | null>(null);
   const [decodeError, setDecodeError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -232,6 +293,7 @@ export function LiveScenePreview({
         frame && (
           <img
             src={frame.dataUrl}
+            ref={wheelSurface}
             alt={engine + " 实时冻结场景"}
             draggable={false}
             style={{ maxWidth: "100%", touchAction: "none", cursor: "grab" }}
@@ -290,13 +352,6 @@ export function LiveScenePreview({
             }}
             onLostPointerCapture={() => {
               drag.current = null;
-            }}
-            onWheel={(event) => {
-              if (closing || state.status !== "ready" || state.frozen) return;
-              applyCamera({
-                ...camera.current,
-                zoom: clamp(camera.current.zoom + event.deltaY * 0.001, 4),
-              });
             }}
           />
         )

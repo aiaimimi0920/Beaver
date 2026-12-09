@@ -7,9 +7,12 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    io::{BufWriter, Write},
+};
 
 const KIND: &str = "object_task_planning_declaration";
 const RECEIPT_KIND: &str = "object_task_planning_declaration_receipt";
@@ -67,19 +70,29 @@ pub(crate) fn scope<'a>(tasks: &'a [TaskRecord], root: &TaskRecord) -> Vec<&'a T
     result
 }
 
+fn hash_scope(members: &[&TaskRecord]) -> Result<String> {
+    // Ignore execution revisions and non-cancellation status transitions.
+    // Keep the original JSON values and array order for every saved approval.
+    let definitions = members.iter().map(|task| {
+        serde_json::json!({
+            "task":TaskDefinition::from_task(task).proposal(task),
+            "runId":task.run_id,"cancelled":task.status == "cancelled"
+        })
+    });
+    let mut digest = Sha256::new();
+    if members.len() > 4 {
+        let mut buffer = BufWriter::with_capacity(4096, &mut digest);
+        serde_json::Serializer::new(&mut buffer).collect_seq(definitions)?;
+        buffer.flush()?;
+    } else {
+        serde_json::Serializer::new(&mut digest).collect_seq(definitions)?;
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
 pub(crate) fn scope_state(tasks: &[TaskRecord], root: &TaskRecord) -> Result<State> {
     let members = scope(tasks, root);
-    // Ignore execution revisions and non-cancellation status transitions.
-    let definitions: Vec<_> = members
-        .iter()
-        .map(|task| {
-            serde_json::json!({
-                "task":TaskDefinition::from_task(task).proposal(task),
-                "runId":task.run_id,"cancelled":task.status == "cancelled"
-            })
-        })
-        .collect();
-    let scope_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&definitions)?));
+    let scope_hash = hash_scope(&members)?;
     let mut blockers = Vec::new();
     if root.status == "cancelled" {
         blockers.push("目标任务已撤销".into());
@@ -203,4 +216,177 @@ pub fn declare(runtime: &ProjectRuntime, request: &Request) -> Result<Declaratio
         storage::insert(connection, RECEIPT_KIND, &request.request_id, &receipt)?;
         Ok(receipt)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        object_catalog_test_fixture::Fixture, object_tasks, project_storage::ProjectStore,
+    };
+    use serde_json::json;
+
+    fn previous_hash(tasks: &[TaskRecord], root: &TaskRecord) -> Result<String> {
+        let definitions: Vec<_> = scope(tasks, root)
+            .iter()
+            .map(|task| {
+                json!({"task":TaskDefinition::from_task(task).proposal(task),
+                "runId":task.run_id,"cancelled":task.status == "cancelled"})
+            })
+            .collect();
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&definitions)?)
+        ))
+    }
+
+    fn golden_tasks() -> Result<Vec<TaskRecord>> {
+        let mut rows = Vec::new();
+        for (id, layer, parent, stage, status) in [
+            ("z-root", "coarse", None, None, "planned"),
+            ("m-owned", "medium", Some("z-root"), None, "running"),
+            ("f-a", "fine", Some("m-owned"), Some("check"), "planned"),
+            ("f-b", "fine", Some("m-owned"), Some("model"), "cancelled"),
+            ("f-c", "fine", Some("m-owned"), Some("shape"), "planned"),
+        ] {
+            let identity = match layer {
+                "coarse" => json!({"layer":"coarse","schemaVersion":1}),
+                "medium" => json!({"layer":"medium","schemaVersion":1,"objectId":"hero","baseline":
+                    {"basePolicy":"pinnedVersion","selectedVersionId":"frozen"}}),
+                _ => json!({"layer":"fine","schemaVersion":1,"objectId":"hero",
+                    "mediumTaskId":"m-owned","runId":"run-frozen","stageId":stage}),
+            };
+            rows.push(serde_json::from_value(json!({
+                "id":id,"position":1_000_000_000u64,"projectId":"p","granularity":layer,
+                "title":"角色 🦝","prompt":concat!(r#"保留 "边线""#, "\n\t").repeat(if id=="f-b"{900}else{2}),
+                "acceptance":"清晰","requirement":if id=="f-a"{"optional"}else{"required"},
+                "pendingPlanning":if id=="m-owned"{"Check 底色"}else{""},
+                "objectId":(layer!="coarse").then_some("hero"),"parentTaskId":parent,
+                "dependsOn":if id=="f-c"{json!(["f-a"])}else{json!([])},
+                "runId":(layer!="coarse").then_some("run-frozen"),"stageId":stage,
+                "identity":identity,"status":status,"revision":12
+            }))?);
+        }
+        Ok(rows)
+    }
+
+    #[test]
+    fn streamed_scope_keeps_previous_unicode_and_cancellation_digests() -> Result<()> {
+        let mut tasks = golden_tasks()?;
+        let state = scope_state(&tasks, &tasks[0])?;
+        assert_eq!(state.scope_hash, previous_hash(&tasks, &tasks[0])?);
+        assert_eq!(
+            state.scope_hash,
+            "21070d1fbb8cdfb34e7efa1bfcdf1bd65bfa1918298bc21bf8af4956c3b641a2"
+        );
+        // The shorter scope exercises direct hashing rather than the buffered writer.
+        tasks.pop();
+        let short = scope_state(&tasks, &tasks[0])?;
+        assert_eq!(short.scope_hash, previous_hash(&tasks, &tasks[0])?);
+        assert_eq!(
+            short.scope_hash,
+            "fd14f227dcd0822759b14ea7cb12296a0fc2d7afef6765b0a415e38e64990cfd"
+        );
+        tasks[2].status = "running".into();
+        tasks[2].revision += 1;
+        tasks.reverse();
+        assert_eq!(scope_state(&tasks, tasks.last().unwrap())?, short);
+        tasks[1].status = "cancelled".into();
+        let cancelled = scope_state(&tasks, tasks.last().unwrap())?;
+        assert_ne!(cancelled.scope_hash, short.scope_hash);
+        assert_eq!(
+            cancelled.scope_hash,
+            previous_hash(&tasks, tasks.last().unwrap())?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn streamed_scope_still_accepts_and_replays_the_previous_owner_hash_after_reopen() -> Result<()>
+    {
+        let Fixture { runtime, temp } = Fixture::new()?;
+        let project = runtime.project_id().to_owned();
+        let mut tasks = vec![
+            json!({"id":"root","granularity":"coarse","title":"Level","prompt":"Build a scene","acceptance":"Legible layout"}),
+            json!({"id":"middle","granularity":"medium","title":"Group","prompt":"Shape the room","acceptance":"Keep exits clear",
+                "objectId":"hero","parentTaskId":"root","baseline":{"basePolicy":"empty"}}),
+        ];
+        for stage in 0..4 {
+            tasks.push(json!({"id":format!("fine-{stage}"),"granularity":"fine","title":"Shape",
+                "prompt":"Preserve original \"出口\"\nClear route", "acceptance":"Passable", "position":stage,
+                "objectId":"hero","parentTaskId":"middle","stageId":format!("step-{stage}")}));
+        }
+        object_tasks::save_draft(
+            &runtime,
+            &object_tasks::SaveDraftRequest {
+                project_id: project.clone(),
+                draft_id: "plan".into(),
+                expected_revision: 0,
+                expected_plan_revision: 0,
+                plan: serde_json::from_value(
+                    json!({"objects":[{"id":"hero","name":"Room"}],"tasks":tasks}),
+                )?,
+            },
+        )?;
+        object_tasks::commit(
+            &runtime,
+            &object_tasks::CommitRequest {
+                project_id: project.clone(),
+                request_id: "commit".into(),
+                draft_id: "plan".into(),
+                expected_draft_revision: 1,
+                expected_plan_revision: 0,
+            },
+        )?;
+        let before = object_tasks::snapshot(&runtime, &project)?;
+        let root = before.tasks.iter().find(|task| task.id == "root").unwrap();
+        let expected = previous_hash(&before.tasks, root)?;
+        assert_eq!(scope_state(&before.tasks, root)?.scope_hash, expected);
+        let input = Request {
+            project_id: project.clone(),
+            task_id: "root".into(),
+            request_id: "ack-scope".into(),
+            expected_plan_revision: before.plan_revision,
+            expected_scope_hash: expected,
+            reason: "Owner checked the scope".into(),
+        };
+        let receipt = declare(&runtime, &input)?;
+        assert_eq!(
+            receipt.task_ids,
+            ["fine-0", "fine-1", "fine-2", "fine-3", "middle", "root"]
+        );
+        drop(runtime);
+        let runtime = ProjectStore::open(temp.path(), &project)?.into_runtime();
+        let after = object_tasks::snapshot(&runtime, &project)?;
+        assert_eq!(after.tasks, before.tasks);
+        assert!(
+            after
+                .planning_states
+                .iter()
+                .find(|state| state.task_id == "root")
+                .unwrap()
+                .current
+        );
+        assert_eq!(declare(&runtime, &input)?, receipt);
+
+        let mut changed = receipt.clone();
+        changed.request.expected_scope_hash = "0".repeat(64);
+        let store = runtime.store();
+        store.lock().unwrap().put(KIND, "root", &changed)?;
+        assert!(
+            !object_tasks::snapshot(&runtime, &project)?
+                .planning_states
+                .iter()
+                .find(|state| state.task_id == "root")
+                .unwrap()
+                .current
+        );
+        assert_eq!(declare(&runtime, &input)?, receipt);
+        store
+            .lock()
+            .unwrap()
+            .put(KIND, "root", &json!({"invalid":"declaration"}))?;
+        assert!(object_tasks::snapshot(&runtime, &project).is_err());
+        Ok(())
+    }
 }

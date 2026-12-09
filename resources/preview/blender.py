@@ -7,11 +7,41 @@ import bpy
 from mathutils import Vector
 
 
+def direct_render_membership(scene):
+    view_layer = bpy.context.view_layer
+    if [layer for layer in scene.view_layers if layer.use] != [view_layer]:
+        # A separate render layer may see different geometry. Keep its previous
+        # framing rather than guessing which layer supplies the final image.
+        return None
+    visible_collections = []
+    restricted = False
+    layers = [view_layer.layer_collection]
+    while layers:
+        layer = layers.pop()
+        if layer.exclude or layer.collection.hide_render:
+            restricted = True
+            continue
+        visible_collections.append(layer.collection)
+        layers.extend(layer.children)
+    if not restricted:
+        return None
+    return {obj.as_pointer() for collection in visible_collections
+            for obj in collection.objects}
+
+
 def automatic_mesh_points(scene):
-    # Preserve framing for existing direct-mesh scenes.
-    points = [obj.matrix_world @ Vector(corner)
-              for obj in scene.objects if obj.type == "MESH" and not obj.hide_render
-              for corner in obj.bound_box]
+    visible = None
+    checked_membership = False
+    points = []
+    for obj in scene.objects:
+        if obj.type != "MESH" or obj.hide_render:
+            continue
+        if not checked_membership:
+            visible = direct_render_membership(scene)
+            checked_membership = True
+        # Multi-linked meshes remain visible if any rendered collection owns them.
+        if visible is None or obj.as_pointer() in visible:
+            points.extend(obj.matrix_world @ Vector(corner) for corner in obj.bound_box)
     if points:
         return points
     # A viewport depsgraph may include render-hidden collections. Check the

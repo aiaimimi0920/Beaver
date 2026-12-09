@@ -12,6 +12,7 @@ use crate::{
     },
 };
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::Path,
@@ -32,6 +33,22 @@ material = bpy.data.materials.new("Green")
 material.diffuse_color = (0.02, 0.8, 0.04, 1)
 bpy.context.object.data.materials.append(material)
 mode, destination = sys.argv[-2:]
+if mode in {"direct-hidden-far", "only-hidden-direct", "only-excluded-direct"}:
+    scene = bpy.context.scene
+    parent = bpy.data.collections.new("Excluded from final preview")
+    scene.collection.children.link(parent)
+    nested = bpy.data.collections.new("Nested direct mesh")
+    parent.children.link(nested)
+    if mode == "direct-hidden-far":
+        bpy.ops.mesh.primitive_cube_add(location=(8000, 0, 0))
+    mesh = bpy.context.object
+    for owner in list(mesh.users_collection):
+        owner.objects.unlink(mesh)
+    nested.objects.link(mesh)
+    if mode == "only-excluded-direct":
+        bpy.context.view_layer.layer_collection.children[parent.name].exclude = True
+    else:
+        parent.hide_render = True
 if mode in {"collection-instance", "hidden-instance-layer"}:
     mesh = bpy.context.object
     collection = bpy.data.collections.new("Instance source collection")
@@ -121,9 +138,13 @@ bpy.ops.wm.save_as_mainfile(filepath=destination)
 #[ignore = "requires BEAVER_TEST_BLENDER and a graphical Blender render device"]
 fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Result<()> {
     let engine = std::env::var("BEAVER_TEST_BLENDER").context("Set BEAVER_TEST_BLENDER")?;
+    let mut ordinary_direct = None;
     for mode in [
         "camera",
         "automatic",
+        "direct-hidden-far",
+        "only-hidden-direct",
+        "only-excluded-direct",
         "collection-instance",
         "hidden-instance-layer",
         "external",
@@ -160,7 +181,10 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
         service.shutdown()?;
         assert_eq!(result, latest(&f.runtime, &target)?);
         assert_eq!(result["projectConfig"], "blender-frozen-v1");
-        if matches!(mode, "external" | "hidden-instance-layer") {
+        if matches!(
+            mode,
+            "external" | "hidden-instance-layer" | "only-hidden-direct" | "only-excluded-direct"
+        ) {
             let expected = if mode == "external" {
                 "BLENDER_PREVIEW_DEPENDENCY_NOT_FROZEN"
             } else {
@@ -194,7 +218,23 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
             green > 1000,
             "Expected visible frozen green geometry: {green}"
         );
-        if matches!(mode, "automatic" | "collection-instance") {
+        if matches!(mode, "automatic" | "direct-hidden-far") {
+            // Ignore Blender's render-time PNG text: the published pixels and
+            // automatic framing must match the same scene without the outlier.
+            let observation = (
+                Sha256::digest(image.as_raw()),
+                run.evidence[0].state["cameraMatrix"].clone(),
+            );
+            if let Some(reference) = &ordinary_direct {
+                assert_eq!(&observation, reference);
+            } else {
+                ordinary_direct = Some(observation);
+            }
+        }
+        if matches!(
+            mode,
+            "automatic" | "collection-instance" | "direct-hidden-far"
+        ) {
             for (x, y, pixel) in image.enumerate_pixels() {
                 if x < 10 || y < 10 || x >= image.width() - 10 || y >= image.height() - 10 {
                     assert!(

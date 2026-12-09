@@ -75,27 +75,33 @@ fn claim_with_upgrade_gate(
             .map_err(|_| anyhow!("Database lock unavailable"))?;
         let owned = owned_projects(&storage, &store, &project_ids)?;
         let mut upgrade_gates = HashMap::new();
-        for run in store.list::<Run>("validationRun")? {
-            let Some(project) = owned.get(run.project_id.as_str()) else {
-                continue;
+        let mut gate_order = Vec::new();
+        let mut queued = Vec::new();
+        // The original list decoded every row before the first gate probe.
+        // Keep that error precedence without retaining terminal run payloads.
+        store.visit_entities::<Run>("validationRun", |_, run| {
+            let Some(project) = owned.get(run.project_id.as_str()).map(String::as_str) else {
+                return;
             };
-            // Probe on the first owned row, even terminal history, to preserve
-            // gate errors and their order. Reuse only within this store scan.
-            let blocked = match upgrade_gates.entry(project.as_str()) {
-                Entry::Occupied(entry) => *entry.get(),
-                Entry::Vacant(entry) => *entry.insert(upgrade_blocked(&store, project)?),
-            };
-            if !blocked && run.managed && matches_lane(&run.kind, kind) && run.status == "queued" {
-                candidates.push((run, storage.clone()));
+            if let Entry::Vacant(entry) = upgrade_gates.entry(project) {
+                entry.insert(false);
+                gate_order.push(project);
             }
+            if run.managed && matches_lane(&run.kind, kind) && run.status == "queued" {
+                queued.push((project, run.created_at, run.id));
+            }
+        })?;
+        for project in gate_order {
+            upgrade_gates.insert(project, upgrade_blocked(&store, project)?);
         }
+        candidates.extend(queued.into_iter().filter_map(|(project, created_at, id)| {
+            (!upgrade_gates[project]).then(|| (created_at, id, storage.clone()))
+        }));
     }
-    candidates.sort_by(|(left, _), (right, _)| {
-        left.created_at
-            .cmp(&right.created_at)
-            .then_with(|| left.id.cmp(&right.id))
+    candidates.sort_by(|(left_at, left_id, _), (right_at, right_id, _)| {
+        left_at.cmp(right_at).then_with(|| left_id.cmp(right_id))
     });
-    let Some((mut run, storage)) = candidates.into_iter().next() else {
+    let Some((_, id, storage)) = candidates.into_iter().next() else {
         return Ok(None);
     };
     let Some(permit) = storage.work_gate.acquire()? else {
@@ -105,7 +111,7 @@ fn claim_with_upgrade_gate(
         .store
         .lock()
         .map_err(|_| anyhow!("Database lock unavailable"))?;
-    let current: Run = repository::get(&store, "validationRun", &run.id)?;
+    let current: Run = repository::get(&store, "validationRun", &id)?;
     // Never reuse a discovery result for authoritative admission.
     if !owned_projects(&storage, &store, &project_ids)?.contains(&current.project_id)
         || upgrade_blocked(&store, &current.project_id)?
@@ -115,7 +121,7 @@ fn claim_with_upgrade_gate(
     {
         return Ok(None);
     }
-    run = current;
+    let mut run = current;
     let token = Arc::new(AtomicBool::new(false));
     state
         .active
