@@ -52,6 +52,25 @@ fn require_active(task: &Value, thread: &str, turn: &str) -> Result<()> {
     Ok(())
 }
 
+fn visit_recent_receipts(db: &Connection, id: &str, mut visit: impl FnMut(Value)) -> Result<()> {
+    let mut query =
+        db.prepare("SELECT value FROM entities WHERE kind=? ORDER BY rowid DESC LIMIT 20")?;
+    let rows = query.query_map([receipt_kind(id)], |r| r.get::<_, String>(0))?;
+    for row in rows {
+        visit(serde_json::from_str(&row?)?);
+    }
+    Ok(())
+}
+
+/// Keep the public state view's read order and receipt validation without rendering it.
+pub(crate) fn preflight_revision(db: &Connection, id: &str) -> Result<u64> {
+    task(db, id)?;
+    let revision = revision(db, id)?;
+    let _: Option<asset_task::State> = get(db, "asset-task", id)?;
+    visit_recent_receipts(db, id, |_| {})?;
+    Ok(revision)
+}
+
 fn inspect_db(db: &Connection, id: &str, request_id: Option<&str>) -> Result<Value> {
     let task = task(db, id)?;
     let revision = revision(db, id)?;
@@ -62,28 +81,23 @@ fn inspect_db(db: &Connection, id: &str, request_id: Option<&str>) -> Result<Val
         );
     }
     let asset: Option<asset_task::State> = get(db, "asset-task", id)?;
-    let mut query =
-        db.prepare("SELECT value FROM entities WHERE kind=? ORDER BY rowid DESC LIMIT 20")?;
-    let receipts = query
-        .query_map([receipt_kind(id)], |r| r.get::<_, String>(0))?
-        .map(|r| {
-            let receipt: Value = serde_json::from_str(&r?)?;
-            let request = &receipt["request"];
-            let summary: String = request["report"]["summary"]
-                .as_str()
-                .unwrap_or("")
-                .chars()
-                .take(200)
-                .collect();
-            Ok(
-                json!({"requestId":receipt["requestId"],"time":receipt["time"],
-                "threadId":receipt["threadId"],"turnId":receipt["turnId"],
-                "revision":receipt["response"]["revision"],"operation":request["operation"],
-                "stageId":request["report"]["stageId"],"kind":request["report"]["kind"],
-                "source":receipt["source"],"summary":summary}),
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut receipts = Vec::new();
+    visit_recent_receipts(db, id, |receipt| {
+        let request = &receipt["request"];
+        let summary: String = request["report"]["summary"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(200)
+            .collect();
+        receipts.push(
+            json!({"requestId":receipt["requestId"],"time":receipt["time"],
+            "threadId":receipt["threadId"],"turnId":receipt["turnId"],
+            "revision":receipt["response"]["revision"],"operation":request["operation"],
+            "stageId":request["report"]["stageId"],"kind":request["report"]["kind"],
+            "source":receipt["source"],"summary":summary}),
+        );
+    })?;
     Ok(
         json!({"protocolVersion":crate::task_callback_contract::VERSION,"revision":revision,
         "task":{"id":id,"projectId":task["projectId"],"parentTaskId":task["parentTaskId"],

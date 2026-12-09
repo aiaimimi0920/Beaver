@@ -1,9 +1,51 @@
-import { Fragment, useId, useRef, useState, useSyncExternalStore } from "react";
+import {
+  Fragment,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { ObjectExecution } from "../../shared/object-attempts";
 import type { ObjectAttemptFile } from "./object-attempt-file";
 import { ObjectAttemptFilePreview } from "./ObjectAttemptFilePreview";
 
 const pageSize = 100;
+type Checkpoints = ObjectExecution["checkpoints"];
+
+type FileBrowse = {
+  viewer: ObjectAttemptFile;
+  page: number;
+  query: string;
+  changesOnly: boolean;
+};
+
+function checkpointSha(snapshot: Checkpoints["output"], path: string) {
+  return snapshot && Object.hasOwn(snapshot, path)
+    ? (snapshot[path] ?? null)
+    : null;
+}
+
+const comparablePath = (text: string) =>
+  text.toLowerCase().replaceAll("\\", "/");
+
+export function matchingCheckpointPaths(
+  checkpoints: Checkpoints,
+  paths: readonly string[],
+  query: string,
+  changesOnly: boolean,
+) {
+  const { input, output } = checkpoints;
+  const needle = comparablePath(query.trim());
+  const onlyChanged = changesOnly && output !== null;
+  if (!needle && !onlyChanged) return paths;
+  return paths.filter(
+    (path) =>
+      (!needle || comparablePath(path).includes(needle)) &&
+      (!onlyChanged ||
+        checkpointSha(input, path) !== checkpointSha(output, path)),
+  );
+}
 
 export function ObjectTaskCheckpointFiles({
   checkpoints,
@@ -14,7 +56,17 @@ export function ObjectTaskCheckpointFiles({
   outputCaptured: boolean;
   viewer: ObjectAttemptFile;
 }) {
-  const [page, setPage] = useState(0);
+  const [browseState, setBrowse] = useState<FileBrowse>();
+  const browse =
+    browseState?.viewer === viewer
+      ? browseState
+      : {
+          viewer,
+          page: 0,
+          query: "",
+          changesOnly: false,
+        };
+  const search = useRef<HTMLInputElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const pane = useId();
   const opener = useRef<HTMLButtonElement>(null);
@@ -26,7 +78,8 @@ export function ObjectTaskCheckpointFiles({
   );
   const close = () => {
     viewer.cancel();
-    opener.current?.focus();
+    if (pinnedPath) search.current?.focus();
+    else opener.current?.focus();
     opener.current = null;
   };
   const select = (
@@ -47,14 +100,47 @@ export function ObjectTaskCheckpointFiles({
   const changePage = (next: number) => {
     opener.current = null;
     if (request) viewer.cancel();
-    setPage(next);
+    setBrowse({ ...browse, page: next });
   };
   const { input, output } = checkpoints;
-  const paths = [
-    ...new Set([...Object.keys(input), ...Object.keys(output ?? {})]),
-  ].sort();
-  const pages = Math.max(1, Math.ceil(paths.length / pageSize));
-  const currentPage = Math.min(page, pages - 1);
+  const changesOnly = browse.changesOnly && output !== null;
+  const paths = useMemo(
+    () =>
+      [
+        ...new Set([...Object.keys(input), ...Object.keys(output ?? {})]),
+      ].sort(),
+    [input, output],
+  );
+  const matches = useMemo(
+    () =>
+      matchingCheckpointPaths(
+        { input, output },
+        paths,
+        browse.query,
+        changesOnly,
+      ),
+    [input, output, paths, browse.query, changesOnly],
+  );
+  const pages = Math.max(1, Math.ceil(matches.length / pageSize));
+  const currentPage = Math.min(browse.page, pages - 1);
+  const pagePaths = matches.slice(
+    currentPage * pageSize,
+    (currentPage + 1) * pageSize,
+  );
+  // Keep an already opened, still-valid preview mounted when a search would
+  // otherwise remove its row. It is not counted as an extra search match.
+  const pinnedPath =
+    request &&
+    !pagePaths.includes(request.path) &&
+    checkpointSha(
+      request.checkpoint === "input" ? input : output,
+      request.path,
+    ) === request.sha256
+      ? request.path
+      : undefined;
+  const visiblePaths = pinnedPath
+    ? [...pagePaths, pinnedPath].sort()
+    : pagePaths;
   return (
     <details
       onToggle={(event) => {
@@ -79,9 +165,55 @@ export function ObjectTaskCheckpointFiles({
             : "输出尚未冻结，暂不计算新增、修改或删除。"}
         </p>
       )}
-      {paths.length === 0 ? (
+      {paths.length > 0 && (
+        <div aria-label="冻结文件筛选">
+          <label>
+            查找冻结文件路径
+            <input
+              type="search"
+              ref={search}
+              value={browse.query}
+              onChange={(event) =>
+                setBrowse({
+                  ...browse,
+                  page: 0,
+                  query: event.currentTarget.value,
+                })
+              }
+            />
+          </label>{" "}
+          <label>
+            <input
+              type="checkbox"
+              disabled={output === null}
+              checked={changesOnly}
+              onChange={(event) =>
+                setBrowse({
+                  ...browse,
+                  page: 0,
+                  changesOnly: event.currentTarget.checked,
+                })
+              }
+            />
+            只看新增、修改和删除
+          </label>
+          {(browse.query.trim() || changesOnly || pinnedPath) && (
+            <p role="status">
+              {matches.length
+                ? `匹配 ${matches.length} / ${paths.length} 项`
+                : "没有匹配的冻结文件"}
+              {pinnedPath && "；当前预览仍保留。"}
+            </p>
+          )}
+        </div>
+      )}
+      {visiblePaths.length === 0 ? (
         <p>
-          {output === null ? "输入检查点为空。" : "输入和输出检查点均为空。"}
+          {paths.length
+            ? "请调整路径或变更筛选条件。"
+            : output === null
+              ? "输入检查点为空。"
+              : "输入和输出检查点均为空。"}
         </p>
       ) : (
         <table
@@ -97,80 +229,80 @@ export function ObjectTaskCheckpointFiles({
             </tr>
           </thead>
           <tbody>
-            {paths
-              .slice(currentPage * pageSize, (currentPage + 1) * pageSize)
-              .map((path) => {
-                const before = Object.hasOwn(input, path) ? input[path] : null;
-                const after =
-                  output && Object.hasOwn(output, path) ? output[path] : null;
-                const inputOpen =
-                  request?.path === path &&
-                  request.checkpoint === "input" &&
-                  request.sha256 === before;
-                const outputOpen =
-                  request?.path === path &&
-                  request.checkpoint === "output" &&
-                  request.sha256 === after;
-                const change =
-                  output === null
-                    ? "待冻结"
-                    : before === null
-                      ? "新增"
-                      : after === null
-                        ? "删除"
-                        : before === after
-                          ? "未变"
-                          : "修改";
-                return (
-                  <Fragment key={path}>
+            {visiblePaths.map((path) => {
+              const before = checkpointSha(input, path);
+              const after = checkpointSha(output, path);
+              const inputOpen =
+                request?.path === path &&
+                request.checkpoint === "input" &&
+                request.sha256 === before;
+              const outputOpen =
+                request?.path === path &&
+                request.checkpoint === "output" &&
+                request.sha256 === after;
+              const change =
+                output === null
+                  ? "待冻结"
+                  : before === null
+                    ? "新增"
+                    : after === null
+                      ? "删除"
+                      : before === after
+                        ? "未变"
+                        : "修改";
+              return (
+                <Fragment key={path}>
+                  <tr>
+                    <td>
+                      {path}
+                      {path === pinnedPath && <small> · 当前预览</small>}
+                    </td>
+                    <td>{change}</td>
+                    <td>
+                      {before ?? "不存在"}
+                      {before && (
+                        <button
+                          type="button"
+                          aria-expanded={inputOpen}
+                          aria-controls={inputOpen ? pane : undefined}
+                          onClick={(event) =>
+                            select(event.currentTarget, "input", path, before)
+                          }
+                        >
+                          查看输入
+                        </button>
+                      )}
+                    </td>
+                    <td>
+                      {output === null ? "尚不可用" : (after ?? "不存在")}
+                      {after && (
+                        <button
+                          type="button"
+                          aria-expanded={outputOpen}
+                          aria-controls={outputOpen ? pane : undefined}
+                          onClick={(event) =>
+                            select(event.currentTarget, "output", path, after)
+                          }
+                        >
+                          查看输出
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                  {(inputOpen || outputOpen) && (
                     <tr>
-                      <td>{path}</td>
-                      <td>{change}</td>
-                      <td>
-                        {before ?? "不存在"}
-                        {before && (
-                          <button
-                            type="button"
-                            aria-expanded={inputOpen}
-                            aria-controls={inputOpen ? pane : undefined}
-                            onClick={(event) =>
-                              select(event.currentTarget, "input", path, before)
-                            }
-                          >
-                            查看输入
-                          </button>
-                        )}
-                      </td>
-                      <td>
-                        {output === null ? "尚不可用" : (after ?? "不存在")}
-                        {after && (
-                          <button
-                            type="button"
-                            aria-expanded={outputOpen}
-                            aria-controls={outputOpen ? pane : undefined}
-                            onClick={(event) =>
-                              select(event.currentTarget, "output", path, after)
-                            }
-                          >
-                            查看输出
-                          </button>
-                        )}
+                      <td id={pane} colSpan={4}>
+                        <ObjectAttemptFilePreview
+                          session={viewer}
+                          onClose={close}
+                          visible={detailsOpen}
+                        />
                       </td>
                     </tr>
-                    {(inputOpen || outputOpen) && (
-                      <tr>
-                        <td id={pane} colSpan={4}>
-                          <ObjectAttemptFilePreview
-                            session={viewer}
-                            onClose={close}
-                            visible={detailsOpen}
-                          />
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                );
-              })}
+                  )}
+                </Fragment>
+              );
+            })}
           </tbody>
         </table>
       )}
@@ -183,7 +315,7 @@ export function ObjectTaskCheckpointFiles({
             上一页
           </button>
           <span>
-            第 {currentPage + 1} / {pages} 页，共 {paths.length} 项
+            第 {currentPage + 1} / {pages} 页，共 {matches.length} 项
           </span>
           <button
             disabled={currentPage + 1 === pages}

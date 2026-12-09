@@ -32,6 +32,26 @@ material = bpy.data.materials.new("Green")
 material.diffuse_color = (0.02, 0.8, 0.04, 1)
 bpy.context.object.data.materials.append(material)
 mode, destination = sys.argv[-2:]
+if mode in {"collection-instance", "hidden-instance-layer"}:
+    mesh = bpy.context.object
+    collection = bpy.data.collections.new("Instance source collection")
+    for parent in list(mesh.users_collection):
+        parent.objects.unlink(mesh)
+    collection.objects.link(mesh)
+    collection.instance_offset = (1.1, -0.5, 0.2)
+    mesh.location = (2, 0.35, -0.8)
+    instance = bpy.data.objects.new("Only Instance", None)
+    owner = bpy.context.scene.collection
+    if mode == "hidden-instance-layer":
+        owner = bpy.data.collections.new("Excluded owner")
+        bpy.context.scene.collection.children.link(owner)
+        bpy.context.view_layer.layer_collection.children[owner.name].exclude = True
+    owner.objects.link(instance)
+    instance.instance_type = "COLLECTION"
+    instance.instance_collection = collection
+    instance.location = (24, -11, 5)
+    instance.rotation_euler = (0.2, -0.3, 0.6)
+    instance.scale = (1.25, 0.7, 1.9)
 if mode in {"camera", "picking"}:
     bpy.ops.object.camera_add(location=(0, 0, 8))
     bpy.context.scene.camera = bpy.context.object
@@ -101,7 +121,13 @@ bpy.ops.wm.save_as_mainfile(filepath=destination)
 #[ignore = "requires BEAVER_TEST_BLENDER and a graphical Blender render device"]
 fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Result<()> {
     let engine = std::env::var("BEAVER_TEST_BLENDER").context("Set BEAVER_TEST_BLENDER")?;
-    for mode in ["camera", "automatic", "external"] {
+    for mode in [
+        "camera",
+        "automatic",
+        "collection-instance",
+        "hidden-instance-layer",
+        "external",
+    ] {
         let (f, target) = capture(&engine, mode)?;
         let input = json!({"projectId":target.project_id,"target":target,"requestId":"render","resolution":"720p"});
         let receipt = enqueue(&f.runtime, &input)?;
@@ -134,13 +160,15 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
         service.shutdown()?;
         assert_eq!(result, latest(&f.runtime, &target)?);
         assert_eq!(result["projectConfig"], "blender-frozen-v1");
-        if mode == "external" {
+        if matches!(mode, "external" | "hidden-instance-layer") {
+            let expected = if mode == "external" {
+                "BLENDER_PREVIEW_DEPENDENCY_NOT_FROZEN"
+            } else {
+                "BLENDER_PREVIEW_NO_CAMERA_OR_MESH"
+            };
             assert_eq!(result["run"]["status"], "failed", "{result}");
             assert!(
-                result["run"]["error"]
-                    .as_str()
-                    .unwrap()
-                    .contains("BLENDER_PREVIEW_DEPENDENCY_NOT_FROZEN"),
+                result["run"]["error"].as_str().unwrap().contains(expected),
                 "{result}"
             );
             assert!(result["run"]["evidence"].as_array().unwrap().is_empty());
@@ -166,7 +194,7 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
             green > 1000,
             "Expected visible frozen green geometry: {green}"
         );
-        if mode == "automatic" {
+        if matches!(mode, "automatic" | "collection-instance") {
             for (x, y, pixel) in image.enumerate_pixels() {
                 if x < 10 || y < 10 || x >= image.width() - 10 || y >= image.height() - 10 {
                     assert!(

@@ -3,51 +3,61 @@ import type { ObjectTaskWorkspaceState } from "./object-task-workspace";
 
 type ReadyState = Extract<ObjectTaskWorkspaceState, { kind: "ready" }>;
 
-export function parentTasks(state: ReadyState, task: ObjectTaskProposal) {
-  const parentGranularity =
-    task.granularity === "fine"
-      ? "medium"
-      : task.granularity === "medium"
-        ? "coarse"
-        : null;
-  const cancelled = new Set(
-    state.snapshot.tasks
-      .filter((candidate) => candidate.status === "cancelled")
-      .map((candidate) => candidate.id),
-  );
-  const planned = state.plan.tasks.filter(
-    (candidate) =>
-      candidate.granularity === parentGranularity &&
-      !cancelled.has(candidate.id),
-  );
-  const plannedIds = new Set(planned.map((candidate) => candidate.id));
-  const committed = state.snapshot.tasks
-    .filter(
-      (candidate) =>
-        candidate.granularity === parentGranularity &&
-        candidate.status === "planned" &&
-        !plannedIds.has(candidate.id),
-    )
-    .map((candidate) => ({
-      id: candidate.id,
-      title: `${candidate.title}（已提交）`,
-    }));
-  const choices = [...planned, ...committed].map(({ id, title }) => ({
-    id,
-    title,
-    disabled: false,
-  }));
-  if (
-    task.parentTaskId &&
-    !choices.some((parent) => parent.id === task.parentTaskId)
-  ) {
-    choices.push({
-      id: task.parentTaskId,
-      title: `${task.parentTaskId}（${cancelled.has(task.parentTaskId) ? "已撤销" : "不可用"}，请更换父任务）`,
-      disabled: true,
-    });
+type TaskLevel = ObjectTaskProposal["granularity"];
+type DraftParent = Pick<ObjectTaskProposal, "id" | "title" | "granularity">;
+type CommittedParent = DraftParent &
+  Pick<ReadyState["snapshot"]["tasks"][number], "status">;
+
+type ParentChoice = Pick<DraftParent, "id" | "title">;
+type ParentGroup = { options: ParentChoice[]; ids: Set<string> };
+
+function childLevel(parentLevel: TaskLevel): TaskLevel | undefined {
+  if (parentLevel === "coarse") return "medium";
+  if (parentLevel === "medium") return "fine";
+}
+
+export function draftParentChoices(
+  tasks: readonly DraftParent[],
+  snapshot: readonly CommittedParent[],
+) {
+  const group = (): ParentGroup => ({ options: [], ids: new Set() });
+  const byChild: Record<TaskLevel, ParentGroup> = {
+    coarse: group(),
+    medium: group(),
+    fine: group(),
+  };
+  const cancelled = new Set<string>();
+  const committed: CommittedParent[] = [];
+  for (const task of snapshot) {
+    if (task.status === "cancelled") cancelled.add(task.id);
+    else if (task.status === "planned") committed.push(task);
   }
-  return choices;
+  for (const task of tasks) {
+    const level = childLevel(task.granularity);
+    if (!level || cancelled.has(task.id)) continue;
+    byChild[level].options.push({ id: task.id, title: task.title });
+    byChild[level].ids.add(task.id);
+  }
+  for (const task of committed) {
+    const level = childLevel(task.granularity);
+    if (!level || byChild[level].ids.has(task.id)) continue;
+    byChild[level].options.push({
+      id: task.id,
+      title: task.title + "（已提交）",
+    });
+    byChild[level].ids.add(task.id);
+  }
+  return { byChild, cancelled };
+}
+
+export function unavailableDraftParent(
+  choices: ReturnType<typeof draftParentChoices>,
+  task: Pick<ObjectTaskProposal, "parentTaskId" | "granularity">,
+) {
+  const id = task.parentTaskId;
+  if (!id || choices.byChild[task.granularity].ids.has(id)) return null;
+  const reason = choices.cancelled.has(id) ? "已撤销" : "不可用";
+  return { id, title: id + "（" + reason + "，请更换父任务）" };
 }
 
 export function objectChoices(state: ReadyState) {

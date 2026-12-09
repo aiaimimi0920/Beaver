@@ -151,7 +151,7 @@ fn blocking(
         }
         let task = task_callback::active(&db.connection, &id, &thread, &turn)?;
         ensure!(
-            task_callback::inspect(&db, &id, None)?["revision"] == expected_revision,
+            task_callback::preflight_revision(&db.connection, &id)? == expected_revision,
             "Callback revision changed"
         );
         let state = asset_task::get(&db, &id)?;
@@ -177,4 +177,145 @@ fn blocking(
         Some(&captured),
         operation,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::{params, Connection};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    #[tokio::test]
+    async fn file_preflight_preserves_recent_receipt_validation_and_exact_replay() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("data");
+        let workspace = temp.path().join("workspace");
+        fs::create_dir(&workspace)?;
+        let source = b"isolated source sketch";
+        fs::write(workspace.join("sketch.txt"), source)?;
+        let files = Arc::new(Files::new(root.clone()));
+        let blob = files.blob(&format!("{:x}", Sha256::digest(source)))?;
+        let mut db = Store::open(&root)?;
+        let task = json!({"id":"scene","projectId":"isolation","status":"running",
+            "threadId":"thread","turnId":"turn","workspace":workspace});
+        db.put("task", "scene", &task)?;
+        asset_task::enable(&db, &task)?;
+        task_callback::call(
+            &mut db,
+            "scene",
+            "thread",
+            "turn",
+            &json!({
+                "operation":"deliveryPlan","requestId":"plan","expectedRevision":0,"assetRevision":0,
+                "template":{"id":"test","version":1,"stages":[{"id":"draft","name":"Draft"},
+                    {"id":"work","name":"Work"}]}
+            }),
+        )?;
+        let work = task_callback::call(
+            &mut db,
+            "scene",
+            "thread",
+            "turn",
+            &json!({
+                "operation":"work","requestId":"create","expectedRevision":1,"assetRevision":1,"stageId":"draft",
+                "change":{"action":"create","definition":{"title":"Sketch","goal":"Outline subject",
+                    "acceptance":"Legible subject"}}
+            }),
+        )?;
+        let request = json!({
+            "operation":"work","requestId":"begin","expectedRevision":2,"assetRevision":2,"stageId":"draft",
+            "change":{"action":"begin","subtaskId":work["subtaskId"],"inputs":{},
+                "inputFiles":[{"path":"sketch.txt","role":"source"}]}
+        });
+        let db = Arc::new(Mutex::new(db));
+        let invoke = |input: Value, thread: &str| {
+            call(
+                db.clone(),
+                files.clone(),
+                "scene".into(),
+                thread.into(),
+                "turn".into(),
+                input,
+            )
+        };
+        let writer = Connection::open(root.join("beaver.sqlite"))?;
+        writer.execute(
+            "INSERT INTO entities(kind,id,value) VALUES('task-callback/scene','damaged',x'3132')",
+            [],
+        )?;
+        let owner_error = task_callback::inspect(&db.lock().unwrap(), "scene", None)
+            .unwrap_err()
+            .to_string();
+        assert!(owner_error.contains("Invalid column type"), "{owner_error}");
+        let mut stale_revision = request.clone();
+        stale_revision["expectedRevision"] = json!(1);
+        for input in [&request, &stale_revision] {
+            assert_eq!(
+                invoke(input.clone(), "thread")
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                owner_error
+            );
+        }
+        let stale_thread = invoke(request.clone(), "past-thread")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(stale_thread.contains("Stale execution"), "{stale_thread}");
+        assert!(!blob.exists());
+        assert!(
+            task_callback::inspect(&db.lock().unwrap(), "scene", Some("begin"))?["receipt"]
+                .is_null()
+        );
+
+        // Move the damaged row to 21st by adding twenty newer valid rows.
+        let summary = "草".repeat(201);
+        for index in 0..20 {
+            let id = format!("recent-{index:02}");
+            let receipt = json!({"requestId":id,"request":{"operation":"report",
+                "report":{"stageId":"draft","kind":"progress","summary":summary}},
+                "response":{"revision":2}});
+            writer.execute(
+                "INSERT INTO entities(kind,id,value) VALUES('task-callback/scene',?,?)",
+                params![id, receipt.to_string()],
+            )?;
+        }
+        let state = task_callback::inspect(&db.lock().unwrap(), "scene", None)?;
+        let visible = state["receipts"].as_array().unwrap();
+        assert_eq!(visible.len(), 20);
+        assert_eq!(visible[0]["requestId"], "recent-19");
+        assert_eq!(visible[19]["requestId"], "recent-00");
+        assert_eq!(visible[0]["summary"], "草".repeat(200));
+        assert_eq!(state["asset"]["work"]["attempts"], json!([]));
+        assert_eq!(
+            invoke(stale_revision, "thread")
+                .await
+                .unwrap_err()
+                .to_string(),
+            "Callback revision changed"
+        );
+        assert!(!blob.exists());
+
+        let saved = invoke(request.clone(), "thread").await?;
+        assert_eq!(saved["revision"], 3);
+        assert!(saved["attemptId"].is_string());
+        assert_eq!(fs::read(blob)?, source);
+        writer.execute(
+            "INSERT INTO entities(kind,id,value) VALUES('task-callback/scene','not-json','!')",
+            [],
+        )?;
+        assert!(task_callback::inspect(&db.lock().unwrap(), "scene", None).is_err());
+        assert_eq!(invoke(request, "thread").await?, saved);
+        assert_eq!(
+            asset_task::get(&db.lock().unwrap(), "scene")?
+                .work
+                .attempts
+                .len(),
+            1
+        );
+        Ok(())
+    }
 }

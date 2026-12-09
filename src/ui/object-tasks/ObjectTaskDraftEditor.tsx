@@ -7,7 +7,11 @@ import type { ObjectTaskWorkspaceState } from "./object-task-workspace";
 import { ObjectTaskAssumptionsEditor } from "./ObjectTaskAssumptionsEditor";
 import { ObjectTaskBaselineEditor } from "./ObjectTaskBaselineEditor";
 import { ObjectTaskDependencyInput } from "./ObjectTaskDependencyInput";
-import { objectChoices, parentTasks } from "./object-task-draft-choices";
+import {
+  draftParentChoices,
+  objectChoices,
+  unavailableDraftParent,
+} from "./object-task-draft-choices";
 import { ObjectTaskTitleSuggestion } from "./ObjectTaskTitleSuggestion";
 import { ObjectTaskRequirementField } from "./ObjectTaskRequirementField";
 import { ObjectTaskPlanningField } from "./ObjectTaskPlanningField";
@@ -32,6 +36,31 @@ function updateTask(
   };
 }
 
+type ParentChoices = ReturnType<typeof draftParentChoices>;
+
+function parentOptionElements(
+  options: readonly { id: string; title: string }[],
+) {
+  return options.map((parent) => (
+    <option key={parent.id} value={parent.id}>
+      {parent.title || parent.id}
+    </option>
+  ));
+}
+
+function unavailableParentOption(
+  choices: ParentChoices,
+  task: ObjectTaskProposal,
+) {
+  const unavailable = unavailableDraftParent(choices, task);
+  if (!unavailable) return null;
+  return (
+    <option value={unavailable.id} disabled>
+      {unavailable.title}
+    </option>
+  );
+}
+
 export function ObjectTaskDraftEditor({
   state,
   workspace,
@@ -40,7 +69,21 @@ export function ObjectTaskDraftEditor({
   workspace: ObjectTaskWorkspace;
 }) {
   const busy = state.operation !== "idle" || Boolean(state.committedRequestId);
-  const objects = objectChoices(state);
+  // Keep native selects complete, but build identical option elements once.
+  const parentChoices = draftParentChoices(
+    state.plan.tasks,
+    state.snapshot.tasks,
+  );
+  const parentOptions = {
+    coarse: parentOptionElements(parentChoices.byChild.coarse.options),
+    medium: parentOptionElements(parentChoices.byChild.medium.options),
+    fine: parentOptionElements(parentChoices.byChild.fine.options),
+  };
+  const sharedObjectOptions = objectChoices(state).map((object) => (
+    <option key={object.id} value={object.id}>
+      {object.name || object.id}
+    </option>
+  ));
   return (
     <section
       className="object-task-editor"
@@ -371,11 +414,7 @@ export function ObjectTaskDraftEditor({
                 }
               >
                 <option value="">未绑定对象</option>
-                {objects.map((object) => (
-                  <option key={object.id} value={object.id}>
-                    {object.name || object.id}
-                  </option>
-                ))}
+                {sharedObjectOptions}
               </select>
             </label>
             {task.granularity === "medium" && (
@@ -401,15 +440,8 @@ export function ObjectTaskDraftEditor({
                 }
               >
                 <option value="">无</option>
-                {parentTasks(state, task).map((parent) => (
-                  <option
-                    key={parent.id}
-                    value={parent.id}
-                    disabled={parent.disabled}
-                  >
-                    {parent.title || parent.id}
-                  </option>
-                ))}
+                {parentOptions[task.granularity]}
+                {unavailableParentOption(parentChoices, task)}
               </select>
             </label>
             {task.granularity === "fine" && (

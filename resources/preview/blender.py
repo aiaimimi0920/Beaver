@@ -7,6 +7,55 @@ import bpy
 from mathutils import Vector
 
 
+def automatic_mesh_points(scene):
+    # Preserve framing for existing direct-mesh scenes.
+    points = [obj.matrix_world @ Vector(corner)
+              for obj in scene.objects if obj.type == "MESH" and not obj.hide_render
+              for corner in obj.bound_box]
+    if points:
+        return points
+    # A viewport depsgraph may include render-hidden collections. Check the
+    # active layer and explicit authored collection membership before using it.
+    view_layer = bpy.context.view_layer
+    view_layer.update()
+    visible_owners = set()
+    collections = [view_layer.layer_collection]
+    while collections:
+        layer = collections.pop()
+        if layer.exclude or layer.collection.hide_render:
+            continue
+        collections.extend(layer.children)
+        visible_owners.update(
+            obj.as_pointer() for obj in layer.collection.objects
+            if obj.type == "EMPTY" and obj.instance_type == "COLLECTION" and not obj.hide_render
+        )
+    minimum = maximum = None
+    for entry in bpy.context.evaluated_depsgraph_get().object_instances:
+        if not entry.is_instance or not entry.show_self:
+            continue
+        source, owner = entry.object, entry.parent
+        if owner is None or owner.type != "EMPTY" or owner.instance_type != "COLLECTION":
+            continue
+        if owner.original.as_pointer() not in visible_owners:
+            continue
+        collection = owner.original.instance_collection
+        if (owner.hide_render or collection is None or collection.hide_render
+                or source.type != "MESH" or source.hide_render or not source.data.polygons
+                or collection.objects.get(source.name) != source.original):
+            continue
+        corners = [entry.matrix_world @ Vector(corner) for corner in source.bound_box]
+        if any(not math.isfinite(c) for corner in corners for c in corner):
+            continue
+        for corner in corners:
+            if minimum is None:
+                minimum, maximum = corner.copy(), corner.copy()
+            else:
+                for axis in range(3):
+                    minimum[axis] = min(minimum[axis], corner[axis])
+                    maximum[axis] = max(maximum[axis], corner[axis])
+    return [minimum, maximum] if minimum is not None else []
+
+
 def prepare(source, root, width, height):
     root = Path(root).resolve()
     bpy.ops.wm.open_mainfile(filepath=source, load_ui=False, use_scripts=False)
@@ -18,9 +67,7 @@ def prepare(source, root, width, height):
     scene = bpy.context.scene
     camera_source = "frozen"
     if scene.camera is None:
-        points = [obj.matrix_world @ Vector(corner)
-                  for obj in scene.objects if obj.type == "MESH" and not obj.hide_render
-                  for corner in obj.bound_box]
+        points = automatic_mesh_points(scene)
         if not points:
             raise RuntimeError("BLENDER_PREVIEW_NO_CAMERA_OR_MESH")
         low = Vector(tuple(min(p[i] for p in points) for i in range(3)))
