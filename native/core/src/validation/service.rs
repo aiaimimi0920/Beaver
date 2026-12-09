@@ -147,6 +147,10 @@ impl Service {
             json!({"runId":run.id}),
             vec![("validationRun", run.id.clone(), serde_json::to_value(&run)?)],
         )?;
+        // Desktop refreshes project task routes in this callback, which can
+        // lock this same Store. Publish only after the receipt is committed and
+        // its Store guard is released.
+        drop(store);
         (self.state.changed)();
         Ok(result)
     }
@@ -198,3 +202,7 @@ impl Drop for Service {
         let _ = self.shutdown();
     }
 }
+
+#[cfg(test)]
+#[path = "service_cancellation_tests.rs"]
+mod cancellation_tests;

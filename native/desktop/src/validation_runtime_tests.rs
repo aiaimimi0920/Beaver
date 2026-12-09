@@ -1,4 +1,7 @@
-use super::{ensure_host_media_fallback_allowed, feedback_task_to_index, refresh_open_task_routes};
+use super::{
+    dispatch_change_effects, ensure_host_media_fallback_allowed, feedback_task_to_index, is_query,
+    refresh_open_task_routes,
+};
 use beaver_core::{
     project_storage::ProjectStore, project_storage_router::ProjectStorageRouter, store::Store,
 };
@@ -7,6 +10,16 @@ use std::{
     fs,
     sync::{Arc, Mutex},
 };
+
+#[test]
+fn validation_cancel_uses_core_notification_without_generic_dispatch_fanout() {
+    assert!(!is_query("validation.run.cancel"), "still a mutation");
+    assert!(!dispatch_change_effects("validation.run.cancel"));
+    assert!(!dispatch_change_effects("validation.run.get"));
+    assert!(dispatch_change_effects("validation.run.rerun"));
+    assert!(dispatch_change_effects("validation.feedback.create"));
+    assert!(dispatch_change_effects("validation.preview.close"));
+}
 
 #[test]
 fn feedback_task_to_index_reads_created_task_and_replay_result() -> anyhow::Result<()> {

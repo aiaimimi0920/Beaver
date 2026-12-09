@@ -21,6 +21,11 @@ pub(crate) fn resolve(
     reference: &Reference,
 ) -> Result<Value> {
     let item = load(db, project, reference)?;
+    verify_target(&item, object, version)?;
+    Ok(item)
+}
+
+fn verify_target(item: &Value, object: &str, version: &str) -> Result<()> {
     let target = &item["source"]["target"];
     ensure!(
         target["objectId"] == object
@@ -28,7 +33,7 @@ pub(crate) fn resolve(
             && target.get("attemptId").is_none(),
         "PREVIEW_FEEDBACK_SOURCE_MISMATCH"
     );
-    Ok(item)
+    Ok(())
 }
 
 pub(crate) fn load(db: &Connection, project: &str, reference: &Reference) -> Result<Value> {
@@ -39,16 +44,30 @@ pub(crate) fn load(db: &Connection, project: &str, reference: &Reference) -> Res
         }
     });
     ensure!(
-        crate::object_task_types::valid_id(&reference.run_id)
-            && crate::object_task_types::valid_id(&reference.frame_id),
+        valid_reference(reference),
         "INVALID_PREVIEW_FRAME_REFERENCE"
     );
-    let saved = tasks::read::<Vec<Value>>(db, "objectPreviewFrames", &reference.run_id)?
-        .context("PREVIEW_SAVED_NOT_FOUND")?;
-    let item = saved
+    let item = read_archive(db, reference)?
         .into_iter()
         .find(|item| item["id"] == reference.frame_id)
         .context("PREVIEW_SAVED_NOT_FOUND")?;
+    verify_item(db, project, reference, &item)?;
+    Ok(item)
+}
+
+fn valid_reference(reference: &Reference) -> bool {
+    crate::object_task_types::valid_id(&reference.run_id)
+        && crate::object_task_types::valid_id(&reference.frame_id)
+}
+
+fn read_archive(db: &Connection, reference: &Reference) -> Result<Vec<Value>> {
+    #[cfg(test)]
+    list_tests::observe_archive_row();
+    tasks::read::<Vec<Value>>(db, "objectPreviewFrames", &reference.run_id)?
+        .context("PREVIEW_SAVED_NOT_FOUND")
+}
+
+fn verify_item(db: &Connection, project: &str, reference: &Reference, item: &Value) -> Result<()> {
     let run = tasks::read::<Value>(db, "validationRun", &reference.run_id)?
         .context("PREVIEW_RUN_NOT_FOUND")?;
     let target = &item["source"]["target"];
@@ -69,12 +88,12 @@ pub(crate) fn load(db: &Connection, project: &str, reference: &Reference) -> Res
         target["sha256"].is_string() && run["snapshot"][path] == target["sha256"],
         "PREVIEW_SOURCE_HASH_MISMATCH"
     );
-    crate::validation::preview_frames::validate_saved(&item)?;
+    crate::validation::preview_frames::validate_saved(item)?;
     ensure!(
         item.get("selection").is_some(),
         "PREVIEW_FEEDBACK_SELECTION_REQUIRED"
     );
-    Ok(item)
+    Ok(())
 }
 
 pub fn list(runtime: &ProjectRuntime, project: &str, publication: &str) -> Result<Vec<Value>> {
@@ -100,9 +119,19 @@ pub fn list_exact(
         if let Some(reference) = reference {
             return Ok(vec![resolve(db, project, object, version, reference)?]);
         }
-        // Select only references before decoding PNGs; never materialize all archived images.
-        let mut query = db.prepare(
-            "SELECT json_extract(frame.value, '$.runId'), json_extract(frame.value, '$.id')
+        list_available(db, project, object, version)
+    })
+}
+
+fn list_available(
+    db: &Connection,
+    project: &str,
+    object: &str,
+    version: &str,
+) -> Result<Vec<Value>> {
+    // Select only references before decoding PNGs.
+    let mut query = db.prepare(
+        "SELECT json_extract(frame.value, '$.runId'), json_extract(frame.value, '$.id')
              FROM entities AS archive, json_each(archive.value) AS frame
              WHERE archive.kind = 'objectPreviewFrames'
                AND json_extract(frame.value, '$.source.target.projectId') = ?
@@ -111,22 +140,76 @@ pub fn list_exact(
                AND json_type(frame.value, '$.selection') = 'object'
              ORDER BY json_extract(frame.value, '$.savedAt') DESC,
                       json_extract(frame.value, '$.id') DESC LIMIT 8",
-        )?;
-        let references = query
-            .query_map(params![project, object, version], |row| {
-                Ok(Reference {
-                    run_id: row.get(0)?,
-                    frame_id: row.get(1)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut result = vec![];
-        for reference in references {
-            result.push(resolve(db, project, object, version, &reference)?);
+    )?;
+    let references = query
+        .query_map(params![project, object, version], |row| {
+            Ok(Reference {
+                run_id: row.get(0)?,
+                frame_id: row.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut result = Vec::new();
+    let mut remaining = references.as_slice();
+    while let Some(first) = remaining.first() {
+        let count = remaining
+            .iter()
+            .take_while(|reference| reference.run_id == first.run_id)
+            .count();
+        let (group, rest) = remaining.split_at(count);
+        if group.len() == 1 {
+            result.push(resolve(db, project, object, version, first)?);
+        } else {
+            append_group(db, project, object, version, group, &mut result)?;
         }
-        Ok(result)
-    })
+        remaining = rest;
+    }
+    Ok(result)
 }
+
+// The caller holds one SQLite transaction. Keep only one archive at a time
+// and authenticate each selected frame in the original query order.
+fn append_group(
+    db: &Connection,
+    project: &str,
+    object: &str,
+    version: &str,
+    references: &[Reference],
+    result: &mut Vec<Value>,
+) -> Result<()> {
+    let first = &references[0];
+    ensure!(valid_reference(first), "INVALID_PREVIEW_FRAME_REFERENCE");
+    let mut archive = read_archive(db, first)?;
+    archive.retain(|item| references.iter().any(|r| item["id"] == r.frame_id));
+    for (index, reference) in references.iter().enumerate() {
+        ensure!(
+            valid_reference(reference),
+            "INVALID_PREVIEW_FRAME_REFERENCE"
+        );
+        let entry = archive
+            .iter_mut()
+            .find(|item| item["id"] == reference.frame_id)
+            .context("PREVIEW_SAVED_NOT_FOUND")?;
+        // When a legacy archive repeats a reference, keep its first match
+        // until the last request for it. Other entries can move out directly.
+        let item = if references[index + 1..]
+            .iter()
+            .any(|later| later.frame_id == reference.frame_id)
+        {
+            entry.clone()
+        } else {
+            std::mem::take(entry)
+        };
+        verify_item(db, project, reference, &item)?;
+        verify_target(&item, object, version)?;
+        result.push(item);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "object_publication_frame_list_tests.rs"]
+mod list_tests;
 
 #[cfg(test)]
 thread_local! {

@@ -17,6 +17,7 @@ func seconds() -> float:
 
 
 func references(step: Dictionary) -> Array:
+	const MAX_RUNTIME_REFERENCE_NODES := 500
 	var result: Array = spec.references.duplicate(true)
 	result.append_array(step.get("references", []))
 	var scene := owner_node.get_tree().current_scene
@@ -32,10 +33,10 @@ func references(step: Dictionary) -> Array:
 			}
 		)
 	var queue: Array[Node] = [scene]
-	var count := 0
-	while not queue.is_empty() and count < 500:
-		var node: Node = queue.pop_front()
-		count += 1
+	var cursor := 0
+	while cursor < queue.size():
+		var node: Node = queue[cursor]
+		cursor += 1
 		var script: Script = node.get_script()
 		if script != null and not script.resource_path.is_empty():
 			result.append(
@@ -46,7 +47,12 @@ func references(step: Dictionary) -> Array:
 					"source": "runtime"
 				}
 			)
-		queue.append_array(node.get_children())
+		# Keep just the reachable prefix of the old breadth-first order. The
+		# remaining children could not be visited before the same node limit.
+		var slots := MAX_RUNTIME_REFERENCE_NODES - queue.size()
+		if slots > 0:
+			for child_index in mini(slots, node.get_child_count(false)):
+				queue.append(node.get_child(child_index, false))
 	return result
 
 

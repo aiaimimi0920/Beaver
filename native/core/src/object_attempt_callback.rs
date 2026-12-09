@@ -1,6 +1,8 @@
 //! Read-only model tools scoped by the host's live attempt lease.
 #[path = "object_attempt_feedback.rs"]
 mod feedback_image;
+#[path = "object_attempt_context_wire.rs"]
+mod wire;
 use crate::{
     object_attempt::{self, Attempt, Lease},
     object_attempt_file, object_run_baseline,
@@ -89,7 +91,13 @@ pub(crate) fn context(runtime: &ProjectRuntime, lease: &Lease) -> Result<Value> 
     if !references.is_empty() {
         value["fixedReferences"] = serde_json::to_value(references)?;
     }
+    wire::compact(record, &mut value)?;
     Ok(value)
+}
+
+#[cfg(test)]
+pub(crate) fn compact_followup_for_test(record: &Attempt, context: &mut Value) -> Result<()> {
+    wire::compact(record, context)
 }
 
 pub(crate) fn call(runtime: &ProjectRuntime, lease: &Lease, params: &Value) -> Result<Value> {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Project } from "../../shared/types";
 import type { ObjectAttemptCheckRequest } from "../../shared/object-attempt-checks";
 import { Icon } from "../Icon";
@@ -14,6 +14,9 @@ import { ObjectProductionTasks } from "./ObjectProductionTasks";
 import { ObjectTaskExecution } from "../object-tasks/object-task-execution";
 import { ObjectTaskExecutionDialog } from "../object-tasks/ObjectTaskExecutionDialog";
 import { call } from "../api";
+
+const CatalogGrid = memo(ObjectCatalogGrid);
+const CatalogDetails = memo(ObjectCatalogDetails);
 
 export function ObjectFrameworkWorkspace({
   project,
@@ -41,15 +44,27 @@ export function ObjectFrameworkWorkspace({
   const [selectedTask, setSelectedTask] = useState<string>();
   const [tasksOpen, setTasksOpen] = useState(false);
   const [execution, setExecution] = useState<ObjectTaskExecution | null>(null);
-  const selectObject = (id: string) => {
+  const selectObject = useCallback((id: string) => {
     setSelectedObject(id);
     setSelectedTask(undefined);
     setTasksOpen(true);
-  };
+  }, []);
+  const selectCatalogCard = useCallback(
+    (id: string) => {
+      selectObject(id);
+      setNotice(`已选择对象 ${id}`);
+    },
+    [selectObject],
+  );
   const [importTarget, setImportTarget] = useState<string>();
   const [generationTarget, setGenerationTarget] = useState<string>();
   const [catalogRevision, setCatalogRevision] = useState(0);
-  const catalog = useObjectCatalog(project?.id, search, catalogRevision);
+  const catalog = useObjectCatalog(
+    project?.id,
+    search,
+    catalogRevision,
+    !loading && page === "objects",
+  );
   const { state: taskQuery, refresh: refreshTasks } = useObjectTaskQuery(
     project?.id,
   );
@@ -97,19 +112,26 @@ export function ObjectFrameworkWorkspace({
   }, [initialCheck, project?.id, taskQuery, refreshTasks]);
   const taskCount =
     taskQuery.kind === "ready" ? taskQuery.snapshot.tasks.length : undefined;
-  const availableTags =
-    catalog.kind === "ready"
-      ? Array.from(
-          new Map(
-            catalog.objects
-              .flatMap((object) => object.tags)
-              .map((tag) => [tag.toLocaleLowerCase(), tag] as const),
-          ).values(),
-        ).sort((left, right) => left.localeCompare(right, "zh-Hans-CN"))
-      : [];
+  const searching = catalog.kind === "searching";
+  const visibleCatalog =
+    catalog.kind === "ready" || catalog.kind === "searching" ? catalog : null;
+  const visibleObjects = visibleCatalog?.objects;
+  const availableTags = useMemo(
+    () =>
+      visibleObjects
+        ? Array.from(
+            new Map(
+              visibleObjects
+                .flatMap((object) => object.tags)
+                .map((tag) => [tag.toLocaleLowerCase(), tag] as const),
+            ).values(),
+          ).sort((left, right) => left.localeCompare(right, "zh-Hans-CN"))
+        : [],
+    [visibleObjects],
+  );
   const selectedObjectRecord =
-    selectedObject && catalog.kind === "ready"
-      ? catalog.objects.find((object) => object.id === selectedObject)
+    selectedObject && visibleObjects
+      ? visibleObjects.find((object) => object.id === selectedObject)
       : undefined;
   const message = loading ? (
     <section className="op-framework-message" role="status">
@@ -129,6 +151,12 @@ export function ObjectFrameworkWorkspace({
     <section className="op-framework-message" role="alert">
       <h2>无法读取对象目录</h2>
       <p>{catalog.message}</p>
+      <button
+        type="button"
+        onClick={() => setCatalogRevision((value) => value + 1)}
+      >
+        重试读取对象目录
+      </button>
     </section>
   ) : null;
   return (
@@ -165,29 +193,35 @@ export function ObjectFrameworkWorkspace({
           <div className="op-main-content op-framework-content">
             <div className="op-framework-body">
               {message}
-              {page === "objects" && catalog.kind === "ready" && (
-                <div className="op-library-scroll">
-                  <ObjectCatalogGrid
-                    objects={catalog.objects}
+              {page === "objects" && visibleCatalog && (
+                <section
+                  className="op-library-scroll"
+                  aria-label="对象搜索结果"
+                  aria-busy={searching}
+                  inert={searching}
+                >
+                  <CatalogGrid
+                    objects={visibleCatalog.objects}
                     filter={filter}
-                    search={search}
+                    search={visibleCatalog.query}
                     tags={tags}
                     thumbnailSize={thumbnailSize}
                     selected={selectedObject}
-                    select={(id) => {
-                      selectObject(id);
-                      setNotice(`已选择对象 ${id}`);
-                    }}
+                    select={selectCatalogCard}
                   />
                   {selectedObjectRecord && project && (
-                    <ObjectCatalogDetails
+                    <CatalogDetails
+                      key={JSON.stringify([
+                        project.id,
+                        selectedObjectRecord.id,
+                      ])}
                       object={selectedObjectRecord}
-                      objects={catalog.objects}
+                      objects={visibleCatalog.objects}
                       currentProjectId={project.id}
                       select={selectObject}
                     />
                   )}
-                </div>
+                </section>
               )}
               {project && !loading && (page === "manufacture" || tasksOpen) && (
                 <div className="op-library-scroll">
@@ -282,7 +316,12 @@ export function ObjectFrameworkWorkspace({
               </button>
             </aside>
           </div>
-          <footer className="op-statusbar" aria-label="提示区域" />
+          <footer className="op-statusbar" aria-label="提示区域">
+            <span role="status">
+              {searching &&
+                "正在搜索对象… 搜索完成前保留上一批结果，暂不可操作。"}
+            </span>
+          </footer>
           {execution && (
             <ObjectTaskExecutionDialog
               session={execution}

@@ -32,18 +32,15 @@ export function ObjectCatalogDetails({
       candidate.projectId === currentProjectId &&
       candidate.parentObjectId === object.id,
   );
-  const [viewedVersionId, setViewedVersionId] = useState(
-    object.versions[object.versions.length - 1]?.versionId ?? "",
+  const [chosenVersionId, setChosenVersionId] = useState<string>();
+  const chosenVersion = object.versions.find(
+    (version) => version.versionId === chosenVersionId,
   );
-  const viewedVersion = object.versions.find(
-    (version) => version.versionId === viewedVersionId,
-  );
+  const viewedVersion = chosenVersion ?? object.versions.at(-1);
   useEffect(() => setThumbnailUnavailable(false), [object.thumbnailPath]);
   useEffect(() => {
-    setViewedVersionId(
-      object.versions[object.versions.length - 1]?.versionId ?? "",
-    );
-  }, [object.projectId, object.id, object.versions]);
+    if (chosenVersionId && !chosenVersion) setChosenVersionId(undefined);
+  }, [chosenVersionId, chosenVersion]);
   return (
     <section className="op-catalog-details" aria-label="对象详情">
       <div className="op-catalog-details-heading">
@@ -203,8 +200,8 @@ export function ObjectCatalogDetails({
                 <span>查看版本</span>
                 <select
                   aria-label="显示的对象版本"
-                  value={viewedVersionId}
-                  onChange={(event) => setViewedVersionId(event.target.value)}
+                  value={viewedVersion?.versionId ?? ""}
+                  onChange={(event) => setChosenVersionId(event.target.value)}
                 >
                   {object.versions.map((version) => (
                     <option key={version.versionId} value={version.versionId}>

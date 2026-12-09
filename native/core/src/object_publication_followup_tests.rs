@@ -9,6 +9,8 @@ use publication::followup::{self, Request};
 
 #[path = "object_publication_frame_tests.rs"]
 mod frames;
+#[path = "object_publication_followup_wire_tests.rs"]
+mod wire;
 
 fn input(op: &publication::Operation) -> Request {
     Request {

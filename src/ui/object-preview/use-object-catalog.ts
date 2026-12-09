@@ -1,51 +1,36 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { call } from "../api";
 import {
-  parseObjectCatalog,
-  type ObjectCatalogRecord,
-} from "../../shared/object-catalog";
+  catalogIdle,
+  catalogLoading,
+  ObjectCatalogSearch,
+  viewObjectCatalog,
+} from "./object-catalog-search";
 export type { ObjectCatalogRecord } from "../../shared/object-catalog";
 
-export type ObjectCatalogQuery =
-  | { kind: "loading" }
-  | { kind: "ready"; objects: ObjectCatalogRecord[] }
-  | { kind: "error"; message: string };
+const emptySubscribe = () => () => {};
+const loadingSnapshot = () => catalogLoading;
 
 export function useObjectCatalog(
   projectId: string | undefined,
   query: string,
   reload = 0,
+  enabled = true,
 ) {
-  const [state, setState] = useState<ObjectCatalogQuery>({ kind: "loading" });
+  const scope = useMemo(
+    () =>
+      enabled && projectId ? new ObjectCatalogSearch(projectId, call) : null,
+    [enabled, projectId, reload],
+  );
+  const search = query.trim();
+  const read = useSyncExternalStore(
+    scope?.subscribe ?? emptySubscribe,
+    scope?.getSnapshot ?? loadingSnapshot,
+    loadingSnapshot,
+  );
   useEffect(() => {
-    if (!projectId) {
-      setState({ kind: "ready", objects: [] });
-      return;
-    }
-    let active = true;
-    setState({ kind: "loading" });
-    call<unknown>("object.list", {
-      projectId,
-      query: query.trim() || undefined,
-    })
-      .then((value) => {
-        if (active)
-          setState({
-            kind: "ready",
-            objects: parseObjectCatalog(value, projectId),
-          });
-      })
-      .catch((error: unknown) => {
-        if (active) {
-          setState({
-            kind: "error",
-            message: error instanceof Error ? error.message : String(error),
-          });
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [projectId, query, reload]);
-  return state;
+    scope?.search(search);
+    return scope?.cancel;
+  }, [scope, search]);
+  return scope ? viewObjectCatalog(read, search) : catalogIdle;
 }

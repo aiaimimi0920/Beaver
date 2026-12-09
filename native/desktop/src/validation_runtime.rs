@@ -286,6 +286,12 @@ pub fn is_query(method: &str) -> bool {
     )
 }
 
+pub(crate) fn dispatch_change_effects(method: &str) -> bool {
+    // Service::cancel publishes its committed transition. A replay returns
+    // the same receipt without publishing another change.
+    method != "validation.run.cancel" && !is_query(method)
+}
+
 pub(crate) fn object_report(
     router: &beaver_core::project_storage_router::ProjectStorageRouter,
     input: &Value,

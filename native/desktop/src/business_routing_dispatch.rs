@@ -168,7 +168,7 @@ pub(crate) async fn call(
     if method.starts_with("validation.") {
         let backend = state.clone();
         let source = source.to_owned();
-        let changed = !crate::validation_runtime::is_query(&method);
+        let changed = crate::validation_runtime::dispatch_change_effects(&method);
         let result = tauri::async_runtime::spawn_blocking(move || {
             crate::validation_runtime::call(
                 &backend,
