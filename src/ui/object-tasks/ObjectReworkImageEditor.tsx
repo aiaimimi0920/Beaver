@@ -7,7 +7,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
-  normalizedRegion,
   objectReworkImageSchema,
   type ImageRegion,
   type ObjectReworkImage,
@@ -16,6 +15,11 @@ import type { ObjectCandidateReport } from "../../shared/object-candidate-review
 import type { ObjectAttemptFile } from "./object-attempt-file";
 import type { FeedbackImageDraft } from "./object-candidate-feedback-draft";
 import { RegionContextThumbnail } from "../object-preview/RegionContextThumbnail";
+import {
+  imagePointer,
+  paintDraftRegion,
+  PreviewRegionGesture,
+} from "../object-preview/preview-region-gesture";
 
 type Change = (image: ObjectReworkImage | undefined, pending: boolean) => void;
 type ImageSource = Pick<FeedbackImageDraft, "path" | "sha256">;
@@ -176,7 +180,37 @@ function RegionCanvas({
   const [size, setSize] = useState<{ width: number; height: number }>();
   const [regions, setRegions] = useState<ImageRegion[]>(initialRegions);
   const [error, setError] = useState("");
-  const start = useRef<{ x: number; y: number } | null>(null);
+  const draftRectangle = useRef<SVGRectElement>(null);
+  const [gesture] = useState(
+    () =>
+      new PreviewRegionGesture((region) =>
+        paintDraftRegion(draftRectangle.current, region),
+      ),
+  );
+  const scope = JSON.stringify([path, sha256]);
+  const writable = !!size && !error && !disabled && regions.length < 8;
+  useLayoutEffect(() => {
+    if (!writable) return;
+    const cancel = () => gesture.cancel();
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && cancel()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) cancel();
+    };
+    window.addEventListener("keydown", onEscape, true);
+    window.addEventListener("blur", cancel);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("keydown", onEscape, true);
+      window.removeEventListener("blur", cancel);
+      document.removeEventListener("visibilitychange", onVisibility);
+      cancel();
+    };
+  }, [gesture, scope, writable]);
   useEffect(() => {
     const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
     const source = URL.createObjectURL(
@@ -197,11 +231,11 @@ function RegionCanvas({
     onChange(result.success ? result.data : undefined, !result.success);
   }
   function point(event: React.PointerEvent<SVGSVGElement>) {
-    const rect = event.currentTarget.getBoundingClientRect();
-    return {
-      x: (event.clientX - rect.left) / rect.width,
-      y: (event.clientY - rect.top) / rect.height,
-    };
+    return imagePointer(
+      event.currentTarget.getBoundingClientRect(),
+      event.clientX,
+      event.clientY,
+    );
   }
   return (
     <div>
@@ -262,23 +296,50 @@ function RegionCanvas({
               width: "100%",
               height: "100%",
               touchAction: "none",
-              cursor: "crosshair",
+              cursor: writable ? "crosshair" : "default",
             }}
             onPointerDown={(event) => {
-              if (disabled || event.button !== 0 || regions.length >= 8) return;
-              start.current = point(event);
-              event.currentTarget.setPointerCapture(event.pointerId);
+              if (!writable || event.button !== 0 || !event.isPrimary) return;
+              const from = point(event);
+              if (!from) return;
+              const { currentTarget: element, pointerId: pointer } = event;
+              if (
+                !gesture.begin(pointer, scope, from, false, () => {
+                  if (element.hasPointerCapture(pointer))
+                    element.releasePointerCapture(pointer);
+                })
+              )
+                return;
+              try {
+                element.setPointerCapture(pointer);
+                event.preventDefault();
+              } catch {
+                gesture.cancel(pointer, scope);
+              }
             }}
-            onPointerCancel={() => {
-              start.current = null;
+            onPointerMove={(event) => {
+              if (!writable) return;
+              const { currentTarget, pointerId, clientX, clientY } = event;
+              gesture.move(pointerId, scope, () =>
+                imagePointer(
+                  currentTarget.getBoundingClientRect(),
+                  clientX,
+                  clientY,
+                ),
+              );
             }}
             onPointerUp={(event) => {
-              const from = start.current;
-              start.current = null;
-              if (!from || disabled) return;
-              const region = normalizedRegion(from, point(event));
+              const region = gesture.finish(
+                event.pointerId,
+                scope,
+                writable ? point(event) : null,
+              )?.region;
               if (region) update([...regions, region]);
             }}
+            onPointerCancel={(event) => gesture.cancel(event.pointerId, scope)}
+            onLostPointerCapture={(event) =>
+              gesture.cancel(event.pointerId, scope)
+            }
           >
             {regions.map((region, index) => (
               <g key={index}>
@@ -303,6 +364,18 @@ function RegionCanvas({
                 </text>
               </g>
             ))}
+            <rect
+              ref={draftRectangle}
+              data-region-draft=""
+              visibility="hidden"
+              aria-hidden="true"
+              pointerEvents="none"
+              fill="#ffcc0024"
+              stroke="#ffcc00"
+              strokeWidth="2"
+              strokeDasharray="6 4"
+              vectorEffect="non-scaling-stroke"
+            />
           </svg>
         )}
       </div>
@@ -343,7 +416,9 @@ function RegionCanvas({
           </li>
         ))}
       </ol>
-      {!regions.length && <p>请在图片上框选至少一个区域，或切回仅文字反馈。</p>}
+      {!regions.length && (
+        <p>拖动预览区域，松手确认，Esc 取消当前框；也可切回仅文字反馈。</p>
+      )}
     </div>
   );
 }

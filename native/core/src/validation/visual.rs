@@ -148,6 +148,7 @@ fn encode(
         ffmpeg,
         &[
             "-nostdin",
+            "-xerror",
             "-y",
             "-i",
             &source,
@@ -219,3 +220,7 @@ fn encode(
     fs::remove_file(sandbox.output.join("recording.avi"))?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "visual/encode_tests.rs"]
+mod encode_tests;

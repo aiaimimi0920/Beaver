@@ -6,6 +6,10 @@ use anyhow::{bail, Context as _, Result};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
+#[path = "asset_agent_notice.rs"]
+mod notice;
+pub(crate) use notice::FeedbackNoticeWatch;
+
 #[derive(Clone)]
 pub struct Context {
     pub store: Arc<Mutex<Store>>,
@@ -29,14 +33,7 @@ impl Context {
 
     pub fn pending_notice(&self) -> Result<Option<String>> {
         let state = self.read()?;
-        Ok(asset_task::eligible(&state)
-            .filter(|f| {
-                matches!(
-                    f.status.as_str(),
-                    "received" | "delivering" | "pendingVerification"
-                )
-            })
-            .map(|f| f.id.clone()))
+        Ok(notice_id(&state).map(str::to_owned))
     }
 
     pub fn uncertain(&self, reason: &str) -> Result<()> {
@@ -225,6 +222,17 @@ impl Context {
         }
         Ok(())
     }
+}
+
+fn notice_id(state: &asset_task::State) -> Option<&str> {
+    asset_task::eligible(state)
+        .filter(|feedback| {
+            matches!(
+                feedback.status.as_str(),
+                "received" | "delivering" | "pendingVerification"
+            )
+        })
+        .map(|feedback| feedback.id.as_str())
 }
 
 #[cfg(test)]

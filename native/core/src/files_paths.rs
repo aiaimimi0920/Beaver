@@ -59,6 +59,12 @@ pub fn safe_path(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(checked_path(root, relative, &mut |path| fs::symlink_metadata(path))?.0)
 }
 
+/// Metadata for displaying an existing asset, not a handle for later file I/O.
+pub(crate) fn checked_asset_metadata(root: &Path, relative: &str) -> Result<Metadata> {
+    let (_, metadata) = checked_path(root, relative, &mut |path| fs::symlink_metadata(path))?;
+    Ok(metadata?)
+}
+
 pub(crate) fn excluded_snapshot_name(name: &str) -> bool {
     [
         ".git",

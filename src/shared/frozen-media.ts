@@ -14,7 +14,13 @@ export function frozenMediaSchemas(byteLimit: number) {
     }),
     z.strictObject({
       kind: z.literal("audio"),
-      mime: z.enum(["audio/wav", "audio/mpeg", "audio/ogg", "audio/flac"]),
+      mime: z.enum([
+        "audio/wav",
+        "audio/mpeg",
+        "audio/mp4",
+        "audio/ogg",
+        "audio/flac",
+      ]),
       base64: encoded,
     }),
   ] as const;

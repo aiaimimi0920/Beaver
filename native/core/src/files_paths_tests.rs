@@ -1,6 +1,88 @@
-use super::{list_files, safe_path, walk_files};
+use super::{checked_asset_metadata, list_files, safe_path, walk_files};
 use anyhow::Result;
-use std::{fs, io, path::Path};
+use serde_json::json;
+use std::{
+    fs, io,
+    path::Path,
+    time::{Duration, UNIX_EPOCH},
+};
+
+#[test]
+fn asset_listing_preserves_order_kind_length_and_fresh_mtime() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    for dir in ["assets", ".godot", "exports"] {
+        fs::create_dir(root.join(dir))?;
+    }
+    let stamp = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let put = |relative, contents: &str, time| -> io::Result<()> {
+        let path = root.join(relative);
+        fs::write(&path, contents)?;
+        fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(time)
+    };
+    for (relative, contents) in [
+        ("readme.md", "notes"),
+        ("assets/track.MP3", "music"),
+        ("assets/face.GLB", "mesh"),
+        ("asset.bin", "data"),
+        (".godot/cache", "not an asset"),
+        ("exports/result.png", "also excluded"),
+    ] {
+        put(relative, contents, stamp)?;
+    }
+    assert_eq!(
+        list_files(root)?,
+        [
+            "asset.bin",
+            "assets/face.GLB",
+            "assets/track.MP3",
+            "readme.md"
+        ]
+    );
+    let changed = stamp + Duration::from_secs(120);
+    put("assets/track.MP3", "longer music", changed)?;
+    let fresh = checked_asset_metadata(root, "assets/track.MP3")?;
+    assert_eq!((fresh.len(), fresh.modified()?), (12, changed));
+    assert_eq!(
+        crate::documents::assets(root)?,
+        [
+            json!({"path":"asset.bin","bytes":4,"kind":"other","modifiedAt":"2023-11-14T22:13:20.000Z"}),
+            json!({"path":"assets/face.GLB","bytes":4,"kind":"model","modifiedAt":"2023-11-14T22:13:20.000Z"}),
+            json!({"path":"assets/track.MP3","bytes":12,"kind":"audio","modifiedAt":"2023-11-14T22:15:20.000Z"}),
+            json!({"path":"readme.md","bytes":5,"kind":"text","modifiedAt":"2023-11-14T22:13:20.000Z"}),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn asset_metadata_keeps_missing_root_leaf_and_invalid_path_errors() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let absent_root = root.join("missing");
+    for (base, relative) in [
+        (root, "gone"),
+        (root, "missing/gone"),
+        (absent_root.as_path(), "leaf"),
+    ] {
+        let before = safe_path(base, relative).and_then(|path| Ok(fs::metadata(path)?));
+        let old = before.unwrap_err();
+        let new = checked_asset_metadata(base, relative).unwrap_err();
+        let old = old.downcast_ref::<io::Error>().unwrap();
+        let new = new.downcast_ref::<io::Error>().unwrap();
+        assert_eq!(new.kind(), io::ErrorKind::NotFound);
+        assert_eq!(new.raw_os_error(), old.raw_os_error());
+    }
+    for relative in ["", "a/../b", "/leaf", "C:/leaf", "a//b", "a\\b"] {
+        let old = safe_path(root, relative).unwrap_err();
+        let new = checked_asset_metadata(root, relative).unwrap_err();
+        assert_eq!(new.to_string(), old.to_string());
+    }
+    Ok(())
+}
 
 #[test]
 fn snapshot_walk_checks_one_fresh_leaf_per_listed_entry() -> Result<()> {
@@ -89,9 +171,20 @@ fn snapshot_walk_rejects_reparse_leaves_and_reparse_ancestors() -> Result<()> {
     link_directory(&path, &target)?;
     let listing = list_files(&root);
     let nested = safe_path(&root, "alias/mesh.bin");
+    let asset_list = crate::documents::assets(&root);
+    let asset_leaf = checked_asset_metadata(&root, "alias");
+    let asset_nested = checked_asset_metadata(&root, "alias/mesh.bin");
     unlink_directory(&path)?;
-    assert!(listing.is_err());
-    assert!(nested.is_err());
+    let refused = listing.unwrap_err().to_string();
+    assert!(refused.contains("符号链接或目录联接"));
+    for error in [
+        nested.unwrap_err(),
+        asset_list.unwrap_err(),
+        asset_leaf.unwrap_err(),
+        asset_nested.unwrap_err(),
+    ] {
+        assert_eq!(error.to_string(), refused);
+    }
     assert_eq!(fs::read_to_string(target.join("mesh.bin"))?, "fixture");
     Ok(())
 }

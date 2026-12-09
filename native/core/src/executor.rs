@@ -304,6 +304,7 @@ impl Execution {
         let mut last_health = Instant::now();
         let mut recovery_attempts = 0;
         let mut notices = std::collections::HashSet::new();
+        let mut feedback = asset.map(asset_agent::FeedbackNoticeWatch::new);
         let deadline = if self.max_minutes > 0 {
             Instant::now().checked_add(Duration::from_secs(self.max_minutes.saturating_mul(60)))
         } else {
@@ -322,8 +323,8 @@ impl Execution {
                         interrupt(rpc, &thread_id, &turn_id).await;
                         return Ok(Outcome::AwaitingInput);
                     }
-                    if let Some(asset) = asset {
-                        if let Some(id) = asset.pending_notice().map_err(|e|e.to_string())? {
+                    if let Some(feedback) = &mut feedback {
+                        if let Some(id) = feedback.pending().map_err(|e|e.to_string())? {
                             if notices.insert(id.clone()) {
                                 let notice = format!("Asset feedback {id} is queued. At the next safe Blender boundary call beaver_asset_task poll, inspect its image, analyze impact, and process serially. Do not interrupt an unfinished scene mutation.");
                                 match stage(rpc.request("turn/steer", json!({"threadId":thread_id,"expectedTurnId":turn_id,"input":[{"type":"text","text":notice,"text_elements":[]}]})), controls).await {
@@ -417,6 +418,7 @@ impl Execution {
                                         self.end_work_turn()?;
                                         if let Some(asset) = asset { asset.uncertain("Connection failed after possible mutation; verify before replaying relative edits.").map_err(|e|e.to_string())?; }
                                         notices.clear();
+                                        feedback = asset.map(asset_agent::FeedbackNoticeWatch::new);
                                         recovery_attempts += 1;
                                         health.retry();
                                         health.next_turn();

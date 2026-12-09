@@ -4,12 +4,13 @@ import { Dialog, Field } from "./components";
 import { useNotify } from "./Notifications";
 import { errorMessage } from "./notification-state";
 import { ReleaseStatus } from "./validation/ReleaseStatus";
-import type { ReleaseCheck } from "./validation/types";
 import {
-  perform,
-  useValidationMutation,
-  useValidationQuery,
-} from "./validation/useValidation";
+  lastReleaseCheck,
+  useFormalReleaseRead,
+} from "./validation/formal-release-read";
+import { perform, useValidationMutation } from "./validation/useValidation";
+
+const noPreviousCandidateRefresh = () => {};
 
 export function ExportGameDialog({
   projectId,
@@ -36,22 +37,27 @@ export function ExportGameDialog({
     initialReleaseId ? "formal" : "internal",
   );
   const [releaseId, setReleaseId] = useState(initialReleaseId);
-  const {
-    data: check,
-    error,
-    refresh,
-  } = useValidationQuery<ReleaseCheck>(
-    "validation.release.get",
-    releaseId ? { projectId, releaseCheckId: releaseId } : null,
-    (value) =>
-      value.items?.some((item) =>
-        ["queued", "preparing", "running"].includes(item.status),
-      ) ?? false,
+  const locked = purpose === "formal" && Boolean(releaseId);
+  const { state: candidate, refresh } = useFormalReleaseRead(
+    projectId,
+    locked ? releaseId : undefined,
   );
-  const { mutate, busy: mutating } = useValidationMutation(projectId, refresh);
+  const check = candidate.kind === "ready" ? candidate.check : undefined;
+  const last = lastReleaseCheck(candidate);
+  // Starting a new candidate returns its ID. Its own read replaces the old one.
+  const { mutate, busy: mutating } = useValidationMutation(
+    projectId,
+    noPreviousCandidateRefresh,
+  );
   const working = busy || mutating;
   const native = "__TAURI__" in window;
-  const exportPreset = purpose === "formal" && check ? check.preset : preset;
+  const exportPreset = locked ? (last?.preset ?? "") : preset;
+  const canStart =
+    !working && !loading && Boolean(exportPreset) && (!locked || !!check);
+  const canExport =
+    !working &&
+    Boolean(exportPreset && destination.trim()) &&
+    (purpose === "internal" || Boolean(check?.ready && !check.integrityError));
   useEffect(() => {
     let alive = true;
     void call<string[]>("game.presets", { id: projectId })
@@ -126,7 +132,7 @@ export function ExportGameDialog({
           导出当前项目供内部验证，不要求画面与代码全部通过；产物记录为内部导出，不代表正式验收。
         </p>
       )}
-      {!loading && !presets.length && !(purpose === "formal" && check) && (
+      {!loading && !presets.length && !locked && (
         <div className="warning-box">
           项目没有导出预设。请给 Codex 发出“配置当前系统的导出预设”任务。
         </div>
@@ -134,10 +140,17 @@ export function ExportGameDialog({
       <Field label="导出预设">
         <select
           value={exportPreset}
-          disabled={working || loading || (purpose === "formal" && !!releaseId)}
+          disabled={working || loading || locked}
           onChange={(e) => setPreset(e.target.value)}
         >
-          {loading && <option value="">正在读取…</option>}
+          {locked && !last && (
+            <option value="">
+              {candidate.kind === "error"
+                ? "固定预设尚未核验"
+                : "正在读取固定预设…"}
+            </option>
+          )}
+          {!locked && loading && <option value="">正在读取…</option>}
           {exportPreset && !presets.includes(exportPreset) && (
             <option>{exportPreset}</option>
           )}
@@ -153,14 +166,15 @@ export function ExportGameDialog({
           </p>
           <div className="validation-toolbar">
             <button
-              disabled={working || loading || !exportPreset}
-              onClick={() =>
-                perform(
-                  mutate<{ id: string }>("validation.release.start", {
-                    preset: exportPreset,
-                  }).then((value) => setReleaseId(value.id)),
-                )
-              }
+              disabled={!canStart}
+              onClick={() => {
+                if (canStart)
+                  perform(
+                    mutate<{ id: string }>("validation.release.start", {
+                      preset: exportPreset,
+                    }).then((value) => setReleaseId(value.id)),
+                  );
+              }}
             >
               {releaseId
                 ? "以当前项目建立新候选并重新诊断"
@@ -170,7 +184,7 @@ export function ExportGameDialog({
               <button
                 disabled={working}
                 onClick={() => {
-                  setPreset(exportPreset);
+                  if (last) setPreset(last.preset);
                   setReleaseId(undefined);
                 }}
               >
@@ -179,9 +193,19 @@ export function ExportGameDialog({
             )}
             {releaseId && <button onClick={refresh}>刷新诊断</button>}
           </div>
-          {error && <p className="validation-error">{error}</p>}
-          {releaseId && !check && !error && (
+          {candidate.kind === "error" && (
+            <p className="validation-error" role="alert">
+              {candidate.message} 请刷新诊断，或明确选择其他导出预设。
+            </p>
+          )}
+          {locked && candidate.kind === "reading" && (
             <p role="status">正在读取固定候选…</p>
+          )}
+          {last && !check && (
+            <p className="muted">
+              上次候选：{last.preset} · <code>{last.snapshotId}</code>
+              。仅供参考， 本次尚未核验，不能导出或按此预设重建。
+            </p>
           )}
           {check && (
             <ReleaseStatus
@@ -236,13 +260,9 @@ export function ExportGameDialog({
         </button>
         <button
           className="primary"
-          disabled={
-            working ||
-            !exportPreset ||
-            !destination ||
-            (purpose === "formal" && !check?.ready)
-          }
-          onClick={() =>
+          disabled={!canExport}
+          onClick={() => {
+            if (!canExport) return;
             void run(async () => {
               const result = await call<{ path: string }>("game.export", {
                 id: projectId,
@@ -262,8 +282,8 @@ export function ExportGameDialog({
                 text: `${purpose === "formal" ? "正式游戏" : "内部验证"}导出完成：${result.path}`,
               });
               close();
-            })
-          }
+            });
+          }}
         >
           {purpose === "formal" ? "导出已检查的固定候选" : "生成内部验证程序"}
         </button>

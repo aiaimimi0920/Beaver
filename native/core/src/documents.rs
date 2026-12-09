@@ -1,5 +1,5 @@
 use crate::{
-    files::{list_files, safe_path, Files},
+    files::{checked_asset_metadata, list_files, safe_path, Files},
     journal::{Journal, OperationKind},
     store::Store,
 };
@@ -56,7 +56,7 @@ pub fn text(root: &Path, relative: &str) -> Result<String> {
 pub fn assets(root: &Path) -> Result<Vec<Value>> {
     let mut result = Vec::new();
     for relative in list_files(root)? {
-        let stat = fs::metadata(safe_path(root, &relative)?)?;
+        let stat = checked_asset_metadata(root, &relative)?;
         let extension = Path::new(&relative)
             .extension()
             .and_then(|s| s.to_str())

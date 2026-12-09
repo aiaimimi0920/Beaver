@@ -3,6 +3,7 @@ import test from "node:test";
 import type { ImageRegion } from "../src/shared/object-rework-image";
 import {
   imagePointer,
+  paintDraftRegion,
   PreviewRegionGesture,
 } from "../src/ui/object-preview/preview-region-gesture";
 
@@ -132,4 +133,38 @@ test("a zero-area drag or vanished surface submits no rectangle", () => {
   f.begin();
   assert.equal(f.gesture.finish(1, frame, null), null);
   assert.equal(f.released(), 2);
+});
+
+test("the temporary PNG outline uses the committed coordinate space but stays hidden after cancellation", () => {
+  const attrs = new Map<string, string>([["visibility", "hidden"]]);
+  const element = {
+    setAttribute: (name: string, value: string) => attrs.set(name, value),
+  } as unknown as SVGRectElement;
+  const queue: (() => void)[] = [];
+  const gesture = new PreviewRegionGesture(
+    (region) => paintDraftRegion(element, region),
+    (paint) => {
+      queue.push(paint);
+      return () => {};
+    },
+  );
+  const pngScope = "review:png-sha-A";
+  assert(gesture.begin(1, pngScope, from, false, () => {}));
+  gesture.move(1, pngScope, () => to);
+  queue.shift()!();
+  assert.deepEqual(
+    new Map(attrs),
+    new Map([
+      ["visibility", "visible"],
+      ["x", "250"],
+      ["y", "125"],
+      ["width", "500"],
+      ["height", "625"],
+    ]),
+  );
+  gesture.move(1, pngScope, () => ({ x: 0, y: 0 }));
+  assert(gesture.cancel());
+  queue.shift()!(); // A stale paint after Escape or a different image SHA.
+  assert.equal(attrs.get("visibility"), "hidden");
+  assert.equal(gesture.finish(1, pngScope, to), null);
 });
