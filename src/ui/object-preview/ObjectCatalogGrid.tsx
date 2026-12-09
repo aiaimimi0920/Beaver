@@ -54,10 +54,16 @@ function searchableText(object: ObjectCatalogRecord) {
     .toLocaleLowerCase();
 }
 
-function ObjectThumbnail({ object }: { object: ObjectCatalogRecord }) {
+function ObjectThumbnail({
+  object,
+  source,
+}: {
+  object: ObjectCatalogRecord;
+  source: string | null;
+}) {
   const [unavailable, setUnavailable] = useState(false);
   const path = object.thumbnailPath;
-  if (!path) {
+  if (!path || !source) {
     return (
       <div className="op-object-cover-placeholder">
         <Icon name="assets" />
@@ -77,7 +83,7 @@ function ObjectThumbnail({ object }: { object: ObjectCatalogRecord }) {
   return (
     <div className="op-object-thumbnail">
       <img
-        src={assetUrl(object.projectId, path, String(object.revision))}
+        src={source}
         alt={`${object.name} 缩略图`}
         loading="lazy"
         onError={() => setUnavailable(true)}
@@ -134,6 +140,15 @@ export function ObjectCatalogGrid({
     >
       {visible.map((object) => {
         const type = typeOf(object);
+        const frozen = catalogSceneTarget(object);
+        const source =
+          !frozen && object.thumbnailPath
+            ? assetUrl(
+                object.projectId,
+                object.thumbnailPath,
+                String(object.revision),
+              )
+            : null;
         return (
           <button
             type="button"
@@ -144,13 +159,14 @@ export function ObjectCatalogGrid({
             onClick={() => select(object.id)}
           >
             <div className="op-object-cover">
-              {catalogSceneTarget(object) ? (
+              {frozen ? (
                 <FrozenCatalogThumbnail
-                  key={JSON.stringify(catalogSceneTarget(object))}
+                  key={JSON.stringify(frozen)}
                   object={object}
                 />
               ) : (
-                <ObjectThumbnail key={object.thumbnailPath} object={object} />
+                // A missing live cover belongs to this resource revision only.
+                <ObjectThumbnail key={source} object={object} source={source} />
               )}
             </div>
             <strong>{object.name}</strong>

@@ -134,11 +134,7 @@ pub(crate) fn call(runtime: &ProjectRuntime, lease: &Lease, params: &Value) -> R
             let binding = feedback_image::resolve(runtime, record)?
                 .context("OBJECT_FEEDBACK_IMAGE_UNAVAILABLE")?;
             let mut result = if let Some(file) = binding.file() {
-                let response = object_attempt_file::read(runtime, file)?;
-                match binding.required_png_size() {
-                    Some(size) => image::feedback_png_result(response, size)?,
-                    None => image::result(response)?,
-                }
+                image::read(runtime, file, binding.required_png_size())?
             } else {
                 image::archived(
                     binding
@@ -171,7 +167,7 @@ pub(crate) fn call(runtime: &ProjectRuntime, lease: &Lease, params: &Value) -> R
                     && sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
                 "OBJECT_ATTEMPT_TOOL_FILE_INVALID"
             );
-            image::result(object_attempt_file::read(
+            image::read(
                 runtime,
                 &object_attempt_file::Request {
                     project_id: record.preparation.project_id.clone(),
@@ -181,7 +177,8 @@ pub(crate) fn call(runtime: &ProjectRuntime, lease: &Lease, params: &Value) -> R
                     path,
                     sha256,
                 },
-            )?)?
+                None,
+            )?
         }
     };
     // Blob IO runs outside the store lock. Do not deliver a result after cancellation.

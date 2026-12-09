@@ -175,10 +175,46 @@ func save_frame_png(image: Image, path: String, step: Dictionary, suffix: String
 	sample_png.reset()
 	return image.save_png(path) == OK
 
+static func root_has_native_modal(window: Window) -> bool:
+	var ids := DisplayServer.get_window_list()
+	# With additional native windows a transient may follow focus rather than
+	# its scene-tree parent. Do not guess which window owns that dialog.
+	if ids.size() != 2:
+		return false
+	var root_id := window.get_window_id()
+	if (
+		not ids.has(root_id)
+		or instance_from_id(DisplayServer.window_get_attached_instance_id(root_id)) != window
+	):
+		return false
+	var modal_id := ids[1] if ids[0] == root_id else ids[0]
+	if modal_id == root_id:
+		return false
+	var modal := instance_from_id(DisplayServer.window_get_attached_instance_id(modal_id)) as Window
+	if (
+		modal == null
+		or modal.get_window_id() != modal_id
+		or not modal.is_inside_tree()
+		or not modal.visible
+		or modal.mode == Window.MODE_MINIMIZED
+		or modal.is_embedded()
+		or not modal.exclusive
+		or not modal.transient
+		or modal.transient_to_focused
+	):
+		return false
+	var parent := modal.get_parent()
+	return parent != null and parent.get_window() == window
+
 func capture(step: Dictionary, suffix: String) -> String:
 	last_record_committed = false
 	await RenderingServer.frame_post_draw
 	var window := owner_node.get_window()
+	# The root texture includes embedded windows, not separate native dialogs.
+	# Do not produce incomplete evidence for a visible root-owned modal.
+	if root_has_native_modal(window):
+		record.error = "主窗口的独立模态对话框不在截图中，请改用内嵌对话框后重试"
+		return record.error
 	var image := window.get_texture().get_image()
 	if image == null or image.is_empty():
 		record.error = "Renderer returned an empty image"

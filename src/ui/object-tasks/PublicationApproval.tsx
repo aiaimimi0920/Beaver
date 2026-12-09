@@ -4,10 +4,12 @@ import { ObjectPublicationFeedback } from "./ObjectPublicationFeedback";
 import { FinalRelocationEditor } from "./FinalRelocationEditor";
 import { matchesFinalRelocationReceipt } from "./final-relocation-draft";
 import type { FinalRelocation } from "../../shared/preview-feedback-relocation";
-import type {
-  PublicationDecision,
-  PublicationPreview,
+import {
+  publicationNoteBudget,
+  type PublicationDecision,
+  type PublicationPreview,
 } from "../../shared/object-publication";
+import { PublicationNoteField } from "./PublicationNoteField";
 export function PublicationApproval({
   session,
   preview,
@@ -40,13 +42,18 @@ export function PublicationApproval({
   );
   const setDecisions = (next: typeof decisions) =>
     draft.edit({ decisions: next });
-  const complete = preview.feedback.every(
-    (item) =>
-      decisions[item.requestId]?.resolution &&
-      decisions[item.requestId]?.note.trim() &&
+  const finalNote = publicationNoteBudget(note);
+  const feedbackEdits = preview.feedback.map((item) => {
+    const decision = decisions[item.requestId] ?? { resolution: "", note: "" };
+    return { item, decision, budget: publicationNoteBudget(decision.note) };
+  });
+  const complete = feedbackEdits.every(
+    ({ item, decision, budget }) =>
+      decision.resolution &&
+      budget.valid &&
       (!item.relocationRequirement ||
         matchesFinalRelocationReceipt(
-          decisions[item.requestId]?.finalRelocation,
+          decision.finalRelocation,
           relocations[item.requestId],
         )),
   );
@@ -118,11 +125,7 @@ export function PublicationApproval({
             确认使用历史或空基线成果替换当前接受版本
           </label>
         )}
-        {preview.feedback.map((item) => {
-          const decision = decisions[item.requestId] ?? {
-            resolution: "",
-            note: "",
-          };
+        {feedbackEdits.map(({ item, decision, budget }) => {
           return (
             <div key={item.requestId}>
               {item.relocationRequirement ? (
@@ -174,35 +177,30 @@ export function PublicationApproval({
                   )}
                 </select>
               </label>
-              <label>
-                处置说明
-                <textarea
-                  value={decision.note}
-                  onChange={(event) =>
-                    setDecisions({
-                      ...decisions,
-                      [item.requestId]: {
-                        ...decision,
-                        note: event.target.value,
-                      },
-                    })
-                  }
-                />
-              </label>
+              <PublicationNoteField
+                label="处置说明"
+                value={decision.note}
+                budget={budget}
+                change={(note) =>
+                  setDecisions({
+                    ...decisions,
+                    [item.requestId]: { ...decision, note },
+                  })
+                }
+              />
             </div>
           );
         })}
-        <label>
-          最终接受说明
-          <textarea
-            value={note}
-            onChange={(event) => draft.edit({ note: event.target.value })}
-          />
-        </label>
+        <PublicationNoteField
+          label="最终接受说明"
+          value={note}
+          budget={finalNote}
+          change={(note) => draft.edit({ note })}
+        />
         <button
           disabled={
             !files ||
-            !note.trim() ||
+            !finalNote.valid ||
             !complete ||
             !!saved.error ||
             (preview.replacementRequired && !replacement)

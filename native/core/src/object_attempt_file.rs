@@ -44,40 +44,45 @@ pub enum Content {
 }
 
 pub fn read(runtime: &ProjectRuntime, request: &Request) -> Result<Response> {
-    let member = read_checked_member(runtime, request)?;
-    let content = if let Some(bytes) = member.bytes {
-        match crate::frozen_media::classify(&request.path, &bytes) {
-            Some(crate::frozen_media::Media::Image { mime, base64 }) => {
-                Content::Image { mime, base64 }
-            }
-            Some(crate::frozen_media::Media::Audio { mime, base64 }) => {
-                Content::Audio { mime, base64 }
-            }
-            None => match String::from_utf8(bytes) {
-                Ok(text)
-                    if !text
-                        .chars()
-                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) =>
-                {
-                    Content::Text { text }
-                }
-                _ => Content::Binary,
-            },
-        }
-    } else {
-        Content::TooLarge
-    };
-    Ok(Response {
-        request: request.clone(),
-        byte_count: member.byte_count,
-        content,
-    })
+    Ok(read_checked_member(runtime, request)?.into_response(request))
 }
 
 pub(crate) struct CheckedMember {
-    byte_count: u64,
+    pub(crate) byte_count: u64,
     /// Owned bytes of the verified inline checkpoint; absent for large members.
     pub(crate) bytes: Option<Vec<u8>>,
+}
+
+impl CheckedMember {
+    pub(crate) fn into_response(self, request: &Request) -> Response {
+        let content = if let Some(bytes) = self.bytes {
+            match crate::frozen_media::classify(&request.path, &bytes) {
+                Some(crate::frozen_media::Media::Image { mime, base64 }) => {
+                    Content::Image { mime, base64 }
+                }
+                Some(crate::frozen_media::Media::Audio { mime, base64 }) => {
+                    Content::Audio { mime, base64 }
+                }
+                None => match String::from_utf8(bytes) {
+                    Ok(text)
+                        if !text
+                            .chars()
+                            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) =>
+                    {
+                        Content::Text { text }
+                    }
+                    _ => Content::Binary,
+                },
+            }
+        } else {
+            Content::TooLarge
+        };
+        Response {
+            request: request.clone(),
+            byte_count: self.byte_count,
+            content,
+        }
+    }
 }
 
 pub(crate) fn read_checked_member(

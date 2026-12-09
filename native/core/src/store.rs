@@ -72,14 +72,19 @@ impl Store {
         let mut statement = self
             .connection
             .prepare("SELECT id,value FROM entities WHERE kind=? ORDER BY rowid DESC")?;
-        let rows = statement.query_map([kind], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        rows.map(|row| {
-            let (id, json) = row?;
-            Ok((id, serde_json::from_str(&json)?))
-        })
-        .collect()
+        let mut rows = statement.query([kind])?;
+        let mut entities = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = row.get::<_, String>(0)?;
+            // Deserialize while the row's text is valid, before stepping again.
+            // Keep rusqlite's original column error for bad types or UTF-8.
+            let value = match row.get_ref(1)?.as_str() {
+                Ok(text) => serde_json::from_str(text)?,
+                Err(_) => serde_json::from_str(&row.get::<_, String>(1)?)?,
+            };
+            entities.push((id, value));
+        }
+        Ok(entities)
     }
 
     pub fn put<T: Serialize>(&self, kind: &str, id: &str, value: &T) -> Result<()> {
@@ -216,6 +221,85 @@ impl Store {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn entity_listing_preserves_owned_keys_order_and_typed_values() -> Result<()> {
+        #[derive(Debug, Deserialize, PartialEq, Serialize)]
+        #[serde(deny_unknown_fields)]
+        struct Checkpoint {
+            label: String,
+            revision: u64,
+        }
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(temp.path())?;
+        let first = Checkpoint {
+            label: "原场景".into(),
+            revision: 1,
+        };
+        let latest = Checkpoint {
+            label: "替换场景 🎨".into(),
+            revision: u64::MAX,
+        };
+        assert!(store.list_with_ids::<Checkpoint>("checkpoint")?.is_empty());
+        store.put("checkpoint", "z-first", &first)?;
+        store.put("checkpoint", "a-older-key", &latest)?;
+        assert_eq!(
+            store.list_with_ids::<Checkpoint>("checkpoint")?,
+            [("a-older-key".into(), latest), ("z-first".into(), first)]
+        );
+        store.put(
+            "checkpoint",
+            "z-first",
+            &json!({"label":"更新","revision":9}),
+        )?;
+        let values: Vec<Checkpoint> = store.list("checkpoint")?;
+        assert_eq!(values[0].revision, u64::MAX);
+        assert_eq!(values[1].label, "更新");
+        assert_eq!(values[1].revision, 9);
+        Ok(())
+    }
+
+    #[test]
+    fn entity_listing_keeps_column_errors_and_rejects_late_bad_json() -> Result<()> {
+        use rusqlite::{types::Type, Error};
+        use serde_json::error::Category;
+
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(temp.path())?;
+        store.connection.execute_batch(concat!(
+            "INSERT INTO entities VALUES('bad-key',X'aa',X'ff');",
+            "INSERT INTO entities VALUES('bad-value','one',X'ff');",
+            "INSERT INTO entities VALUES('bad-key-encoding',CAST(X'ff' AS TEXT),'[');",
+            "INSERT INTO entities VALUES('bad-value-encoding','one',CAST(X'ff' AS TEXT));",
+            "INSERT INTO entities VALUES('bad-json','old','[');",
+            "INSERT INTO entities VALUES('bad-json','recent','{}');"
+        ))?;
+
+        for (kind, index, column) in [("bad-key", 0, "id"), ("bad-value", 1, "value")] {
+            let error = store.list_with_ids::<Value>(kind).unwrap_err();
+            assert!(matches!(
+                error.downcast_ref::<Error>(),
+                Some(Error::InvalidColumnType(i, name, Type::Blob))
+                    if *i == index && name == column
+            ));
+        }
+        for (kind, index) in [("bad-key-encoding", 0), ("bad-value-encoding", 1)] {
+            let error = store.list::<Value>(kind).unwrap_err();
+            assert!(matches!(
+                error.downcast_ref::<Error>(),
+                Some(Error::Utf8Error(i, _)) if *i == index
+            ));
+        }
+        let error = store.list_with_ids::<Value>("bad-json").unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<serde_json::Error>()
+                .map(serde_json::Error::classify),
+            Some(Category::Eof)
+        );
+        assert!(store.list::<Value>("not-affected")?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn preserves_legacy_rows_and_unknown_fields() -> Result<()> {

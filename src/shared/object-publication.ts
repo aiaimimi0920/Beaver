@@ -14,13 +14,22 @@ export {
 const id = objectCandidateRequestSchema.shape.requestId;
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+export const publicationNoteByteLimit = 4_000;
+const noteEncoder = new TextEncoder();
+
+export function publicationNoteBudget(value: string) {
+  const bytes = noteEncoder.encode(value).byteLength;
+  return {
+    bytes,
+    over: bytes > publicationNoteByteLimit,
+    valid: bytes <= publicationNoteByteLimit && value.trim().length > 0,
+  };
+}
+
 const note = z
   .string()
   .min(1)
-  .refine(
-    (value) =>
-      value.trim().length > 0 && new TextEncoder().encode(value).length <= 4000,
-  );
+  .refine((value) => publicationNoteBudget(value).valid);
 export const publicationReviewSchema = z.strictObject({
   projectId: id,
   target: objectCandidateRequestSchema.shape.target,

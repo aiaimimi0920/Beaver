@@ -1,5 +1,5 @@
 use crate::{files::safe_path, preferences::valid_base};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{
     multipart::{Form, Part},
@@ -250,6 +250,18 @@ impl Media {
             bail!("Invalid media size (maximum 100 MB)");
         }
         let output = output.context("Output path required")?;
+        // The binary, base64 and download branches all converge before a WAV is written.
+        if matches!(capability, "speech" | "music")
+            && output
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"))
+        {
+            ensure!(
+                matches!(bytes.get(..4), Some(b"RIFF" | b"RIFX" | b"RF64" | b"BW64"))
+                    && bytes.get(8..12) == Some(b"WAVE"),
+                "AUDIO_OUTPUT_FORMAT_MISMATCH: a .wav output requires a WAV container. Correct the upstream format or choose the output extension for the actual audio. No file was written."
+            );
+        }
         let parent = output.parent().context("Invalid output directory")?;
         fs::create_dir_all(parent)?;
         let checked = safe_path(&self.root, input.output.as_deref().unwrap_or(""))?;

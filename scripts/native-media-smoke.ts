@@ -5,7 +5,28 @@ import http from "node:http";
 import readline from "node:readline";
 import { spawn } from "node:child_process";
 
+function pcmWav() {
+  const sampleRate = 8000;
+  const dataBytes = 800;
+  const wav = Buffer.alloc(44 + dataBytes);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + dataBytes, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(sampleRate, 24);
+  wav.writeUInt32LE(sampleRate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(dataBytes, 40);
+  return wav;
+}
+
 async function main() {
+  const wav = pcmWav();
+  const mismatched = Buffer.from("not a WAV container");
   const sourceExecutable = path.resolve(
     process.argv[2] ?? "target/debug/Beaver.exe",
   );
@@ -57,12 +78,21 @@ async function main() {
     }
     if (request.url?.endsWith("/audio/speech")) {
       response.writeHead(200, { "Content-Type": "audio/wav" });
-      response.end("RIFF-native-audio");
+      response.end(body.includes("speech-format-mismatch") ? mismatched : wav);
       return;
     }
     response.setHeader("Content-Type", "application/json");
     if (request.url?.endsWith("/responses")) {
       response.end(JSON.stringify({ output_text: "翻译完成" }));
+      return;
+    }
+    if (body.includes("music-wav-envelope")) {
+      const bytes = body.includes("music-wav-envelope-mismatch")
+        ? mismatched
+        : wav;
+      response.end(
+        JSON.stringify({ data: [{ b64_json: bytes.toString("base64") }] }),
+      );
       return;
     }
     if (body.includes("insecure-download")) {
@@ -172,8 +202,15 @@ async function main() {
     const list = (await rpc("tools/list")).result as {
       tools: { name: string }[];
     };
-    assert.equal(list.tools.length, 6);
-    assert(list.tools.some((tool) => tool.name === "beaver_workflow_run"));
+    assert.deepEqual(list.tools.map((tool) => tool.name).sort(), [
+      "beaver_check_code_structure",
+      "beaver_workflow_list",
+      "beaver_workflow_run",
+      "generate_image",
+      "generate_music",
+      "generate_speech",
+      "translate_text",
+    ]);
     const workflows = JSON.parse(await call("beaver_workflow_list", {})) as {
       workflows: { enabled: boolean }[];
     };
@@ -207,12 +244,40 @@ async function main() {
       prompt: "你好",
       output: "assets/voice.wav",
     });
-    assert.equal(
-      await fs.readFile(path.join(workspace, "assets/voice.wav"), "utf8"),
-      "RIFF-native-audio",
+    assert.deepEqual(
+      await fs.readFile(path.join(workspace, "assets/voice.wav")),
+      wav,
     );
-    assert.equal(JSON.parse(requests.at(-1)!.body).voice, "alloy");
-    checks.push("binary speech and default voice");
+    const speech = JSON.parse(requests.at(-1)!.body);
+    assert.equal(speech.voice, "alloy");
+    assert.equal(speech.response_format, "wav");
+    checks.push("binary WAV keeps exact PCM bytes and default voice");
+    await call("generate_music", {
+      prompt: "music-wav-envelope",
+      output: "assets/music.WAV",
+    });
+    assert.deepEqual(
+      await fs.readFile(path.join(workspace, "assets/music.WAV")),
+      wav,
+    );
+    checks.push("base64 WAV keeps exact bytes and case-insensitive extension");
+    const beforeMismatch = requests.length;
+    for (const [name, prompt, pathPrefix] of [
+      ["generate_speech", "speech-format-mismatch", "speech-mismatch"],
+      ["generate_music", "music-wav-envelope-mismatch", "music-mismatch"],
+    ] as const) {
+      const result = await call(
+        name,
+        { prompt, output: pathPrefix + "/voice.wav" },
+        true,
+      );
+      assert.match(result, /AUDIO_OUTPUT_FORMAT_MISMATCH/);
+      await assert.rejects(fs.access(path.join(workspace, pathPrefix)), {
+        code: "ENOENT",
+      });
+    }
+    assert.equal(requests.length, beforeMismatch + 2);
+    checks.push("wrong binary/base64 WAV rejected before any local write");
     await call("generate_music", {
       prompt: "music",
       output: "assets/music.bin",

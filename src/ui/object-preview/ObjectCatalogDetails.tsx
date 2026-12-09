@@ -5,6 +5,32 @@ import type { ObjectCatalogRecord } from "./use-object-catalog";
 import { readFrozenObjectVersion } from "../../shared/object-catalog";
 import { ObjectVersionFilePreview } from "./ObjectVersionFilePreview";
 
+function CatalogDetailsThumbnail({
+  path,
+  source,
+  name,
+}: {
+  path: string;
+  source: string;
+  name: string;
+}) {
+  const [unavailable, setUnavailable] = useState(false);
+  return (
+    <div className="op-catalog-thumbnail">
+      {unavailable ? (
+        <p role="status">缩略图不可用：{path}</p>
+      ) : (
+        <img
+          src={source}
+          alt={`${name} 缩略图`}
+          loading="lazy"
+          onError={() => setUnavailable(true)}
+        />
+      )}
+    </div>
+  );
+}
+
 export function ObjectCatalogDetails({
   object,
   objects,
@@ -18,7 +44,6 @@ export function ObjectCatalogDetails({
   filtered?: boolean;
   select: (id: string) => void;
 }) {
-  const [thumbnailUnavailable, setThumbnailUnavailable] = useState(false);
   const foreignReferences = object.references.filter(
     (reference) => reference.projectId !== currentProjectId,
   );
@@ -39,7 +64,10 @@ export function ObjectCatalogDetails({
     (version) => version.versionId === chosenVersionId,
   );
   const viewedVersion = chosenVersion ?? object.versions.at(-1);
-  useEffect(() => setThumbnailUnavailable(false), [object.thumbnailPath]);
+  const thumbnail = object.thumbnailPath;
+  const thumbnailSource = thumbnail
+    ? assetUrl(object.projectId, thumbnail, String(object.revision))
+    : null;
   useEffect(() => {
     if (chosenVersionId && !chosenVersion) setChosenVersionId(undefined);
   }, [chosenVersionId, chosenVersion]);
@@ -78,23 +106,13 @@ export function ObjectCatalogDetails({
               )}
             </li>
           </ul>
-          {object.thumbnailPath && (
-            <div className="op-catalog-thumbnail">
-              {thumbnailUnavailable ? (
-                <p role="status">缩略图不可用：{object.thumbnailPath}</p>
-              ) : (
-                <img
-                  src={assetUrl(
-                    object.projectId,
-                    object.thumbnailPath,
-                    String(object.revision),
-                  )}
-                  alt={`${object.name} 缩略图`}
-                  loading="lazy"
-                  onError={() => setThumbnailUnavailable(true)}
-                />
-              )}
-            </div>
+          {thumbnail && thumbnailSource && (
+            <CatalogDetailsThumbnail
+              key={thumbnailSource}
+              path={thumbnail}
+              source={thumbnailSource}
+              name={object.name}
+            />
           )}
         </section>
         <section aria-label="对象层级">
