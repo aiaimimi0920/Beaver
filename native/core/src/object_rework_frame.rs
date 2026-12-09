@@ -1,5 +1,5 @@
 //! Rework attachment authority follows validated resume receipts, including plain retries.
-use crate::{object_attempt::Attempt, project_runtime::ProjectRuntime};
+use crate::{object_attempt::Attempt, object_attempt_file, project_runtime::ProjectRuntime};
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
@@ -10,11 +10,51 @@ use std::collections::BTreeSet;
 pub(crate) struct Binding {
     rework_request_id: String,
     source_attempt_id: String,
-    preview_frame: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub relocation: Option<super::relocation::Resolved>,
-    #[serde(skip)]
-    pub data_url: String,
+    #[serde(flatten)]
+    source: ImageSource,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ImageSource {
+    Archive {
+        #[serde(rename = "previewFrame")]
+        preview_frame: Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        relocation: Option<super::relocation::Resolved>,
+        #[serde(skip)]
+        data_url: String,
+    },
+    Checkpoint {
+        image: super::image::Feedback,
+        #[serde(skip)]
+        file: object_attempt_file::Request,
+    },
+}
+
+impl Binding {
+    pub(crate) fn relocation(&self) -> Option<&super::relocation::Resolved> {
+        match &self.source {
+            ImageSource::Archive { relocation, .. } => relocation.as_ref(),
+            ImageSource::Checkpoint { .. } => None,
+        }
+    }
+
+    pub(crate) fn data_url(&self) -> Option<&str> {
+        match &self.source {
+            ImageSource::Archive { data_url, .. } => Some(data_url),
+            ImageSource::Checkpoint { .. } => None,
+        }
+    }
+
+    pub(crate) fn checkpoint(
+        &self,
+    ) -> Option<(&object_attempt_file::Request, &super::image::Feedback)> {
+        match &self.source {
+            ImageSource::Archive { .. } => None,
+            ImageSource::Checkpoint { file, image } => Some((file, image)),
+        }
+    }
 }
 
 pub(crate) fn resolve(runtime: &ProjectRuntime, attempt: &Attempt) -> Result<Option<Binding>> {
@@ -62,6 +102,17 @@ pub(crate) fn resolve(runtime: &ProjectRuntime, attempt: &Attempt) -> Result<Opt
                 .attempt
                 .context("OBJECT_ATTEMPT_NOT_FOUND")?;
             if let Some(approval) = saved.operation.request.rework {
+                if let Some(image) = approval.image {
+                    // The current retry input may have replaced this file. Only the
+                    // exact reviewed output in the validated receipt can supply it.
+                    image.require_source(&source)?;
+                    let file = image.file_request(runtime, &source);
+                    return Ok(Some(Binding {
+                        rework_request_id: id.clone(),
+                        source_attempt_id: source.id,
+                        source: ImageSource::Checkpoint { image, file },
+                    }));
+                }
                 let Some(reference) = approval.preview_frame else {
                     return Ok(None);
                 };
@@ -85,9 +136,11 @@ pub(crate) fn resolve(runtime: &ProjectRuntime, attempt: &Attempt) -> Result<Opt
                 return Ok(Some(Binding {
                     rework_request_id: id.clone(),
                     source_attempt_id: source.id,
-                    preview_frame: frame,
-                    data_url,
-                    relocation,
+                    source: ImageSource::Archive {
+                        preview_frame: frame,
+                        data_url,
+                        relocation,
+                    },
                 }));
             }
             if saved.operation.request.advance.is_some() {

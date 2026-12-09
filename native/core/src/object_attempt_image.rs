@@ -22,18 +22,25 @@ pub(super) fn archived(data_url: &str) -> Result<Value> {
 }
 
 pub(super) fn result(response: Response) -> Result<Value> {
-    let Content::Image { mime, base64 } = &response.content else {
-        return Ok(crate::asset_tool::text_result(serde_json::to_value(
-            response,
-        )?));
+    render(response, None)
+}
+
+pub(super) fn feedback_png_result(response: Response, size: (u32, u32)) -> Result<Value> {
+    render(response, Some(size))
+}
+
+fn render(response: Response, required_size: Option<(u32, u32)>) -> Result<Value> {
+    let base64 = match &response.content {
+        Content::Image { mime, base64 } if mime == "image/png" => base64,
+        _ => {
+            // Ordinary preview tools still report unsupported/large files as text.
+            // An approved checkpoint attachment must deliver the exact PNG or fail.
+            ensure!(required_size.is_none(), "OBJECT_REWORK_IMAGE_UNAVAILABLE");
+            return Ok(crate::asset_tool::text_result(serde_json::to_value(
+                response,
+            )?));
+        }
     };
-    // Only PNG has a bounded decoder in this host. Other preview formats retain
-    // their existing metadata response rather than claiming visual delivery.
-    if mime != "image/png" {
-        return Ok(crate::asset_tool::text_result(serde_json::to_value(
-            response,
-        )?));
-    }
     let bytes = base64::engine::general_purpose::STANDARD.decode(base64)?;
     let mut reader =
         image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
@@ -49,13 +56,22 @@ pub(super) fn result(response: Response) -> Result<Value> {
         u64::from(decoded.width()) * u64::from(decoded.height()) <= 16_777_216,
         "OBJECT_ATTEMPT_IMAGE_TOO_LARGE"
     );
+    ensure!(
+        required_size.is_none_or(|size| size == (decoded.width(), decoded.height())),
+        "OBJECT_REWORK_IMAGE_DIMENSIONS_MISMATCH"
+    );
+    let label = if required_size.is_some() {
+        "approved historical output"
+    } else {
+        "frozen input"
+    };
     Ok(json!({"success":true,"contentItems":[
         {"type":"inputText","text":json!({
             "request":response.request,"byteCount":response.byte_count,
-            "content":{"kind":"image","mime":mime,"width":decoded.width(),"height":decoded.height()},
-            "instruction":"Inspect the attached frozen input image. Feedback region numbers follow array order, with normalized top-left coordinates. Re-locate against current content before editing; image regions do not assert geometric hits."
+            "content":{"kind":"image","mime":"image/png","width":decoded.width(),"height":decoded.height()},
+            "instruction":format!("Inspect the attached {label} image. Feedback region numbers follow array order, with normalized top-left coordinates. Re-locate against current content before editing; image regions do not assert geometric hits.")
         }).to_string()},
-        {"type":"inputImage","imageUrl":format!("data:{mime};base64,{base64}")}
+        {"type":"inputImage","imageUrl":format!("data:image/png;base64,{base64}")}
     ]}))
 }
 

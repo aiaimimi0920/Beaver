@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { Dialog } from "../components";
 import { call } from "../api";
 import { browserDraftStorage } from "./object-import-draft";
@@ -22,7 +22,8 @@ export function ObjectGenerateDialog({
   const [session] = useState(
     () => new ObjectGenerationSession(projectId, call, browserDraftStorage),
   );
-  const { saved, busy, error } = useSyncExternalStore(
+  const nameField = useRef<HTMLInputElement>(null);
+  const { saved, busy, error, recovery } = useSyncExternalStore(
     session.subscribe,
     session.getSnapshot,
     session.getSnapshot,
@@ -49,6 +50,7 @@ export function ObjectGenerateDialog({
             <label className="op-field">
               对象名称（选填）
               <input
+                ref={nameField}
                 maxLength={256}
                 value={fields.name}
                 onChange={(event) => session.edit({ name: event.target.value })}
@@ -92,7 +94,39 @@ export function ObjectGenerateDialog({
             />
           </label>
         </fieldset>
-        {pending && <p>请求：{saved.id}。准备记录保留，重开后需手动重试。</p>}
+        {pending && !receipt && (
+          <section aria-label="旧生成请求">
+            <p>
+              请求：{saved.id}
+              。重试仍使用同一请求；如计划已更新，可先核对旧请求。
+            </p>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void session.reconcile()}
+            >
+              核对旧请求
+            </button>
+            {recovery.kind === "checking" && (
+              <p role="status">正在核对旧请求…</p>
+            )}
+            {"note" in recovery && <p role="status">{recovery.note}</p>}
+            {recovery.kind === "copy" && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  void session.editableCopy().then((copied) => {
+                    if (copied)
+                      requestAnimationFrame(() => nameField.current?.focus());
+                  });
+                }}
+              >
+                复制为可编辑草稿
+              </button>
+            )}
+          </section>
+        )}
         {error && <p role="alert">{error}</p>}
         {receipt && (
           <p role="status">

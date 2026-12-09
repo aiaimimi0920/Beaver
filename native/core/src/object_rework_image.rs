@@ -95,7 +95,11 @@ impl Feedback {
         )?)
     }
 
-    fn file_request(&self, runtime: &ProjectRuntime, attempt: &Attempt) -> file::Request {
+    pub(super) fn file_request(
+        &self,
+        runtime: &ProjectRuntime,
+        attempt: &Attempt,
+    ) -> file::Request {
         file::Request {
             project_id: runtime.project_id().into(),
             run_id: attempt.preparation.run.id.clone(),

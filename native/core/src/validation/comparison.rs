@@ -12,6 +12,9 @@ use std::path::Path;
 pub use super::confirmation::confirm;
 pub use super::evidence::validate as validate_evidence;
 
+const TILE_EDGE: u32 = 16;
+const MIN_TILE_MASKS: usize = 4;
+
 pub fn compare(files: &Files, store: &Store, run: &mut Run) -> Result<()> {
     let baseline = baseline_run(store, run)?;
     compare_with(files, run, baseline.as_ref())
@@ -121,7 +124,7 @@ fn compare_artifacts(
                 "基准画面证据",
                 old,
             )?;
-            similarity_pixels(&a, &b, masks)?
+            verified_similarity_pixels(&a, &b, masks)?
         } else {
             artifact(current_capture.verify(current), "当前画面证据", current)?;
             artifact(previous_capture.verify(old), "基准画面证据", old)?;
@@ -163,22 +166,77 @@ pub fn similarity(a: &Path, b: &Path, masks: &[[u32; 4]]) -> Result<(f64, f64)> 
 }
 
 fn similarity_pixels(a: &RgbImage, b: &RgbImage, masks: &[[u32; 4]]) -> Result<(f64, f64)> {
+    score_tiles(a, b, |_, _, _, _| {
+        move |px, py| {
+            masks
+                .iter()
+                .any(|[mx, my, w, h]| px >= *mx && px < mx + w && py >= *my && py < my + h)
+        }
+    })
+}
+
+fn verified_similarity_pixels(
+    a: &RgbImage,
+    b: &RgbImage,
+    masks: &[[u32; 4]],
+) -> Result<(f64, f64)> {
+    if masks.len() < MIN_TILE_MASKS {
+        return similarity_pixels(a, b, masks);
+    }
+    // The capture already validated this flow's masks and exact dimensions.
+    // A tile needs only 32 bytes of scratch data even for many rectangles.
+    score_tiles(a, b, |x, y, right, bottom| {
+        let rows = tile_rows(masks, x, y, right, bottom);
+        move |px, py| rows[(py - y) as usize] & (1u16 << (px - x)) != 0
+    })
+}
+
+fn tile_rows(
+    masks: &[[u32; 4]],
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+) -> [u16; TILE_EDGE as usize] {
+    let mut rows = [0u16; TILE_EDGE as usize];
+    for &[mx, my, width, height] in masks {
+        let x0 = left.max(mx);
+        let x1 = right.min(mx.saturating_add(width));
+        let y0 = top.max(my);
+        let y1 = bottom.min(my.saturating_add(height));
+        if x0 >= x1 || y0 >= y1 {
+            continue;
+        }
+        // Use u32 for the exclusive right edge, which can be exactly 16.
+        let bits = (((1u32 << (x1 - left)) - 1) ^ ((1u32 << (x0 - left)) - 1)) as u16;
+        for row in &mut rows[(y0 - top) as usize..(y1 - top) as usize] {
+            *row |= bits;
+        }
+    }
+    rows
+}
+
+fn score_tiles<Mask: Fn(u32, u32) -> bool>(
+    a: &RgbImage,
+    b: &RgbImage,
+    mask_for_tile: impl Fn(u32, u32, u32, u32) -> Mask,
+) -> Result<(f64, f64)> {
     if a.dimensions() != b.dimensions() {
         return Ok((0.0, 0.0));
     }
     let mut sum = 0.0;
     let mut count = 0usize;
     let mut worst: f64 = 1.0;
-    for y in (0..a.height()).step_by(16) {
-        for x in (0..a.width()).step_by(16) {
+    for y in (0..a.height()).step_by(TILE_EDGE as usize) {
+        for x in (0..a.width()).step_by(TILE_EDGE as usize) {
+            let bottom = (y + TILE_EDGE).min(a.height());
+            let right = (x + TILE_EDGE).min(a.width());
+            let masked = mask_for_tile(x, y, right, bottom);
             let mut tile_sum = 0.0;
             let mut tile_count = 0;
-            for py in y..(y + 16).min(a.height()) {
-                for px in x..(x + 16).min(a.width()) {
-                    if masks
-                        .iter()
-                        .any(|[mx, my, w, h]| px >= *mx && px < mx + w && py >= *my && py < my + h)
-                    {
+            for py in y..bottom {
+                for px in x..right {
+                    if masked(px, py) {
                         continue;
                     }
                     let delta: f64 = a

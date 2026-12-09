@@ -26,7 +26,7 @@ enum Request {
 
 pub(crate) fn definition() -> Value {
     json!({"type":"function","name":TOOL,
-    "description":"Inspect capabilities, frozen task context, or a frozen input file for this attempt only. Read-only; never accepts, publishes, starts tools or advances stages. Use path and sha256 from context.input for inputFile. If context.feedbackImage is present, call feedbackImage without file arguments to inspect the historical PNG bound to this follow-up. Valid PNG files return an actual image plus source metadata; inspect that image when applying image-region feedback.",
+    "description":"Inspect capabilities, frozen task context, or a frozen input file for this attempt only. Read-only; never accepts, publishes, starts tools or advances stages. Use path and sha256 from context.input for inputFile. If context.feedbackImage is present, call feedbackImage without file arguments to inspect the approved PNG bound to this task. Valid PNG files return an actual image plus source metadata; inspect that image when applying image-region feedback.",
     "inputSchema":{"type":"object","additionalProperties":false,"required":["operation"],
         "properties":{
             "operation":{"type":"string","enum":["capabilities","context","inputFile","feedbackImage"]},
@@ -126,7 +126,11 @@ pub(crate) fn call(runtime: &ProjectRuntime, lease: &Lease, params: &Value) -> R
             let binding = feedback_image::resolve(runtime, record)?
                 .context("OBJECT_FEEDBACK_IMAGE_UNAVAILABLE")?;
             let mut result = if let Some(file) = binding.file() {
-                image::result(object_attempt_file::read(runtime, file)?)?
+                let response = object_attempt_file::read(runtime, file)?;
+                match binding.required_png_size() {
+                    Some(size) => image::feedback_png_result(response, size)?,
+                    None => image::result(response)?,
+                }
             } else {
                 image::archived(
                     binding

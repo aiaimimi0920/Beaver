@@ -75,10 +75,119 @@ fn tile_and_mask_metrics_keep_the_exact_legacy_formula() -> Result<()> {
     Ok(())
 }
 
+const MANY_MASKS: [[u32; 4]; 5] = [
+    [0, 0, 16, 16],
+    [8, 8, 16, 16],
+    [16, 0, 8, 11],
+    [63, 63, 1, 1],
+    [24, 17, 8, 7],
+];
+
+#[test]
+fn tiled_masks_match_the_legacy_pixels_at_half_open_and_partial_tile_edges() -> Result<()> {
+    let a = RgbImage::from_fn(35, 31, |x, y| image::Rgb([x as u8, y as u8, 210]));
+    let b = RgbImage::from_fn(35, 31, |x, y| image::Rgb([x as u8, 220, (x + y) as u8]));
+    let clipped = [
+        [0, 0, 16, 16],
+        [12, 5, 22, 14],
+        [17, 14, 13, 13],
+        [34, 30, 1, 1],
+    ];
+    for masks in [&[][..], &clipped[..1], &clipped[..3], &clipped] {
+        let expected = similarity_pixels(&a, &b, masks)?;
+        let actual = verified_similarity_pixels(&a, &b, masks)?;
+        assert_eq!(actual.0.to_bits(), expected.0.to_bits());
+        assert_eq!(actual.1.to_bits(), expected.1.to_bits());
+    }
+    let full = [
+        [0, 0, 16, 31],
+        [16, 0, 16, 31],
+        [32, 0, 2, 31],
+        [34, 0, 1, 31],
+    ];
+    assert_eq!(
+        verified_similarity_pixels(&a, &b, &full)
+            .unwrap_err()
+            .to_string(),
+        similarity_pixels(&a, &b, &full).unwrap_err().to_string()
+    );
+    assert_eq!(
+        verified_similarity_pixels(&a, &RgbImage::new(1, 1), &clipped)?,
+        (0.0, 0.0)
+    );
+    Ok(())
+}
+
+#[test]
+fn verified_many_mask_png_comparison_keeps_the_exact_score_and_gate() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    let mut flow = fixture.flow()?;
+    flow.definition.config.masks = MANY_MASKS.to_vec();
+    let initial = fixture.visual(&flow)?;
+    let baseline = approve(&mut fixture, &initial)?;
+    let mut run = fixture.visual(&flow)?;
+    let path = evidence_file(&fixture, &run, &run.evidence[0])?;
+    let previous = evidence_file(&fixture, &baseline.1, &baseline.1.evidence[0])?;
+    let good = image::ImageBuffer::from_fn(64, 64, |x, y| {
+        if x < 16 && y < 16 {
+            image::Rgba([65535u16, 0, 50000, 10000])
+        } else {
+            image::Rgba([8224u16, 16448, 24672, 65535])
+        }
+    });
+    let mut changed = good.clone();
+    for y in 32..48 {
+        for x in 32..48 {
+            changed.put_pixel(x, y, image::Rgba([65535u16, 0, 50000, 10000]));
+        }
+    }
+    for (image, expected_verdict, expected_pass) in
+        [(good, "autoPassed", true), (changed, "needsReview", false)]
+    {
+        image.save(&path)?;
+        run.evidence[0].sha256 = crate::files::file_hash(&path)?.unwrap();
+        let expected = similarity(&path, &previous, &MANY_MASKS)?;
+        compare_with(&fixture.files, &mut run, Some(&baseline))?;
+        let item = &run.judgments.last().unwrap()["findings"][0];
+        assert_eq!(
+            item["score"].as_f64().unwrap().to_bits(),
+            expected.0.to_bits()
+        );
+        assert_eq!(
+            item["worstTile"].as_f64().unwrap().to_bits(),
+            expected.1.to_bits()
+        );
+        assert_eq!(item["passed"], expected_pass);
+        assert_eq!(run.verdict, expected_verdict);
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_many_mask_flows_still_fail_before_a_comparison_judgment() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    let flow = fixture.flow()?;
+    let mut run = fixture.visual(&flow)?;
+    for (invalid, hint) in [
+        ([u32::MAX, 0, 1, 1], "Invalid comparison mask"),
+        ([63, 0, 2, 1], "Invalid comparison mask"),
+        ([0, 0, 64, 32], "Comparison masks must leave"),
+    ] {
+        let masks = &mut run.flow.as_mut().unwrap().definition.config.masks;
+        *masks = MANY_MASKS.to_vec();
+        masks[0] = invalid;
+        let error = compare_with(&fixture.files, &mut run, None).unwrap_err();
+        assert!(error.to_string().contains(hint), "{error:#}");
+        assert!(run.judgments.is_empty());
+    }
+    Ok(())
+}
+
 #[test]
 fn replaced_current_or_baseline_pixels_never_produce_a_judgment() -> Result<()> {
     let mut fixture = Fixture::new()?;
-    let flow = fixture.flow()?;
+    let mut flow = fixture.flow()?;
+    flow.definition.config.masks = MANY_MASKS.to_vec();
     let initial = fixture.visual(&flow)?;
     let baseline = approve(&mut fixture, &initial)?;
     let mut run = fixture.visual(&flow)?;

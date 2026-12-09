@@ -67,7 +67,7 @@ impl ProjectStorageRouter {
         host.put("project", project_id, &project)?;
         // The registry lock prevents new runtime references after the close precheck.
         projects.close(project_id)?;
-        index.retain(|_, owner| owner != project_id);
+        index.remove_projects(|owner| owner == project_id);
         Ok(project)
     }
 }

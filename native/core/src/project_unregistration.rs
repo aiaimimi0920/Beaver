@@ -26,7 +26,7 @@ impl ProjectStorageRouter {
         host.remove("project", project_id)?;
         let draining = projects.close(project_id).is_err();
         if !draining {
-            index.retain(|_, owner| owner != project_id);
+            index.remove_projects(|owner| owner == project_id);
         }
         Ok(json!({"id":project_id,"path":path,"draining":draining}))
     }

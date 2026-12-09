@@ -11,6 +11,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+use task_index::{Revision, TaskIndex};
 
 #[path = "project_derivation_registration.rs"]
 mod derivation_registration;
@@ -18,13 +19,20 @@ mod derivation_registration;
 mod object_source;
 #[path = "project_reassociation.rs"]
 mod reassociation;
+#[path = "project_task_index.rs"]
+mod task_index;
+#[cfg(test)]
+#[path = "project_task_index_tests.rs"]
+mod task_index_tests;
 #[path = "project_unregistration.rs"]
 mod unregistration;
 
 pub struct ProjectStorageRouter {
     host: Arc<Mutex<Store>>,
     projects: Mutex<ProjectStores>,
-    task_projects: Mutex<BTreeMap<String, String>>,
+    task_projects: Mutex<TaskIndex>,
+    #[cfg(test)]
+    route_rows_read: std::sync::atomic::AtomicUsize,
 }
 
 impl ProjectStorageRouter {
@@ -32,7 +40,9 @@ impl ProjectStorageRouter {
         Self {
             host,
             projects: Mutex::new(ProjectStores::default()),
-            task_projects: Mutex::new(BTreeMap::new()),
+            task_projects: Mutex::new(TaskIndex::default()),
+            #[cfg(test)]
+            route_rows_read: Default::default(),
         }
     }
 
@@ -87,29 +97,10 @@ impl ProjectStorageRouter {
                 return Err(error);
             }
         }
-        let tasks = match self.read_tasks(&runtime) {
-            Ok(tasks) => tasks,
-            Err(error) => {
-                cleanup_failed_open(&mut projects, project_id, runtime, was_open);
-                return Err(error);
-            }
-        };
-        let mut index = match self.task_projects.lock() {
-            Ok(index) => index,
-            Err(_) => {
-                cleanup_failed_open(&mut projects, project_id, runtime, was_open);
-                bail!("任务路由锁不可用");
-            }
-        };
-        for task_id in tasks.keys() {
-            if index.get(task_id).is_some_and(|owner| owner != project_id) {
-                drop(index);
-                cleanup_failed_open(&mut projects, project_id, runtime, was_open);
-                bail!("任务 ID 同时归属于多个项目：{task_id}");
-            }
+        if let Err(error) = self.refresh_task_index(&runtime, was_open) {
+            cleanup_failed_open(&mut projects, project_id, runtime, was_open);
+            return Err(error);
         }
-        index.retain(|_, owner| owner != project_id);
-        index.extend(tasks);
         Ok(runtime)
     }
 
@@ -217,7 +208,7 @@ impl ProjectStorageRouter {
                 Err(_) => result.retained.push(project_id),
             }
         }
-        index.retain(|_, owner| !result.closed.contains(owner));
+        index.remove_projects(|owner| result.closed.iter().any(|id| id == owner));
         Ok(result)
     }
 
@@ -271,11 +262,7 @@ impl ProjectStorageRouter {
             .task_projects
             .lock()
             .map_err(|_| anyhow::anyhow!("任务路由锁不可用"))?;
-        if let Some(owner) = index.get(task_id) {
-            ensure!(owner == project_id, "任务 ID 同时归属于多个项目：{task_id}");
-        }
-        index.insert(task_id.to_owned(), project_id.to_owned());
-        Ok(())
+        index.insert_unverified(task_id, project_id)
     }
 
     pub fn close(&self, project_id: &str) -> Result<()> {
@@ -286,7 +273,7 @@ impl ProjectStorageRouter {
         self.task_projects
             .lock()
             .map_err(|_| anyhow::anyhow!("任务路由锁不可用"))?
-            .retain(|_, owner| owner != project_id);
+            .remove_projects(|owner| owner == project_id);
         Ok(())
     }
 
@@ -358,13 +345,47 @@ impl ProjectStorageRouter {
         }
     }
 
-    fn read_tasks(&self, runtime: &ProjectRuntime) -> Result<BTreeMap<String, String>> {
+    fn refresh_task_index(&self, runtime: &ProjectRuntime, already_open: bool) -> Result<()> {
+        if already_open {
+            let store_handle = runtime.store();
+            let current = {
+                let store = store_handle
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("项目数据库锁不可用"))?;
+                Revision::sample(&store_handle, &store)
+            };
+            // Keep the Store and index locks disjoint, as for a full refresh.
+            if let Some(current) = current {
+                let index = self
+                    .task_projects
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("任务路由锁不可用"))?;
+                if index.is_current(runtime.project_id(), &current) {
+                    return Ok(());
+                }
+            }
+        }
+        let (tasks, checked_revision) = self.read_tasks(runtime)?;
+        self.task_projects
+            .lock()
+            .map_err(|_| anyhow::anyhow!("任务路由锁不可用"))?
+            .replace_checked(runtime.project_id(), tasks, checked_revision)
+    }
+
+    fn read_tasks(
+        &self,
+        runtime: &ProjectRuntime,
+    ) -> Result<(BTreeMap<String, String>, Option<Revision>)> {
         let store_handle = runtime.store();
         let store = store_handle
             .lock()
             .map_err(|_| anyhow::anyhow!("项目数据库锁不可用"))?;
+        let before = Revision::sample(&store_handle, &store);
         let mut tasks = BTreeMap::new();
         for (key, task) in store.list_with_ids::<Value>("task")? {
+            #[cfg(test)]
+            self.route_rows_read
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let task_id = task["id"].as_str().context("任务实体缺少有效 ID")?;
             ensure!(key == task_id, "任务实体 key 与内部 ID 不一致：{key}");
             validate_task(task_id, runtime.project_id(), &task)?;
@@ -375,7 +396,10 @@ impl ProjectStorageRouter {
                 "任务 ID 重复：{task_id}"
             );
         }
-        Ok(tasks)
+        let checked_revision = before.filter(|before| {
+            Revision::sample(&store_handle, &store).is_some_and(|after| before.matches(&after))
+        });
+        Ok((tasks, checked_revision))
     }
 }
 

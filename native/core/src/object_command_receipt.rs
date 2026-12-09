@@ -26,9 +26,9 @@ pub struct CommandResult {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Receipt {
-    pub(crate) input_digest: String,
-    pub(crate) result: CommandResult,
+pub(crate) struct Receipt<D = String, R = CommandResult> {
+    pub(crate) input_digest: D,
+    pub(crate) result: R,
 }
 
 pub(crate) struct Command {
@@ -133,12 +133,18 @@ impl Command {
             params![
                 KIND,
                 self.key,
+                // Borrow the growing version history; replay still reads the
+                // same schema into the owned Receipt type.
                 serde_json::to_string(&Receipt {
-                    input_digest: self.input_digest.clone(),
-                    result: result.clone(),
+                    input_digest: self.input_digest.as_str(),
+                    result: &result,
                 })?
             ],
         )?;
         Ok(result)
     }
 }
+
+#[cfg(test)]
+#[path = "object_command_receipt_tests.rs"]
+mod tests;
