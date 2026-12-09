@@ -41,10 +41,36 @@ pub struct IdentityMap {
     pub groups: BTreeMap<String, String>,
 }
 
+// The journal reconstructs materialization paths from this receipt, including
+// after the source goes offline. Never reinterpret an older receipt's layout.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum FileLayout {
+    #[default]
+    PerSelectionV1,
+    SiblingFilesV2,
+}
+
+impl FileLayout {
+    fn legacy(&self) -> bool {
+        *self == Self::PerSelectionV1
+    }
+
+    fn request_digest(self, request: &Request) -> Result<String> {
+        if self.legacy() {
+            object_import_snapshot::digest(request)
+        } else {
+            object_import_snapshot::digest(&(self, request))
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Preparation {
     pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "FileLayout::legacy")]
+    pub(crate) layout_version: FileLayout,
     pub preparation_id: String,
     pub request_id: String,
     pub request_digest: String,
@@ -61,13 +87,12 @@ pub fn prepare(target: &Mutex<Store>, request: &Request) -> Result<Preparation> 
         "file-import-{}",
         object_import_snapshot::digest(&(1, &request.target_project_id, &request.request_id))?
     );
-    let request_digest = object_import_snapshot::digest(request)?;
     {
         let store = target
             .lock()
             .map_err(|_| anyhow::anyhow!("项目数据库锁不可用"))?;
         validate_target(&store, &request.target_project_id)?;
-        if let Some(receipt) = replay(&store, &preparation_id, &request_digest)? {
+        if let Some(receipt) = replay(&store, &preparation_id, request)? {
             return Ok(receipt);
         }
     }
@@ -85,11 +110,13 @@ pub fn prepare(target: &Mutex<Store>, request: &Request) -> Result<Preparation> 
         "IMPORT_SOURCE_CHANGED: inspect again"
     );
     let identity_map = identities(request, &request.snapshot)?;
+    let layout_version = FileLayout::SiblingFilesV2;
     let prepared = Preparation {
         schema_version: 1,
+        layout_version,
         preparation_id,
         request_id: request.request_id.clone(),
-        request_digest,
+        request_digest: layout_version.request_digest(request)?,
         target_project_id: request.target_project_id.clone(),
         source: request.snapshot.clone(),
         groups: request.groups.clone(),
@@ -100,7 +127,7 @@ pub fn prepare(target: &Mutex<Store>, request: &Request) -> Result<Preparation> 
         .lock()
         .map_err(|_| anyhow::anyhow!("项目数据库锁不可用"))?;
     validate_target(&store, &request.target_project_id)?;
-    persist(&mut store, prepared)
+    persist(&mut store, prepared, request)
 }
 
 fn validate_request(request: &Request) -> Result<()> {
@@ -226,7 +253,7 @@ fn validate_receipt(receipt: &Preparation, id: &str) -> Result<()> {
         id == format!(
             "file-import-{}",
             object_import_snapshot::digest(&(1, &request.target_project_id, &request.request_id))?
-        ) && receipt.request_digest == object_import_snapshot::digest(&request)?
+        ) && receipt.request_digest == receipt.layout_version.request_digest(&request)?
             && receipt.source.digest
                 == object_import_snapshot::digest(&(
                     &receipt.source.source,
@@ -238,19 +265,22 @@ fn validate_receipt(receipt: &Preparation, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn replay(store: &Store, id: &str, digest: &str) -> Result<Option<Preparation>> {
+fn replay(store: &Store, id: &str, request: &Request) -> Result<Option<Preparation>> {
     let receipt = read(&store.connection, id)?;
     if let Some(receipt) = &receipt {
-        ensure!(receipt.request_digest == digest, "IMPORT_REQUEST_CONFLICT");
+        ensure!(
+            receipt.request_digest == receipt.layout_version.request_digest(request)?,
+            "IMPORT_REQUEST_CONFLICT"
+        );
     }
     Ok(receipt)
 }
 
-fn persist(store: &mut Store, receipt: Preparation) -> Result<Preparation> {
+fn persist(store: &mut Store, receipt: Preparation, request: &Request) -> Result<Preparation> {
     store.transaction(|connection| {
         if let Some(existing) = read(connection, &receipt.preparation_id)? {
             ensure!(
-                existing.request_digest == receipt.request_digest,
+                existing.request_digest == existing.layout_version.request_digest(request)?,
                 "IMPORT_REQUEST_CONFLICT"
             );
             return Ok(existing);
@@ -391,6 +421,7 @@ mod tests {
         let original = serde_json::to_value(&receipt)?;
         for pointer in [
             "/schemaVersion",
+            "/layoutVersion",
             "/preparationId",
             "/requestDigest",
             "/targetProjectId",
@@ -401,6 +432,7 @@ mod tests {
             let mut invalid = original.clone();
             *invalid.pointer_mut(pointer).unwrap() = match pointer {
                 "/schemaVersion" => serde_json::json!(2),
+                "/layoutVersion" => serde_json::json!("perSelectionV1"),
                 "/readyToCommit" => serde_json::json!(true),
                 "/identityMap/files" => serde_json::json!({}),
                 _ => serde_json::json!("tampered"),

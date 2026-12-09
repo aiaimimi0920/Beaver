@@ -14,6 +14,9 @@ mod plan;
 mod source;
 use source::Source;
 #[cfg(test)]
+#[path = "object_file_import_layout_tests.rs"]
+mod layout_tests;
+#[cfg(test)]
 #[path = "object_project_import_tests.rs"]
 mod project_tests;
 #[cfg(test)]
