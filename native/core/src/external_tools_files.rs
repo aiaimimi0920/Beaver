@@ -92,12 +92,16 @@ pub(super) fn expected(value: &Value) -> Result<Option<String>> {
     Ok(Some(hash.into()))
 }
 
-pub(super) fn verify(root: &Path, output: &Output) -> Result<PathBuf> {
+fn writable_path(root: &Path, output: &Output) -> Result<PathBuf> {
     ensure!(
         !output.path.eq_ignore_ascii_case("beaver.runtime.json"),
         "The host-owned workflow runtime configuration is read-only"
     );
-    let path = path(root, &output.path)?;
+    path(root, &output.path)
+}
+
+pub(super) fn verify(root: &Path, output: &Output) -> Result<PathBuf> {
+    let path = writable_path(root, output)?;
     ensure!(
         crate::files::file_hash_limited(&path, Some(ASSET_LIMIT))?
             == expected(&output.expected_sha256)?,
@@ -107,15 +111,34 @@ pub(super) fn verify(root: &Path, output: &Output) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub(super) fn publish(root: &Path, output: &Output, source: &Path) -> Result<Value> {
-    let target = verify(root, output)?;
+fn check_staged_source(source: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(source)?;
     ensure!(
         metadata.is_file() && !crate::files::linked(&metadata) && metadata.len() <= ASSET_LIMIT,
         "Invalid or oversized staged output"
     );
+    Ok(())
+}
+
+pub(super) fn publish(root: &Path, output: &Output, source: &Path) -> Result<Value> {
+    let creating = output.expected_sha256.is_null();
+    let target = if creating {
+        verify(root, output)?
+    } else {
+        writable_path(root, output)?
+    };
+    if let Err(error) = check_staged_source(source) {
+        // A destination refusal still takes precedence over a bad staged file.
+        if !creating {
+            verify(root, output)?;
+        }
+        return Err(error);
+    }
     let parent = target.parent().context("Missing output parent")?;
-    fs::create_dir_all(parent)?;
+    if creating {
+        fs::create_dir_all(parent)?;
+    }
+    // In both modes, commit to copying only after a fresh exact comparison.
     let target = verify(root, output)?;
     let mut temp = tempfile::Builder::new()
         .prefix(".beaver-write-")
@@ -128,7 +151,7 @@ pub(super) fn publish(root: &Path, output: &Output, source: &Path) -> Result<Val
     temp.as_file().sync_all()?;
     let hash = crate::files::file_hash_limited(temp.path(), Some(ASSET_LIMIT))?;
     verify(root, output)?;
-    if output.expected_sha256.is_null() {
+    if creating {
         temp.persist_noclobber(&target)
             .map_err(|error| error.error)?;
     } else {
@@ -196,3 +219,7 @@ pub(super) fn write(
     );
     publish(&context.workspace, &output, temp.path())
 }
+
+#[cfg(test)]
+#[path = "external_tools_publish_tests.rs"]
+mod publish_tests;

@@ -208,15 +208,38 @@ pub fn list(runtime: &ProjectRuntime, project: &str, attempt_id: &str) -> Result
         .lock()
         .map_err(|_| anyhow::anyhow!("candidate store lock poisoned"))?;
     crate::object_attempt_view::read(&store.connection, project, attempt_id)?;
-    let mut reports = Vec::new();
-    for (id, saved) in store.list_with_ids::<Stored>(KIND)? {
-        if saved.report.request.target.attempt_id == attempt_id {
-            ensure!(
-                id == saved.report.request.request_id && saved.report.request.project_id == project,
-                "OBJECT_CANDIDATE_REPORT_MISMATCH"
-            );
-            reports.push(checked(saved)?);
+    read_selected_reports(&store.connection, project, attempt_id)
+}
+
+fn read_selected_reports(
+    connection: &Connection,
+    project: &str,
+    attempt_id: &str,
+) -> Result<Vec<Report>> {
+    let selected = {
+        let mut statement =
+            connection.prepare("SELECT id,value FROM entities WHERE kind=? ORDER BY rowid DESC")?;
+        let rows = statement.query_map([KIND], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut selected = Vec::new();
+        // Preserve typed decoding of every row before checking selected reports.
+        for row in rows {
+            let (id, json) = row?;
+            let saved: Stored = serde_json::from_str(&json)?;
+            if saved.report.request.target.attempt_id == attempt_id {
+                selected.push((id, saved));
+            }
         }
+        selected
+    };
+    let mut reports = Vec::new();
+    for (id, saved) in selected {
+        ensure!(
+            id == saved.report.request.request_id && saved.report.request.project_id == project,
+            "OBJECT_CANDIDATE_REPORT_MISMATCH"
+        );
+        reports.push(checked(saved)?);
     }
     reports.sort_by(|a, b| {
         a.time
@@ -286,3 +309,7 @@ pub(crate) fn visit_for_review(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "object_candidate_history_tests.rs"]
+mod history_tests;

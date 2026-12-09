@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PreviewPick, PreviewRectangle } from "../../shared/preview-pick";
-import {
-  normalizedRegion,
-  type ImageRegion,
-} from "../../shared/object-rework-image";
+import type { ImageRegion } from "../../shared/object-rework-image";
 import type { PreviewSelection } from "../../shared/preview-selection";
 import type { LiveFrame } from "./live-scene-preview";
 import { RegionContextThumbnail } from "./RegionContextThumbnail";
+import {
+  imagePointer,
+  paintDraftRegion,
+  PreviewRegionGesture,
+} from "./preview-region-gesture";
 
 export function PreviewFrameRegions({
   frame,
@@ -42,9 +44,46 @@ export function PreviewFrameRegions({
       mounted.current = false;
     };
   }, []);
-  const start = useRef<{ x: number; y: number } | null>(null);
+  const draftRectangle = useRef<SVGRectElement>(null);
+  const [gesture] = useState(
+    () =>
+      new PreviewRegionGesture((r) =>
+        paintDraftRegion(draftRectangle.current, r),
+      ),
+  );
   const regions = selection?.regions ?? [];
-  const writable = !!onChange && enabled && decoded && !disabled;
+  const writable =
+    !!onChange && enabled && decoded && !disabled && regions.length < 8;
+  const pointMode = pickMode && !!onPick;
+  const scope = JSON.stringify([
+    frame.sessionId,
+    frame.revision,
+    frame.sequence,
+    frame.sha256,
+    pointMode,
+  ]);
+  useLayoutEffect(() => {
+    if (!writable) return;
+    const cancel = () => gesture.cancel();
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && cancel()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    const hide = () => {
+      if (document.hidden) cancel();
+    };
+    window.addEventListener("keydown", escape, true);
+    window.addEventListener("blur", cancel);
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      window.removeEventListener("keydown", escape, true);
+      window.removeEventListener("blur", cancel);
+      document.removeEventListener("visibilitychange", hide);
+      cancel();
+    };
+  }, [gesture, scope, writable]);
   function update(
     next: ImageRegion[],
     prompt = selection?.prompt ?? "",
@@ -70,11 +109,11 @@ export function PreviewFrameRegions({
     );
   }
   function point(event: React.PointerEvent<SVGSVGElement>) {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    return {
-      x: (event.clientX - bounds.left) / bounds.width,
-      y: (event.clientY - bounds.top) / bounds.height,
-    };
+    return imagePointer(
+      event.currentTarget.getBoundingClientRect(),
+      event.clientX,
+      event.clientY,
+    );
   }
   function addPick(
     region: ImageRegion,
@@ -103,7 +142,7 @@ export function PreviewFrameRegions({
             checked={enabled}
             disabled={disabled}
             onChange={(event) => {
-              start.current = null;
+              gesture.cancel();
               setEnabled(event.target.checked);
             }}
           />
@@ -117,7 +156,7 @@ export function PreviewFrameRegions({
             checked={pickMode}
             disabled={disabled}
             onChange={(event) => {
-              start.current = null;
+              gesture.cancel();
               setPickMode(event.target.checked);
             }}
           />
@@ -162,26 +201,53 @@ export function PreviewFrameRegions({
               cursor: writable ? "crosshair" : "default",
             }}
             onPointerDown={(event) => {
-              if (!writable || event.button !== 0 || regions.length >= 8)
+              if (!writable || event.button !== 0 || !event.isPrimary) return;
+              const from = point(event);
+              if (!from) return;
+              const element = event.currentTarget;
+              const pointer = event.pointerId;
+              if (
+                !gesture.begin(pointer, scope, from, pointMode, () => {
+                  if (element.hasPointerCapture(pointer))
+                    element.releasePointerCapture(pointer);
+                })
+              )
                 return;
-              start.current = point(event);
-              event.currentTarget.setPointerCapture(event.pointerId);
+              try {
+                element.setPointerCapture(pointer);
+                // Prevent the browser's text/image drag from cancelling this
+                // gesture while crossing existing numbered SVG annotations.
+                event.preventDefault();
+              } catch {
+                gesture.cancel(pointer, scope);
+              }
+            }}
+            onPointerMove={(event) => {
+              if (!writable || pointMode) return;
+              const { pointerId, currentTarget, clientX, clientY } = event;
+              gesture.move(pointerId, scope, () =>
+                imagePointer(
+                  currentTarget.getBoundingClientRect(),
+                  clientX,
+                  clientY,
+                ),
+              );
             }}
             onPointerUp={(event) => {
-              const from = start.current;
-              start.current = null;
-              if (event.currentTarget.hasPointerCapture(event.pointerId))
-                event.currentTarget.releasePointerCapture(event.pointerId);
-              if (!from || !writable) return;
-              if (pickMode && onPick) {
-                const at = point(event);
+              const finished = gesture.finish(
+                event.pointerId,
+                scope,
+                writable ? point(event) : null,
+              );
+              if (!finished) return;
+              const { from, to: at, region } = finished;
+              if (finished.pointMode && onPick) {
                 if (Math.hypot(at.x - from.x, at.y - from.y) > 0.01) return;
                 const x = Math.max(0, Math.min(0.98, at.x - 0.01));
                 const y = Math.max(0, Math.min(0.98, at.y - 0.01));
                 addPick({ x, y, width: 0.02, height: 0.02, prompt: "" }, at);
                 return;
               }
-              const region = normalizedRegion(from, point(event));
               if (!region) return;
               if (onPick) {
                 const { x, y, width, height } = region;
@@ -192,11 +258,11 @@ export function PreviewFrameRegions({
                 );
               } else update([...regions, region]);
             }}
-            onPointerCancel={() => {
-              start.current = null;
+            onPointerCancel={(event) => {
+              gesture.cancel(event.pointerId, scope);
             }}
-            onLostPointerCapture={() => {
-              start.current = null;
+            onLostPointerCapture={(event) => {
+              gesture.cancel(event.pointerId, scope);
             }}
           >
             {regions.map((region, index) => (
@@ -222,6 +288,20 @@ export function PreviewFrameRegions({
                 </text>
               </g>
             ))}
+            {onChange && (
+              <rect
+                ref={draftRectangle}
+                data-region-draft=""
+                visibility="hidden"
+                aria-hidden="true"
+                pointerEvents="none"
+                fill="#ffcc0024"
+                stroke="#ffcc00"
+                strokeWidth="2"
+                strokeDasharray="6 4"
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
           </svg>
         )}
       </div>
@@ -304,6 +384,9 @@ export function PreviewFrameRegions({
         </label>
       )}
       <p>
+        {onChange &&
+          !pointMode &&
+          "启用图片框选后，拖动时可预览范围，松手确认；按 Esc 移除临时框。"}
         图片区域最多 8
         个，按原图归一化坐标保存。三维选择仅查询冻结的静态网格三角形，能力限制以引擎说明和跳过数量为准。
         框选按相机近远裁剪范围返回与区域相交的网格节点，包含被遮挡的网格，不表示可见像素命中；最多返回

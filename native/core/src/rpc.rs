@@ -229,9 +229,17 @@ impl Rpc {
         }
         let _pending = Pending(&self.inner, id);
         let work = async {
-            self.inner
-                .send(json!({"id":id,"method":method,"params":params}))
-                .await?;
+            // Move the owned payload into the envelope; json! would clone it.
+            let message = Value::Object(
+                [
+                    ("id".into(), id.into()),
+                    ("method".into(), method.into()),
+                    ("params".into(), params),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            self.inner.send(message).await?;
             receiver.await.map_err(|_| "Codex 连接已关闭".to_string())?
         };
         timeout(limit, work)
@@ -243,7 +251,12 @@ impl Rpc {
         if !id.is_string() && !id.is_number() {
             return Err("RPC 请求标识无效".into());
         }
-        self.inner.send(json!({"id":id,"result":result})).await
+        let message = Value::Object(
+            [("id".into(), id), ("result".into(), result)]
+                .into_iter()
+                .collect(),
+        );
+        self.inner.send(message).await
     }
 
     pub async fn reject(&self, id: Value, message: &str) -> Result<(), String> {
@@ -346,3 +359,7 @@ async fn read_messages(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "rpc_envelope_tests.rs"]
+mod envelope_tests;

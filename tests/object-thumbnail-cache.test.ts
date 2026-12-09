@@ -106,6 +106,120 @@ test("cache read verifies target and integrity without starting a render", async
     null,
   );
 });
+
+test("catalog falls back only to one clear current static model without a scene or authored cover", () => {
+  const file = {
+    path: "models/finished.GLB",
+    role: "authored",
+    bytes: 168,
+    sha256: "c".repeat(64),
+  };
+  const scene = { ...file, path: target.path, sha256: target.sha256 };
+  function object(
+    files: (typeof file)[],
+    cover: string | null = null,
+    frozenCover: string | null = null,
+  ) {
+    const manifest = {
+      schemaVersion: 1,
+      projectId: target.projectId,
+      objectId: target.objectId,
+      versionId: target.versionId,
+      status: "accepted",
+      thumbnailPath: frozenCover,
+      name: "Model",
+      components: [],
+      files,
+      references: [],
+    };
+    return objectCatalogRecordSchema.parse({
+      id: target.objectId,
+      projectId: target.projectId,
+      name: "Model",
+      thumbnailPath: cover,
+      components: [],
+      files: [{ path: "live.gltf", role: "source" }],
+      references: [],
+      versions: [
+        {
+          versionId: "old",
+          manifest: { ...manifest, versionId: "old", files: [file] },
+        },
+        { versionId: target.versionId, manifest },
+      ],
+    });
+  }
+  assert.deepEqual(catalogSceneTarget(object([file])), {
+    ...target,
+    path: file.path,
+    sha256: file.sha256,
+  });
+  assert.equal(
+    catalogSceneTarget(object([{ ...file, path: "models/finished.gltf" }]))
+      ?.path,
+    "models/finished.gltf",
+  );
+  assert.deepEqual(
+    catalogSceneTarget(object([file, scene], "cover.png")),
+    target,
+  );
+  for (const ambiguous of [
+    object([file], "cover.png"),
+    object([file], null, "old-cover.png"),
+    object([file, { ...file, path: "another.gltf" }]),
+    object([file, { ...file, path: "primary.BLEND" }]),
+    object([file, { ...file, path: "scene.TSCN" }]),
+    object([{ ...file, bytes: 0 }]),
+    object([]),
+  ]) {
+    assert.equal(catalogSceneTarget(ambiguous), null);
+  }
+});
+
+test("model cache needs the exact version and static format but never starts a render", async () => {
+  const selected = {
+    ...target,
+    path: "models/finished.GLB",
+    sha256: "c".repeat(64),
+  };
+  const current = {
+    ...result(),
+    target: selected,
+    projectConfig: "gltf-static-v1",
+    sourceDigest: "d".repeat(64),
+  };
+  const requests: unknown[] = [];
+  const read = (response: unknown) =>
+    readCatalogThumbnail(
+      selected,
+      async (method, input) => {
+        requests.push({ method, input });
+        return response;
+      },
+      new AbortController().signal,
+    );
+  assert.equal((await read(current))?.image.id, "e");
+  await assert.rejects(
+    read({ ...current, projectConfig: "frozen" }),
+    /模式不匹配/,
+  );
+  await assert.rejects(
+    read({ ...current, target: { ...selected, sha256: "f".repeat(64) } }),
+    /其他版本/,
+  );
+  assert.equal(
+    await read({ ...current, run: { ...current.run, status: "running" } }),
+    null,
+  );
+  assert.deepEqual(
+    requests,
+    Array.from({ length: 4 }, () => ({
+      method: "object.scenePreview.get",
+      input: selected,
+    })),
+  );
+});
+
 test("catalog reads are bounded and disposed queued cards never call the API", async () => {
   const releases: (() => void)[] = [];
   let calls = 0;

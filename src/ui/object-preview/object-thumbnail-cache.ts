@@ -4,6 +4,7 @@ import {
 } from "../../shared/object-catalog";
 import {
   ObjectScenePreview,
+  scenePreviewKind,
   type SceneResult,
   type SceneTarget,
 } from "./object-scene-preview";
@@ -14,16 +15,32 @@ export function catalogSceneTarget(
   const version = object.versions.at(-1);
   if (!version) return null;
   const manifest = readFrozenObjectVersion(object, version);
-  const scene = manifest?.files.find((file) => /\.(tscn|scn)$/.test(file.path));
-  return scene
-    ? {
-        projectId: object.projectId,
-        objectId: object.id,
-        versionId: version.versionId,
-        path: scene.path,
-        sha256: scene.sha256,
-      }
-    : null;
+  if (!manifest) return null;
+  let preview = manifest.files.find(
+    (file) => scenePreviewKind(file.path) === "godot",
+  );
+  // Existing scene and explicit cover choices win. Without a primary scene,
+  // a single model in this frozen manifest is an unambiguous cache target.
+  if (
+    !preview &&
+    !object.thumbnailPath &&
+    !manifest.thumbnailPath &&
+    !manifest.files.some((file) => /\.(tscn|scn|blend)$/i.test(file.path))
+  ) {
+    const models = manifest.files.filter(
+      (file) => scenePreviewKind(file.path) === "static-model",
+    );
+    const model = models.length === 1 ? models[0] : undefined;
+    if (model?.bytes) preview = model;
+  }
+  if (!preview) return null;
+  return {
+    projectId: object.projectId,
+    objectId: object.id,
+    versionId: version.versionId,
+    path: preview.path,
+    sha256: preview.sha256,
+  };
 }
 
 type Call = (method: string, input: unknown) => Promise<unknown>;

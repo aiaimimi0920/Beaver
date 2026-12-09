@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { assetUrl, call } from "../api";
 import type { ObjectCatalogRecord } from "./use-object-catalog";
+import { scenePreviewKind } from "./object-scene-preview";
 import {
   catalogSceneTarget,
   readCatalogThumbnail,
@@ -17,6 +18,9 @@ export function FrozenCatalogThumbnail({
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
   const target = catalogSceneTarget(object);
+  const staticModel =
+    target && scenePreviewKind(target.path) === "static-model";
+  const source = staticModel ? "模型" : "场景";
   const identity = JSON.stringify(target);
   useEffect(() => {
     setCached(null);
@@ -67,7 +71,7 @@ export function FrozenCatalogThumbnail({
               "validation",
               cached.result.run.id + "/" + cached.image.id,
             )}
-            alt={object.name + " 冻结场景缓存"}
+            alt={`${object.name} 冻结${source}缓存`}
             loading="lazy"
             onError={() => setError("缓存图像不可用")}
             onLoad={(event) => {
@@ -82,7 +86,8 @@ export function FrozenCatalogThumbnail({
           />
           <small
             title={
-              "场景 " +
+              source +
+              " " +
               cached.result.target.path +
               " · SHA-256 " +
               cached.image.sha256 +
@@ -94,7 +99,7 @@ export function FrozenCatalogThumbnail({
             {"versionId" in cached.result.target
               ? cached.result.target.versionId
               : ""}{" "}
-            · 缓存
+            · {staticModel ? "模型缓存" : "缓存"}
           </small>
         </>
       ) : (
@@ -102,8 +107,8 @@ export function FrozenCatalogThumbnail({
           {error
             ? "冻结预览不可用"
             : loaded
-              ? "尚无冻结场景缓存；在版本详情中渲染"
-              : "等待读取冻结场景缓存"}
+              ? `尚无冻结${source}缓存；在版本详情中渲染`
+              : `等待读取冻结${source}缓存`}
         </span>
       )}
       {error && <small title={error}>{error}</small>}
