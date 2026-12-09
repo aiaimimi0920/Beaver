@@ -24,7 +24,7 @@ fn targeted_interrupt_does_not_read_unrelated_task_payloads() -> Result<()> {
                 &json!({"id":id,"status":"completed","baseline":baseline}),
             )?;
         }
-        let (old_rows, old_bytes): (u64, u64) = db.connection.query_row(
+        let (old_rows, old_bytes): (i64, i64) = db.connection.query_row(
             "SELECT count(*),sum(length(CAST(value AS BLOB))) FROM entities WHERE kind='task'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
