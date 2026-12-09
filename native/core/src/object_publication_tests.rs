@@ -192,3 +192,48 @@ fn publication_rejects_corrupt_write_journal_without_claiming_files() -> Result<
     assert!(!f.temp.path().join("z.txt").exists());
     Ok(())
 }
+
+#[test]
+fn publication_progress_rechecks_durable_review_between_file_transactions() -> Result<()> {
+    let f = fixture()?;
+    let request = multiple_files(&f)?;
+    let handle = f.runtime.store();
+    let kind = "object_candidate_review";
+    let review_id = &request.review_request_id;
+    let review: serde_json::Value = handle.lock().unwrap().get(kind, review_id)?.unwrap();
+    let error = publication::execute_with(&f.runtime, &request, |point| {
+        if point == "applied:a.txt" {
+            mutate(
+                &f,
+                kind,
+                review_id,
+                "/report/sourceDigest",
+                json!("changed"),
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "OBJECT_PUBLICATION_RECEIPT_MISMATCH");
+    assert_eq!(
+        std::fs::read_to_string(f.temp.path().join("a.txt"))?,
+        "first"
+    );
+    assert!(!f.temp.path().join("z.txt").exists());
+    let key = crate::framework_checks::digest(&("project-1", "publish"))?;
+    let pending: serde_json::Value = handle
+        .lock()
+        .unwrap()
+        .get("object_publication", &key)?
+        .unwrap();
+    assert_eq!(pending["writes"], json!(["a.txt"]));
+
+    handle.lock().unwrap().put(kind, review_id, &review)?;
+    assert_eq!(
+        publication::abort(&f.runtime, "project-1", "publish")?.state,
+        State::Aborted
+    );
+    assert!(!f.temp.path().join("a.txt").exists());
+    assert!(!f.temp.path().join("z.txt").exists());
+    Ok(())
+}

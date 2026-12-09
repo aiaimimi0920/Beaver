@@ -1,14 +1,74 @@
 //! Lower only the provider payload. Stored planning evidence stays fully expanded.
-use anyhow::Result;
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use anyhow::{Context, Result};
+use serde::Serialize;
+use serde_json::{Map, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
 const MIN_SAVING_BYTES: usize = 1024;
 const FILES: &str = "/manifest/files";
 const FORMAT: &str = "historyFileEncoding";
 const REFERENCE: &str = "sameFileAsNewest";
 
-pub(super) fn compact(prompt: Value) -> Result<Value> {
+const ENCODING: &str = concat!(
+    "An older manifest file entry with sameFileAsNewest is the exact full file row ",
+    "with that path in the same object's last listed version. Use literal rows as-is. ",
+    "This does not change version IDs, order, or acceptance.",
+);
+
+#[derive(Default)]
+struct ByteCount(usize);
+
+impl io::Write for ByteCount {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_add(bytes.len())
+            .ok_or_else(|| io::Error::other("OBJECT_PLANNING_CONTEXT_SIZE_OVERFLOW"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encoded_size(value: &(impl Serialize + ?Sized)) -> Result<i128> {
+    let mut count = ByteCount::default();
+    serde_json::to_writer(&mut count, value)?;
+    Ok(count.0 as i128)
+}
+
+#[derive(Default)]
+struct Edits {
+    rows: Vec<(usize, usize, usize)>,
+    savings: i128,
+}
+
+impl Edits {
+    fn add_savings(&mut self, delta: i128) -> Result<()> {
+        self.savings = self
+            .savings
+            .checked_add(delta)
+            .context("OBJECT_PLANNING_CONTEXT_SIZE_OVERFLOW")?;
+        Ok(())
+    }
+
+    fn apply(self, prompt: &mut Value) {
+        for (object, version, file) in self.rows {
+            let row = &mut prompt["project"]["objects"][object]["versions"][version]["manifest"]
+                ["files"][file];
+            let mut replacement = Map::new();
+            replacement.insert(REFERENCE.into(), row["path"].take());
+            *row = Value::Object(replacement);
+        }
+        prompt[FORMAT] = Value::String(ENCODING.into());
+    }
+}
+
+pub(super) fn compact(mut prompt: Value) -> Result<Value> {
     let originals = rows(&prompt["project"]["objects"]);
     if !originals
         .iter()
@@ -16,36 +76,37 @@ pub(super) fn compact(prompt: Value) -> Result<Value> {
     {
         return Ok(prompt);
     }
-
     let pinned = pinned_versions(&prompt);
-    let mut compact = prompt.clone();
-    let mut changed = false;
-    for object in compact["project"]["objects"]
-        .as_array_mut()
-        .into_iter()
-        .flatten()
-    {
-        if let Some(versions) = object.get_mut("versions").and_then(Value::as_array_mut) {
-            changed |= compact_versions(versions, &pinned);
-        }
+    let mut edits = Edits::default();
+    // A singleton alias contains only the encoded key and path, a colon
+    // and two braces. Replacing an array element leaves separators unchanged.
+    let alias_overhead = encoded_size(REFERENCE)? + 3;
+    for (object_index, object) in originals.iter().enumerate() {
+        find_matches(
+            rows(&object["versions"]),
+            &pinned,
+            |version, file, row, path| {
+                edits.add_savings(encoded_size(row)? - alias_overhead - encoded_size(path)?)?;
+                edits.rows.push((object_index, version, file));
+                Ok(())
+            },
+        )?;
     }
-    if !changed {
+    if edits.rows.is_empty() {
         return Ok(prompt);
     }
-    compact[FORMAT] = json!(concat!(
-        "An older manifest file entry with sameFileAsNewest is the exact full file row ",
-        "with that path in the same object's last listed version. Use literal rows as-is. ",
-        "This does not change version IDs, order, or acceptance.",
-    ));
-    let original_bytes = serde_json::to_vec(&prompt)?.len();
-    let compact_bytes = serde_json::to_vec(&compact)?.len();
-    Ok(
-        if original_bytes.saturating_sub(compact_bytes) >= MIN_SAVING_BYTES {
-            compact
-        } else {
-            prompt
-        },
-    )
+
+    let metadata_size = encoded_size(ENCODING)?;
+    edits.add_savings(if let Some(existing) = prompt.get(FORMAT) {
+        encoded_size(existing)? - metadata_size
+    } else {
+        // The root already contains the project, so add a comma and colon.
+        -(encoded_size(FORMAT)? + metadata_size + 2)
+    })?;
+    if edits.savings >= MIN_SAVING_BYTES as i128 {
+        edits.apply(&mut prompt);
+    }
+    Ok(prompt)
 }
 
 fn rows(value: &Value) -> &[Value] {
@@ -89,9 +150,13 @@ fn files(version: &Value) -> Option<&[Value]> {
         .then_some(rows.as_slice())
 }
 
-fn compact_versions(versions: &mut [Value], pinned: &BTreeSet<&str>) -> bool {
+fn find_matches(
+    versions: &[Value],
+    pinned: &BTreeSet<&str>,
+    mut matched: impl FnMut(usize, usize, &Value, &str) -> Result<()>,
+) -> Result<()> {
     if !versions.iter().all(|version| files(version).is_some()) {
-        return false;
+        return Ok(());
     }
     // Capture appends versions; this is solely a file-reference anchor, never
     // a guess about acceptance order. Preserve a sole accepted baseline too.
@@ -100,34 +165,28 @@ fn compact_versions(versions: &mut [Value], pinned: &BTreeSet<&str>) -> bool {
         .enumerate()
         .filter_map(|(idx, version)| (version["manifest"]["status"] == "accepted").then_some(idx));
     let only_accepted = accepted.next().filter(|_| accepted.next().is_none());
-    let Some((newest, history)) = versions.split_last_mut() else {
-        return false;
+    let Some((newest, history)) = versions.split_last() else {
+        return Ok(());
     };
     let base: BTreeMap<_, _> = files(newest)
         .expect("validated manifest")
         .iter()
         .map(|file| (file["path"].as_str().expect("validated path"), file))
         .collect();
-    let mut changed = false;
-    for (index, version) in history.iter_mut().enumerate() {
-        if only_accepted == Some(index)
+    for (version_index, version) in history.iter().enumerate() {
+        if only_accepted == Some(version_index)
             || pinned.contains(version["versionId"].as_str().expect("validated version"))
         {
             continue;
         }
-        for file in version
-            .pointer_mut(FILES)
-            .and_then(Value::as_array_mut)
-            .expect("validated manifest")
-        {
+        for (file_index, file) in rows(&version["manifest"]["files"]).iter().enumerate() {
             let path = file["path"].as_str().expect("validated path");
-            if base.get(path).is_some_and(|original| *original == &*file) {
-                *file = json!({(REFERENCE):path});
-                changed = true;
+            if base.get(path).is_some_and(|original| *original == file) {
+                matched(version_index, file_index, file, path)?;
             }
         }
     }
-    changed
+    Ok(())
 }
 
 #[cfg(test)]

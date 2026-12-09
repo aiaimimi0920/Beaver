@@ -130,6 +130,7 @@ fn gltf_static_preview_legacy_receipts_remain_viewable_without_acceptance() -> R
     for runner in ["beaver-gltf-static-v2", "beaver-gltf-static-v3"] {
         check_legacy_receipt(runner, "projected-bounds-v2")?;
     }
+    check_legacy_receipt("beaver-gltf-static-v4", "projected-visible-bounds-v3")?;
     Ok(())
 }
 

@@ -4,6 +4,7 @@ const MAX_NODES := 16000
 const MIN_SIZE := 0.00005
 const MAX_COORDINATE := 1000000.0
 const CAMERA_ALGORITHM := "projected-visible-bounds-v3"
+const OPPOSITE_CAMERA_ALGORITHM := "projected-visible-bounds-opposite-v1"
 const FRAME_FORMAT := "rgba8-premultiplied-v1"
 var config: Dictionary
 
@@ -12,7 +13,7 @@ func _initialize() -> void:
 	call_deferred("capture")
 
 
-func receipt(status: String, mesh_count := 0) -> void:
+func receipt(status: String, mesh_count := 0, camera_source := CAMERA_ALGORITHM) -> void:
 	var file := FileAccess.open(str(config.output) + "/model-render.json", FileAccess.WRITE)
 	if file == null:
 		quit(2)
@@ -21,7 +22,7 @@ func receipt(status: String, mesh_count := 0) -> void:
 		"status": status,
 		"sourceSha256": config.sourceSha256,
 		"meshCount": mesh_count,
-		"camera": CAMERA_ALGORITHM,
+		"camera": camera_source,
 		"frameFormat": FRAME_FORMAT,
 	}))
 	file.close()
@@ -139,6 +140,17 @@ func make_camera(view: SubViewport, bounds: AABB) -> Camera3D:
 	return camera
 
 
+func draw_frame(view: SubViewport) -> Image:
+	view.render_target_update_mode = SubViewport.UPDATE_ONCE
+	await process_frame
+	await RenderingServer.frame_post_draw
+	return view.get_texture().get_image()
+
+
+func has_no_pixels(frame: Image) -> bool:
+	return frame == null or frame.is_empty() or frame.is_invisible()
+
+
 func capture() -> void:
 	config = JSON.parse_string(FileAccess.get_file_as_string("res://preview.json"))
 	if DisplayServer.get_name() == "headless":
@@ -164,12 +176,20 @@ func capture() -> void:
 	if summary.has("error"):
 		receipt(summary.error)
 		return
-	make_camera(view, summary.bounds)
-	view.render_target_update_mode = SubViewport.UPDATE_ONCE
-	await process_frame
-	await RenderingServer.frame_post_draw
-	var frame := view.get_texture().get_image()
-	if frame == null or frame.is_empty() or frame.is_invisible():
+	var camera := make_camera(view, summary.bounds)
+	var camera_source := CAMERA_ALGORITHM
+	var frame := await draw_frame(view)
+	var empty_frame := has_no_pixels(frame)
+	if empty_frame and frame != null and not frame.is_empty() and frame.get_size() == view.size:
+		# A front-facing, one-sided surface may be on the other side.
+		# Reuse the orthographic size: mirroring the view leaves the projected spans equal.
+		var center: Vector3 = summary.bounds.get_center()
+		camera.position = center * 2.0 - camera.position
+		camera.look_at(center, Vector3.UP)
+		camera_source = OPPOSITE_CAMERA_ALGORITHM
+		frame = await draw_frame(view)
+		empty_frame = has_no_pixels(frame)
+	if empty_frame:
 		receipt("PREVIEW_GLTF_EMPTY_FRAME")
 		return
 	if frame.get_size() != view.size:
@@ -186,4 +206,4 @@ func capture() -> void:
 	if not written:
 		receipt("PREVIEW_GLTF_CAPTURE_WRITE_FAILED")
 		return
-	receipt("complete", summary.meshCount)
+	receipt("complete", summary.meshCount, camera_source)

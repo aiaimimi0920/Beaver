@@ -1,5 +1,5 @@
 use super::{
-    flow::Action,
+    flow::{Action, Reference},
     model::{Evidence, Run},
     repository,
     sandbox::{check_output, engine_path, reports_engine_error, Sandbox},
@@ -7,7 +7,7 @@ use super::{
 use crate::{files::file_hash, process::Output};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::{fs, path::Path, sync::atomic::AtomicBool, thread, time::Duration};
+use std::{collections::HashSet, fs, path::Path, sync::atomic::AtomicBool, thread, time::Duration};
 
 mod record;
 
@@ -231,18 +231,14 @@ fn encode(
     if duration <= 0.0 || (encoded - duration).abs() > 1.0 {
         bail!("Encoded video is truncated or its timeline is inconsistent");
     }
-    let mut references = run
-        .flow
-        .as_ref()
-        .context("Missing flow")?
-        .definition
-        .references
-        .clone();
-    for reference in run.evidence.iter().flat_map(|frame| &frame.references) {
-        if !references.contains(reference) {
-            references.push(reference.clone());
-        }
-    }
+    let references = video_references(
+        &run.flow
+            .as_ref()
+            .context("Missing flow")?
+            .definition
+            .references,
+        run.evidence.iter().flat_map(|frame| &frame.references),
+    );
     run.evidence.push(Evidence {
         id: repository::id(),
         file: "recording.webm".into(),
@@ -259,6 +255,22 @@ fn encode(
     Ok(())
 }
 
+fn video_references<'a>(
+    declared: &'a [Reference],
+    captured: impl IntoIterator<Item = &'a Reference>,
+) -> Vec<Reference> {
+    // Keep authored declaration order and duplicates. The index is local and
+    // only decides whether a captured reference is new, not its output order.
+    let mut references = declared.to_vec();
+    let mut seen: HashSet<&Reference> = declared.iter().collect();
+    for reference in captured {
+        if seen.insert(reference) {
+            references.push(reference.clone());
+        }
+    }
+    references
+}
+
 #[cfg(test)]
 #[path = "visual/encode_tests.rs"]
 mod encode_tests;
@@ -266,3 +278,7 @@ mod encode_tests;
 #[cfg(test)]
 #[path = "visual/exit_tests.rs"]
 mod exit_tests;
+
+#[cfg(test)]
+#[path = "visual/reference_tests.rs"]
+mod reference_tests;

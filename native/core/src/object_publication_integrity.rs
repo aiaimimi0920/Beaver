@@ -5,9 +5,13 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 
 pub(super) fn validate(db: &Connection, saved: &Stored) -> Result<()> {
+    validate_review(db, saved)?;
+    validate_preview_and_state(db, saved)
+}
+
+fn validate_review(db: &Connection, saved: &Stored) -> Result<()> {
     let op = &saved.operation;
     let source = &saved.source;
-    let object = &source.records.object;
     let review: super::super::Stored =
         store::read(db, super::super::KIND, &op.request.review_request_id)?
             .context("OBJECT_CANDIDATE_REVIEW_REQUIRED")?;
@@ -15,8 +19,18 @@ pub(super) fn validate(db: &Connection, saved: &Stored) -> Result<()> {
         op.schema_version == 1
             && review.source == *source
             && review.report == saved.review
-            && super::super::checked(review)? == saved.review
-            && prepare::build(source, &saved.review, op.preview.feedback.clone())? == op.preview,
+            && super::super::checked(review)? == saved.review,
+        "OBJECT_PUBLICATION_RECEIPT_MISMATCH"
+    );
+    Ok(())
+}
+
+fn validate_preview_and_state(db: &Connection, saved: &Stored) -> Result<()> {
+    let op = &saved.operation;
+    let source = &saved.source;
+    let object = &source.records.object;
+    ensure!(
+        prepare::build(source, &saved.review, op.preview.feedback.clone())? == op.preview,
         "OBJECT_PUBLICATION_RECEIPT_MISMATCH"
     );
     prepare::approve(&op.request, &op.preview)?;
@@ -98,4 +112,33 @@ pub(super) fn validate(db: &Connection, saved: &Stored) -> Result<()> {
         _ => anyhow::bail!("OBJECT_PUBLICATION_RECEIPT_MISMATCH"),
     }
     Ok(())
+}
+
+pub(super) fn validate_progress(db: &Connection, previous: &Stored, saved: &Stored) -> Result<()> {
+    validate(db, previous)?;
+    ensure!(
+        previous.operation.pending()
+            && previous.source == saved.source
+            && previous.review == saved.review
+            && previous.manifest == saved.manifest
+            && previous.operation.request == saved.operation.request
+            && previous.operation.preview == saved.operation.preview
+            && saved.writes.starts_with(&previous.writes),
+        "OBJECT_PUBLICATION_RECEIPT_MISMATCH"
+    );
+    ensure!(
+        previous.operation.state != State::Aborting
+            || matches!(saved.operation.state, State::Aborting | State::Aborted),
+        "OBJECT_PUBLICATION_ABORT_PENDING"
+    );
+
+    // No statement writes between validation of the previous receipt and this
+    // point. The same review key and fields in the same transaction only need
+    // one durable review read. No proof is retained across save calls.
+    if db.is_autocommit() || previous.operation.schema_version != saved.operation.schema_version {
+        validate_review(db, saved)?;
+    }
+    // Equality does not establish encoded preview identity (e.g. signed zero).
+    // Still check the incoming preview, digest, approval, manifest and state.
+    validate_preview_and_state(db, saved)
 }

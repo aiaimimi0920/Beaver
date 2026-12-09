@@ -17,8 +17,9 @@ mod dependencies;
 mod stage;
 
 pub(crate) const PROJECT_CONFIG: &str = "gltf-static-v1";
-const RUNNER: &str = "beaver-gltf-static-v4";
+const RUNNER: &str = "beaver-gltf-static-v5";
 const CAMERA: &str = "projected-visible-bounds-v3";
+const OPPOSITE_CAMERA: &str = "projected-visible-bounds-opposite-v1";
 const MAX_RECEIPT_BYTES: u64 = 16 * 1024;
 
 pub(crate) fn is_model_path(path: &str) -> bool {
@@ -167,7 +168,7 @@ pub(super) fn execute(
         result.code == 0
             && receipt.source_sha256.as_deref() == Some(source.sha256.as_str())
             && receipt.mesh_count.is_some_and(|count| count > 0)
-            && receipt.camera.as_deref() == Some(CAMERA)
+            && matches!(receipt.camera.as_deref(), Some(CAMERA | OPPOSITE_CAMERA))
             && receipt.frame_format.as_deref() == Some(stage::FORMAT),
         "PREVIEW_GLTF_RECEIPT_INVALID"
     );
@@ -208,3 +209,7 @@ mod contrast_tests;
 #[cfg(test)]
 #[path = "gltf_preview/opacity_framing_tests.rs"]
 mod opacity_framing_tests;
+
+#[cfg(test)]
+#[path = "gltf_preview/camera_retry_tests.rs"]
+mod camera_retry_tests;

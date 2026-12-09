@@ -5,6 +5,7 @@ import {
   deliveryDownloadLimit,
   DeliveryFileReads,
 } from "./delivery-file-reads";
+import { deliveryTextPreview } from "./delivery-text-preview";
 
 const rasterTypes = new Map([
   ["png", "image/png"],
@@ -79,7 +80,7 @@ function CandidateFiles({ candidate, run }: Props) {
     },
     [preview],
   );
-  const readBytes = async (path: string, current: () => boolean) => {
+  const readFile = async (path: string, current: () => boolean) => {
     if (!current()) return;
     try {
       const response = await call<{
@@ -94,7 +95,7 @@ function CandidateFiles({ candidate, run }: Props) {
       if (!current()) return;
       if (response.path !== path || response.sha256 !== candidate.files[path])
         throw new Error(`文件回执与当前候选不一致：${path}`);
-      return Uint8Array.from(atob(response.base64), (c) => c.charCodeAt(0));
+      return response;
     } catch (error) {
       if (current()) throw error;
     }
@@ -116,19 +117,17 @@ function CandidateFiles({ candidate, run }: Props) {
       return;
     }
     return run(async () => {
-      const bytes = await readBytes(path, current);
-      if (!bytes || !current()) return;
+      const file = await readFile(path, current);
+      if (!file || !current()) return;
+      if (format.kind === "text") {
+        setPreview({ path, text: deliveryTextPreview(file.base64) });
+        return;
+      }
+      const bytes = Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0));
       if (format.kind === "image") {
         setPreview({
           path,
           url: URL.createObjectURL(new Blob([bytes], { type: format.mime })),
-        });
-      } else if (format.kind === "text") {
-        setPreview({
-          path,
-          text:
-            new TextDecoder().decode(bytes.slice(0, 512 * 1024)) +
-            (bytes.length > 512 * 1024 ? "\n[预览已截断，请下载完整文件]" : ""),
         });
       } else {
         setPreview({
@@ -144,8 +143,11 @@ function CandidateFiles({ candidate, run }: Props) {
     setPendingPaths(reads.pendingPaths);
     return run(async () => {
       try {
-        const bytes = await readBytes(path, ticket.current);
-        if (!bytes || !ticket.current()) return;
+        const file = await readFile(path, ticket.current);
+        if (!file || !ticket.current()) return;
+        const bytes = Uint8Array.from(atob(file.base64), (c) =>
+          c.charCodeAt(0),
+        );
         const url = URL.createObjectURL(
           new Blob([bytes], { type: "application/octet-stream" }),
         );

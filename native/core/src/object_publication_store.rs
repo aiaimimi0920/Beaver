@@ -10,7 +10,7 @@ fn key(project: &str, request: &str) -> Result<String> {
     crate::framework_checks::digest(&(project, request))
 }
 
-pub(super) fn read(db: &Connection, project: &str, request: &str) -> Result<Option<Stored>> {
+fn read_entry(db: &Connection, project: &str, request: &str) -> Result<Option<Stored>> {
     let saved: Option<Stored> = store::read(db, KIND, &key(project, request)?)?;
     if let Some(saved) = &saved {
         ensure!(
@@ -18,6 +18,13 @@ pub(super) fn read(db: &Connection, project: &str, request: &str) -> Result<Opti
                 && saved.operation.request.request_id == request,
             "OBJECT_PUBLICATION_RECEIPT_MISMATCH"
         );
+    }
+    Ok(saved)
+}
+
+pub(super) fn read(db: &Connection, project: &str, request: &str) -> Result<Option<Stored>> {
+    let saved = read_entry(db, project, request)?;
+    if let Some(saved) = &saved {
         integrity::validate(db, saved)?;
     }
     Ok(saved)
@@ -121,24 +128,9 @@ pub(super) fn begin(runtime: &ProjectRuntime, db: &Connection, saved: &Stored) -
 
 pub(super) fn save(db: &Connection, saved: &Stored) -> Result<()> {
     let request = &saved.operation.request;
-    let previous = read(db, &request.project_id, &request.request_id)?
+    let previous = read_entry(db, &request.project_id, &request.request_id)?
         .context("OBJECT_PUBLICATION_NOT_FOUND")?;
-    ensure!(
-        previous.operation.pending()
-            && previous.source == saved.source
-            && previous.review == saved.review
-            && previous.manifest == saved.manifest
-            && previous.operation.request == *request
-            && previous.operation.preview == saved.operation.preview
-            && saved.writes.starts_with(&previous.writes),
-        "OBJECT_PUBLICATION_RECEIPT_MISMATCH"
-    );
-    ensure!(
-        previous.operation.state != State::Aborting
-            || matches!(saved.operation.state, State::Aborting | State::Aborted),
-        "OBJECT_PUBLICATION_ABORT_PENDING"
-    );
-    integrity::validate(db, saved)?;
+    integrity::validate_progress(db, &previous, saved)?;
     store::replace(
         db,
         KIND,
@@ -151,4 +143,149 @@ pub(super) fn record_error(db: &Connection, mut saved: Stored, error: String) ->
     saved.operation.error = Some(error);
     save(db, &saved)?;
     Ok(saved.operation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{summary, Request as ReviewRequest, Source, Stored as ReviewReceipt};
+    use super::super::{Feedback, FeedbackDecision, Resolution, Target};
+    use super::*;
+    use crate::store::Store;
+    use serde_json::json;
+
+    fn signed_zero_receipt() -> Result<(Stored, ReviewReceipt)> {
+        let hash = "ab".repeat(32);
+        let run = json!({"id":"run","projectId":"p","objectId":"hero","mediumTaskId":"medium","baselineVersionId":null,"status":"awaitingAcceptance","revision":1});
+        let medium = json!({
+            "id":"medium","projectId":"p","granularity":"medium","title":"Hero","prompt":"draw","acceptance":"opaque",
+            "objectId":"hero","parentTaskId":null,"dependsOn":[],"runId":"run","stageId":null,
+            "identity":{"layer":"medium","schemaVersion":1,"objectId":"hero","baseline":{"basePolicy":"empty"}},
+            "status":"awaitingAcceptance","revision":1
+        });
+        let fine = json!({
+            "id":"fine","projectId":"p","granularity":"fine","title":"Contour","prompt":"draw","acceptance":"opaque",
+            "objectId":"hero","parentTaskId":"medium","dependsOn":[],"runId":"run","stageId":"outline",
+            "identity":{"layer":"fine","schemaVersion":1,"objectId":"hero","mediumTaskId":"medium","runId":"run","stageId":"outline"},
+            "status":"awaitingAcceptance","revision":1
+        });
+        let preparation = json!({
+            "schemaVersion":1,"id":"run","projectId":"p","owner":"worker","claimToken":"lease","generation":1,
+            "medium":medium,"run":run,"workspace":"workspace","state":"ready","error":null,
+            "baseline":{"policy":{"basePolicy":"empty"},"resolvedVersionId":null,"acceptedVersionIdAtClaim":null,
+                "objectRevisionAtClaim":1,"versions":[],"contentDigest":crate::framework_checks::digest(&[();0])?}
+        });
+        let object = json!({"id":"hero","projectId":"p","name":"Hero","category":"其他","tags":[],"components":[],
+            "files":[{"path":"art.png","role":"resource"}],"references":[],"versions":[],"revision":1});
+        let source: Source = serde_json::from_value(json!({
+            "records":{
+                "object":object,"acceptedVersionId":null,"medium":medium,"run":run,"preparation":preparation,"fine":fine,
+                "queue":{"id":"p:medium","projectId":"p","taskId":"medium","position":1,"state":"awaitingAcceptance",
+                    "claimToken":"lease","owner":"worker","generation":1,"enqueuedAt":1},
+                "control":{"schemaVersion":1,"projectId":"p","taskId":"medium","objectId":"hero","runId":"run","paused":false,"revision":0},
+                "attempt":{"schemaVersion":1,"id":"attempt","preparation":preparation,"fine":fine,"input":{},
+                    "state":"awaitingGate","threadId":null,"turnId":null,"output":{"art.png":hash},"error":null},
+                "interrupts":[],"baselineSources":[]
+            },"fines":[fine],"objects":[object]
+        }))?;
+        let target = Target::from_record(source.records.attempt.as_ref().unwrap());
+        let checked = ReviewRequest {
+            project_id: "p".into(),
+            request_id: "review".into(),
+            target: target.clone(),
+            check_request_id: "check".into(),
+        };
+        let review = summary::build(&source, &checked, vec![], "fixture".into(), 2)?;
+        let feedback: Feedback = serde_json::from_value(json!({
+            "requestId":"feedback","attemptId":"attempt","feedback":"edge",
+            "image":{"path":"art.png","sha256":hash,"width":16,"height":16,
+                "regions":[{"x":-0.0,"y":0.1,"width":0.3,"height":0.3,"prompt":"left edge"}]}
+        }))?;
+        let preview = prepare::build(&source, &review, vec![feedback])?;
+        let request = Request {
+            project_id: "p".into(),
+            request_id: "publish".into(),
+            target,
+            review_request_id: "review".into(),
+            preview_digest: preview.digest.clone(),
+            acceptance_note: "checked".into(),
+            confirm_files: true,
+            confirm_replacement: false,
+            feedback: vec![FeedbackDecision {
+                request_id: "feedback".into(),
+                resolution: Resolution::Resolved,
+                note: "checked region".into(),
+                final_relocation: None,
+            }],
+        };
+        let stored = Stored {
+            operation: Operation {
+                schema_version: 1,
+                request,
+                preview,
+                version_id: "version".into(),
+                state: State::Applying,
+                error: None,
+                result: None,
+            },
+            source: source.clone(),
+            review: review.clone(),
+            manifest: serde_json::from_value(
+                json!({"schemaVersion":1,"projectId":"p","objectId":"hero",
+                "versionId":"version","status":"accepted","name":"Hero","category":"其他","components":[],"references":[],
+                "files":[{"path":"art.png","role":"resource","bytes":8,"sha256":hash}]}),
+            )?,
+            writes: vec![],
+        };
+        Ok((
+            stored,
+            ReviewReceipt {
+                source,
+                report: review,
+            },
+        ))
+    }
+
+    #[test]
+    fn publication_progress_rehashes_incoming_signed_zero_preview_and_preserves_bytes() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let mut store = Store::open(temp.path())?;
+        let (previous, review) = signed_zero_receipt()?;
+        let id = key("p", "publish")?;
+        store.put(super::super::super::KIND, "review", &review)?;
+        store.put(KIND, &id, &previous)?;
+        let bytes = |store: &Store| -> Result<String> {
+            Ok(store.connection.query_row(
+                "SELECT value FROM entities WHERE kind=? AND id=?",
+                rusqlite::params![KIND, id],
+                |row| row.get(0),
+            )?)
+        };
+
+        let mut next = previous.clone();
+        next.writes.push("art.png".into());
+        let mut changed = next.clone();
+        changed.operation.preview.feedback[0]
+            .image
+            .as_mut()
+            .unwrap()
+            .regions[0]
+            .x = 0.0;
+        assert_eq!(changed.operation.preview, next.operation.preview);
+        assert_ne!(
+            serde_json::to_vec(&changed.operation.preview)?,
+            serde_json::to_vec(&next.operation.preview)?
+        );
+        assert_eq!(
+            store
+                .transaction(|db| save(db, &changed))
+                .unwrap_err()
+                .to_string(),
+            "OBJECT_PUBLICATION_RECEIPT_MISMATCH"
+        );
+        assert_eq!(bytes(&store)?, serde_json::to_string(&previous)?);
+        store.transaction(|db| save(db, &next))?;
+        assert_eq!(bytes(&store)?, serde_json::to_string(&next)?);
+        Ok(())
+    }
 }

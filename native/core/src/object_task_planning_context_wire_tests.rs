@@ -5,6 +5,7 @@ use crate::{
     object_task_planning_round as round, object_task_planning_rpc_fixture as fake,
     object_task_planning_store as store, object_tasks,
 };
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
@@ -145,6 +146,7 @@ async fn provider_turn_uses_smaller_wire_but_literal_current_pins_and_equal_evid
     let wire = request["params"]["input"][0]["text"].as_str().unwrap();
     let sent: Value = serde_json::from_str(wire)?;
     assert_eq!(sent, planned);
+    assert_eq!(wire.as_bytes(), serde_json::to_vec(&planned)?);
     let original_bytes = serde_json::to_vec(&original)?.len();
     eprintln!(
         "Planning provider fixture: {original_bytes} -> {} UTF-8 bytes",
@@ -193,5 +195,112 @@ fn unhelpful_history_uses_the_original_provider_shape() -> Result<()> {
     let original = canonical(&f, &key)?;
     assert_eq!(round::context(&f.runtime, &key)?, original);
     assert!(original.get(FORMAT).is_none());
+    Ok(())
+}
+
+fn history_pair(id: &str, row: &Value, latest_status: &str) -> Value {
+    json!({
+        "id": id,
+        "versions": [
+            {"versionId":format!("{id}-v1"),"manifest":{"schemaVersion":1,"status":"accepted","files":[row]}},
+            {"versionId":format!("{id}-v2"),"manifest":{"schemaVersion":1,"status":latest_status,"files":[row]}}
+        ]
+    })
+}
+
+const WIRE_ENCODING: &str = concat!(
+    "An older manifest file entry with sameFileAsNewest is the exact full file row ",
+    "with that path in the same object's last listed version. Use literal rows as-is. ",
+    "This does not change version IDs, order, or acceptance.",
+);
+
+#[test]
+fn history_alias_uses_exact_escape_and_marker_overhead_at_inclusive_threshold() -> Result<()> {
+    let path = "角色/\"模型\"\\组件/🦝\n\u{1}.glb";
+    for marker in [None, Some(json!({"备注":"旧标记🦝\n"})), Some(Value::Null)] {
+        for target in [0, 1023, 1024, 1025] {
+            let row = json!({"path":path,"role":"材质\n\"source\"","bytes":0,"sha256":"00"});
+            let mut original = json!({
+                "project":{"objects":[history_pair("test", &row, "accepted")]},
+                "untouched":"中文 \"数据\" 字段\n"
+            });
+            if let Some(marker) = &marker {
+                original["historyFileEncoding"] = marker.clone();
+            }
+            let mut aliased = original.clone();
+            aliased["project"]["objects"][0]["versions"][0]["manifest"]["files"][0] =
+                json!({"sameFileAsNewest":path});
+            aliased["historyFileEncoding"] = json!(WIRE_ENCODING);
+            let difference = serde_json::to_vec(&original)?.len() as i128
+                - serde_json::to_vec(&aliased)?.len() as i128;
+            let padding = usize::try_from(target - difference)?;
+            // The same role appears twice unencoded and once when the old
+            // row is aliased, so ASCII padding adds that many saved bytes.
+            let role = format!("材质\n\"source\"{}", "x".repeat(padding));
+            for version in 0..2 {
+                original["project"]["objects"][0]["versions"][version]["manifest"]["files"][0]
+                    ["role"] = json!(role);
+            }
+            aliased["project"]["objects"][0]["versions"][1]["manifest"]["files"][0]["role"] =
+                json!(role);
+            let literal = serde_json::to_vec(&original)?;
+            let aliased = serde_json::to_vec(&aliased)?;
+            assert_eq!(literal.len() as i128 - aliased.len() as i128, target);
+            assert_eq!(
+                serde_json::to_vec(&compact(original)?)?,
+                if target >= 1024 { aliased } else { literal },
+                "wrong wire shape at {target} B with existing marker={}",
+                marker.is_some()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn history_alias_preserves_bad_and_pinned_peers_without_losing_valid_overlap() -> Result<()> {
+    let path = "assets/街景/角色.glb";
+    let row = json!({"path":path,"role":"s".repeat(4000),"bytes":11,"sha256":"00"});
+    let mut duplicate = history_pair("bad-duplicate", &row, "accepted");
+    duplicate["versions"][0]["manifest"]["files"] = json!([row, row]);
+    let mut schema = history_pair("bad-schema", &row, "accepted");
+    schema["versions"][0]["manifest"]["schemaVersion"] = json!(2);
+    let mut missing = history_pair("bad-fields", &row, "accepted");
+    missing["versions"][0]["manifest"]["files"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("sha256");
+
+    let original = json!({
+        "draft":{"tasks":[{"baseline":{"selectedVersionId":"draft-v1"}}]},
+        "project":{
+            "tasks":[{"identity":{"baseline":{"selectedVersionId":"task-v1"}}}],
+            "runs":[
+                {"status":"running","baselineVersionId":"active-v1"},
+                {"status":"accepted","baselineVersionId":"settled-v1"}
+            ],
+            "objects":[
+                duplicate,schema,missing,history_pair("sole", &row, "captured"),
+                history_pair("draft", &row, "accepted"),history_pair("task", &row, "accepted"),
+                history_pair("active", &row, "accepted"),history_pair("settled", &row, "accepted")
+            ]
+        }
+    });
+    let mut expected = original.clone();
+    expected["project"]["objects"][7]["versions"][0]["manifest"]["files"][0] =
+        json!({"sameFileAsNewest":path});
+    expected["historyFileEncoding"] = json!(WIRE_ENCODING);
+    assert_eq!(
+        serde_json::to_vec(&compact(original.clone())?)?,
+        serde_json::to_vec(&expected)?
+    );
+
+    let mut rejected_only = original;
+    rejected_only["historyFileEncoding"] = Value::Null;
+    rejected_only["project"]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    assert_eq!(compact(rejected_only.clone())?, rejected_only);
     Ok(())
 }
