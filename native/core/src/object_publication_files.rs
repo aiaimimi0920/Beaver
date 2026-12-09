@@ -1,12 +1,15 @@
 //! Recoverable materialization of exactly the frozen object's owned paths.
 use super::{Preview, Source, Stored};
 use crate::{
-    files::{file_hash, file_hash_limited, linked, safe_path},
+    files::{file_hash, file_hash_limited, linked, safe_path, Change},
     object_version_manifest::{VersionFile, VersionManifest, VersionStatus},
     project_runtime::ProjectRuntime,
 };
 use anyhow::{ensure, Context, Result};
-use std::{collections::BTreeSet, fs};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+};
 
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -22,6 +25,32 @@ fn blob_bytes(runtime: &ProjectRuntime, hash: &str, remaining: u64) -> Result<u6
         "OBJECT_PUBLICATION_BLOB_CHANGED"
     );
     Ok(metadata.len())
+}
+
+/// Share verified archive lengths only within one read pass. Logical file limits
+/// still apply on every use, and later apply/rollback operations re-read the bytes.
+struct BlobPass<'a, V> {
+    sizes: BTreeMap<&'a str, u64>,
+    read: V,
+}
+
+impl<'a, V: FnMut(&str, u64) -> Result<u64>> BlobPass<'a, V> {
+    fn new(read: V) -> Self {
+        Self {
+            sizes: BTreeMap::new(),
+            read,
+        }
+    }
+
+    fn checked(&mut self, hash: &'a str, limit: u64) -> Result<u64> {
+        if let Some(&size) = self.sizes.get(hash) {
+            ensure!(size <= limit, "OBJECT_PUBLICATION_INVALID_BLOB");
+            return Ok(size);
+        }
+        let size = (self.read)(hash, limit)?;
+        self.sizes.insert(hash, size);
+        Ok(size)
+    }
 }
 
 /// A checked candidate depends on the exact frozen input it was made from.
@@ -61,6 +90,7 @@ pub(super) fn freeze(
     let object = &source.records.object;
     let mut remaining = MAX_BYTES;
     let mut files = Vec::new();
+    let mut blobs = BlobPass::new(|hash, limit| blob_bytes(runtime, hash, limit));
     for file in &preview.files {
         let hash = preview
             .paths
@@ -68,7 +98,7 @@ pub(super) fn freeze(
             .find(|c| c.path == file.path)
             .and_then(|c| c.after.as_ref())
             .context("OBJECT_PUBLICATION_FILE_MISSING")?;
-        let bytes = blob_bytes(runtime, hash, remaining)?;
+        let bytes = blobs.checked(hash, remaining)?;
         remaining -= bytes;
         files.push(VersionFile {
             path: file.path.clone(),
@@ -84,7 +114,7 @@ pub(super) fn freeze(
             change.path
         );
         if let Some(hash) = &change.before {
-            blob_bytes(runtime, hash, MAX_BYTES)?;
+            blobs.checked(hash, MAX_BYTES)?;
         }
     }
     Ok(VersionManifest {
@@ -108,33 +138,50 @@ fn current(runtime: &ProjectRuntime, path: &str) -> Result<Option<String>> {
     file_hash(&safe_path(runtime.project_root(), path)?)
 }
 
+fn verify_apply_inputs(
+    runtime: &ProjectRuntime,
+    files: &[VersionFile],
+    paths: &[Change],
+    writes: &[String],
+    read_blob: impl FnMut(&str, u64) -> Result<u64>,
+) -> Result<()> {
+    let mut blobs = BlobPass::new(read_blob);
+    for file in files {
+        ensure!(
+            blobs.checked(&file.sha256, file.bytes)? == file.bytes,
+            "OBJECT_PUBLICATION_INVALID_BLOB"
+        );
+    }
+    // Check every path and blob before any write; an interrupted intent may be at either endpoint.
+    for change in paths {
+        let actual = current(runtime, &change.path)?;
+        ensure!(
+            actual == change.before || (writes.contains(&change.path) && actual == change.after),
+            "OBJECT_PUBLICATION_FILE_DRIFT: {}",
+            change.path
+        );
+        if let Some(hash) = &change.after {
+            blobs.checked(hash, MAX_BYTES)?;
+        }
+        if let Some(hash) = &change.before {
+            blobs.checked(hash, MAX_BYTES)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn apply(
     runtime: &ProjectRuntime,
     saved: &mut Stored,
     checkpoint: &impl Fn(&str) -> Result<()>,
 ) -> Result<()> {
-    for file in &saved.manifest.files {
-        ensure!(
-            blob_bytes(runtime, &file.sha256, file.bytes)? == file.bytes,
-            "OBJECT_PUBLICATION_INVALID_BLOB"
-        );
-    }
-    // Check every path and blob before any write; an interrupted intent may be at either endpoint.
-    for change in &saved.operation.preview.paths {
-        let actual = current(runtime, &change.path)?;
-        ensure!(
-            actual == change.before
-                || (saved.writes.contains(&change.path) && actual == change.after),
-            "OBJECT_PUBLICATION_FILE_DRIFT: {}",
-            change.path
-        );
-        if let Some(hash) = &change.after {
-            blob_bytes(runtime, hash, MAX_BYTES)?;
-        }
-        if let Some(hash) = &change.before {
-            blob_bytes(runtime, hash, MAX_BYTES)?;
-        }
-    }
+    verify_apply_inputs(
+        runtime,
+        &saved.manifest.files,
+        &saved.operation.preview.paths,
+        &saved.writes,
+        |hash, limit| blob_bytes(runtime, hash, limit),
+    )?;
     for change in saved.operation.preview.paths.clone() {
         if change.before == change.after {
             continue;
@@ -209,3 +256,7 @@ pub(super) fn reverse(runtime: &ProjectRuntime, saved: &Stored) -> Result<Vec<St
     }
     Ok(conflicts)
 }
+
+#[cfg(test)]
+#[path = "object_publication_blob_preflight_tests.rs"]
+mod tests;

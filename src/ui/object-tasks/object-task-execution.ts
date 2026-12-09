@@ -133,10 +133,11 @@ export class ObjectTaskExecution {
   }
   filesFor(
     attempt: ObjectExecution["attempt"],
-    purpose: "preview" | `feedback:${string}` = "preview",
+    purpose:
+      "preview" | `feedback:${string}` | `candidate:${string}` = "preview",
   ) {
     const { runId, attemptId } = attempt.target;
-    const key = `${attemptId}:${purpose}`;
+    const key = JSON.stringify([runId, attemptId, purpose]);
     let session = this.files.get(key);
     if (!session) {
       session = new ObjectAttemptFile(

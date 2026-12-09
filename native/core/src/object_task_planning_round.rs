@@ -2,7 +2,7 @@
 use crate::{
     object_task_planning::{brief, Decision, RoundKey, Status},
     object_task_planning_store as repository,
-    object_task_types::{AssumptionSource, PlanAssumption, PlanProposal},
+    object_task_types::{AssumptionSource, Granularity, PlanAssumption, PlanProposal},
     project_runtime::ProjectRuntime,
 };
 use anyhow::{ensure, Result};
@@ -235,6 +235,21 @@ pub fn propose(runtime: &ProjectRuntime, key: &RoundKey, mut proposal: PlanPropo
                 }
             }));
         crate::object_task_types::validate_plan(&proposal, false)?;
+        // Only new planner output is held to this contract. Manual drafts and
+        // previously saved proposals retain their original acceptance text.
+        for task in proposal
+            .tasks
+            .iter()
+            .filter(|task| task.granularity == Granularity::Fine)
+        {
+            ensure!(
+                !task.acceptance
+                    .trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '\u{feff}' | '\u{200b}'))
+                    .is_empty(),
+                "OBJECT_PLANNING_FINE_ACCEPTANCE_REQUIRED: Set acceptance for fine task {} to an observable result of that stage, not the whole-plan acceptance. Correct the proposal in this same round.",
+                task.id,
+            );
+        }
         brief::attach(
             &mut proposal,
             &record.session.input,
@@ -279,3 +294,7 @@ fn excerpt(value: &str, max: usize) -> String {
     }
     format!("{}...", &value[..end])
 }
+
+#[cfg(test)]
+#[path = "object_task_planning_fine_acceptance_tests.rs"]
+mod fine_acceptance_tests;

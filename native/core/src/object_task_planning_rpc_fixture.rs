@@ -95,6 +95,22 @@ fn script(mode: &str) -> Vec<Value> {
             ),
             call(101, "beaver_propose_object_tasks", proposal),
         ],
+        "fix-fine-criterion" => {
+            let mut initial = proposal;
+            initial["tasks"][0]["baseline"] = json!({"basePolicy":"empty"});
+            initial["tasks"].as_array_mut().unwrap().push(json!({
+                "id":"refine-left-eye","granularity":"fine","objectId":"hero",
+                "parentTaskId":"make-hero","stageId":"face-mesh","title":"Refine left eye",
+                "prompt":"Refine the left eye geometry","acceptance":"\u{3000}\n\u{feff}\u{200b}"
+            }));
+            let mut corrected = initial.clone();
+            corrected["tasks"][1]["acceptance"] =
+                json!("An editable mesh with two complete left-eyelid loops");
+            vec![
+                call(100, "beaver_propose_object_tasks", initial),
+                call(101, "beaver_propose_object_tasks", corrected),
+            ]
+        }
         "automatic" => vec![
             call(
                 100,

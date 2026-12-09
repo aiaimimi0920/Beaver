@@ -52,6 +52,45 @@ fn publication_reopens_each_file_boundary_and_commits_once() -> Result<()> {
 }
 
 #[test]
+fn publication_retry_rechecks_same_size_changed_blob_before_any_file_write() -> Result<()> {
+    let f = fixture()?;
+    let request = multiple_files(&f)?;
+    let before = f.object("hero")?;
+    let pending = fail_at(&f, &request, "prepared")?;
+    assert_eq!(pending.state, State::Applying);
+    let hash = pending
+        .preview
+        .paths
+        .iter()
+        .find(|change| change.path == "z.txt")
+        .and_then(|change| change.after.as_deref())
+        .context("fixture output blob missing")?;
+    let blob = f.runtime.files().blob(hash)?;
+    let expected = fs::read(&blob)?;
+    fs::write(&blob, vec![b'X'; expected.len()])?;
+
+    let rejected = publication::publish(&f.runtime, &request)?;
+    assert_eq!(rejected.state, State::Applying);
+    assert!(rejected
+        .error
+        .unwrap_or_default()
+        .contains("OBJECT_PUBLICATION_BLOB_CHANGED"));
+    assert_eq!(f.object("hero")?, before);
+    assert_eq!(task_record(&f, "head")?.status, "awaitingAcceptance");
+    assert_eq!(f.count("object_publication")?, 1);
+    assert!(!f.temp.path().join("a.txt").exists());
+    assert!(!f.temp.path().join("z.txt").exists());
+
+    fs::write(&blob, expected)?;
+    let completed = publication::publish(&f.runtime, &request)?;
+    assert_eq!(completed.state, State::Published);
+    assert_eq!(fs::read_to_string(f.temp.path().join("a.txt"))?, "first");
+    assert_eq!(fs::read_to_string(f.temp.path().join("z.txt"))?, "last");
+    assert_eq!(publication::publish(&f.runtime, &request)?, completed);
+    Ok(())
+}
+
+#[test]
 fn publication_requires_retained_input_checkpoint_after_review_and_on_retry() -> Result<()> {
     const ISSUE: &str = "OBJECT_PUBLICATION_INPUT_CHECKPOINT_UNAVAILABLE: hero.gd";
     for boundary in ["after-review", "pending-retry", "before-commit"] {

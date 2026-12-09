@@ -3,6 +3,7 @@ import type { ObjectCandidateReview } from "./object-candidate-review";
 import type { ObjectAttemptChecks } from "./object-attempt-checks";
 import type { ObjectTaskExecution } from "./object-task-execution";
 import type { ObjectExecution } from "../../shared/object-attempts";
+import { ObjectCandidateReviewFiles } from "./ObjectCandidateReviewFiles";
 import { ObjectCandidateReworkPanel } from "./ObjectCandidateReworkPanel";
 import { ObjectPublicationPanel } from "./ObjectPublicationPanel";
 
@@ -105,7 +106,9 @@ export function ObjectCandidateReviewPanel({
                 {stage.title} · {stage.taskId} · revision {stage.revision} ·{" "}
                 {stage.status === "accepted" ? "已接受" : "等待人工接受"}
                 <p style={{ whiteSpace: "pre-wrap" }}>
-                  {stage.acceptance || "未填写验收要求"}
+                  {stage.acceptance.trim()
+                    ? stage.acceptance
+                    : "未填写验收要求，无法按要求核对。"}
                 </p>
               </li>
             ))}
@@ -122,27 +125,17 @@ export function ObjectCandidateReviewPanel({
           ) : (
             <p>制作基线没有固定引用。</p>
           )}
-          <h5>相对原始制作基线的完整文件清单</h5>
-          <ul>
-            {report.files.map((file) => (
-              <li key={file.path} style={{ overflowWrap: "anywhere" }}>
-                {file.path} ·{" "}
-                {file.before === file.after
-                  ? "未变更"
-                  : !file.before
-                    ? "新增"
-                    : !file.after
-                      ? "删除"
-                      : "修改"}
-                {file.reference ? " · 固定引用" : ""} · 登记归属：
-                {file.owners.join(", ") || "未登记"}
-                <p>
-                  基线 SHA-256：{file.before ?? "无"} / 候选 SHA-256：
-                  {file.after ?? "无"}
-                </p>
-              </li>
-            ))}
-          </ul>
+          <ObjectCandidateReviewFiles
+            files={report.files}
+            viewer={
+              execution && attempt
+                ? execution.filesFor(
+                    attempt,
+                    `candidate:${report.request.requestId}`,
+                  )
+                : undefined
+            }
+          />
           <h5>本次技术复查</h5>
           <ul>
             {report.rules.map((rule) => (

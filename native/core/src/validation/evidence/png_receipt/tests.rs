@@ -31,6 +31,7 @@ fn matching_png_colors_and_hash_are_checked_with_one_read_through_eof() -> Resul
             &digest(&bytes),
             (64, 64),
             "frame",
+            0,
         )?;
         assert_eq!(source.position(), bytes.len() as u64);
     }
@@ -53,6 +54,19 @@ fn replaced_png_of_the_same_dimensions_never_matches_the_old_receipt() -> Result
         "Evidence is missing or has changed: before"
     );
     verify(&path, &digest(&replacement), (64, 64), "before")?;
+    let pixels = rgb(
+        &path,
+        &digest(&replacement),
+        (64, 64),
+        "before",
+        64 * 64 * 3,
+    )?;
+    assert_eq!(pixels.get_pixel(0, 0).0, [21, 71, 107]);
+    let error = rgb(&path, &digest(&replacement), (64, 64), "before", MAX_DECODE).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "PNG evidence pair exceeds decoded size limit"
+    );
     Ok(())
 }
 
@@ -61,7 +75,7 @@ fn digest_matches_do_not_accept_wrong_dimensions_or_incomplete_pixel_data() -> R
     let bytes = png(&[19, 47, 98], ExtendedColorType::Rgb8)?;
     let hash = digest(&bytes);
     for expected in [(63, 64), (65, 64)] {
-        let result = verify_stream(&bytes[..], MAX_COMPRESSED, &hash, expected, "frame");
+        let result = verify_stream(&bytes[..], MAX_COMPRESSED, &hash, expected, "frame", 0);
         assert_eq!(
             result.unwrap_err().to_string(),
             "Evidence resolution changed"
@@ -75,6 +89,7 @@ fn digest_matches_do_not_accept_wrong_dimensions_or_incomplete_pixel_data() -> R
         &digest(truncated),
         (64, 64),
         "frame",
+        0,
     )
     .unwrap_err();
     assert!(error.downcast_ref::<ImageError>().is_some(), "{error}");
@@ -89,13 +104,13 @@ fn appended_bytes_are_hashed_and_limits_apply_to_the_entire_stream() -> Result<(
     grown.extend([b' '; 64]);
     let mut source = Cursor::new(&grown);
     let limit = bytes.len() as u64;
-    let error = verify_stream(&mut source, limit, &hash, (64, 64), "frame").unwrap_err();
+    let error = verify_stream(&mut source, limit, &hash, (64, 64), "frame", 0).unwrap_err();
     assert_eq!(
         error.to_string(),
         "PNG evidence exceeds compressed size limit"
     );
     assert_eq!(source.position(), limit + 1);
-    let error = verify_stream(&grown[..], MAX_COMPRESSED, &hash, (64, 64), "frame").unwrap_err();
+    let error = verify_stream(&grown[..], MAX_COMPRESSED, &hash, (64, 64), "frame", 0).unwrap_err();
     assert!(error
         .to_string()
         .contains("Evidence is missing or has changed"));
@@ -105,6 +120,7 @@ fn appended_bytes_are_hashed_and_limits_apply_to_the_entire_stream() -> Result<(
         &hash,
         (100_000, 100_000),
         "frame",
+        0,
     )
     .unwrap_err();
     assert_eq!(error.to_string(), "PNG evidence exceeds decoded size limit");

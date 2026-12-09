@@ -37,6 +37,53 @@ fn authorize(f: &Fixture, id: &str) -> Result<Request> {
 }
 
 #[test]
+fn retry_rehashes_history_only_content_after_a_previous_successful_verification() -> Result<()> {
+    let f = stopped(State::Interrupted)?;
+    let stop = AtomicBool::new(false);
+    let original = attempts(&f, "head")?.remove(0);
+    let old_hash = &original.output.as_ref().unwrap()["partial.txt"];
+    let input = authorize(&f, "verify-first")?;
+    let (_, lease) = resume::execute(&f.runtime, &input, &stop)?;
+    let lease = lease.unwrap();
+    fs::write(
+        workspace(&f, lease.record())?.join("partial.txt"),
+        "new output",
+    )?;
+    object_attempt::finish(&f.runtime, lease, State::Failed, None, &stop)?;
+    let latest = attempts(&f, "head")?.remove(0);
+    assert!(!latest
+        .output
+        .as_ref()
+        .unwrap()
+        .values()
+        .any(|hash| hash == old_hash));
+
+    let authorized = authorize(&f, "verify-second")?;
+    assert!(
+        recovery::get(&f.runtime, "project-1", "head")?
+            .unwrap()
+            .can_resume
+    );
+    let old_blob = f.runtime.files().blob(old_hash)?;
+    let mut bytes = fs::read(&old_blob)?;
+    bytes[0] ^= 0xff; // Same path and size, different bytes in an old-only checkpoint.
+    fs::write(old_blob, bytes)?;
+
+    let (receipt, lease) = resume::execute(&f.runtime, &authorized, &stop)?;
+    let Some(Outcome::Blocked { report }) = receipt.result else {
+        anyhow::bail!("corrupted history must not grant a retry lease")
+    };
+    assert_eq!(report.content_status, recovery::ContentStatus::Invalid);
+    assert!(report
+        .issues
+        .iter()
+        .any(|issue| issue == "OBJECT_RECOVERY_CONTENT_HASH_MISMATCH"));
+    assert!(lease.is_none());
+    assert_eq!(attempts(&f, "head")?.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn retries_chain_checkpoints_and_keep_immutable_history_after_disposition() -> Result<()> {
     let f = stopped(State::Interrupted)?;
     let original = attempts(&f, "head")?.remove(0);

@@ -1,7 +1,15 @@
-use super::{flow::Action, model::Run, repository};
+use super::{
+    flow::{Action, Definition},
+    model::{Evidence, Run},
+    repository,
+};
 use crate::files::{file_hash, safe_path, Files};
 use anyhow::{bail, ensure, Context, Result};
-use std::{collections::BTreeSet, io::Read};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Read,
+    path::PathBuf,
+};
 
 mod png_receipt;
 
@@ -20,14 +28,31 @@ pub fn media_path(files: &Files, run: &Run, evidence_id: &str) -> Result<std::pa
 }
 
 pub fn validate(files: &Files, run: &Run) -> Result<()> {
+    visual_capture(files, run)?.verify_all()
+}
+
+pub fn validate_capture(files: &Files, run: &Run) -> Result<()> {
+    capture(files, run)?.verify_all()
+}
+
+pub(super) fn visual_capture<'a>(files: &Files, run: &'a Run) -> Result<Capture<'a>> {
     ensure!(
         run.kind == "visual",
         "Only visual validation runs can be confirmed"
     );
-    validate_capture(files, run)
+    capture(files, run)
 }
 
-pub fn validate_capture(files: &Files, run: &Run) -> Result<()> {
+/// Frozen identity, timeline and capture coverage. File verification is separate
+/// so comparison can authenticate each frame while reading its pixels.
+pub(super) struct Capture<'a> {
+    directory: PathBuf,
+    definition: &'a Definition,
+    items: &'a [Evidence],
+    points: BTreeMap<(&'a str, &'a str), &'a Evidence>,
+}
+
+fn capture<'a>(files: &Files, run: &'a Run) -> Result<Capture<'a>> {
     ensure!(
         ["visual", "objectPreview"].contains(&run.kind.as_str())
             && run.status == "completed"
@@ -47,10 +72,13 @@ pub fn validate_capture(files: &Files, run: &Run) -> Result<()> {
     );
     let directory = repository::run_dir(files, &run.id)?;
     let mut ids = BTreeSet::new();
-    let mut points = BTreeSet::new();
+    let mut points = BTreeMap::new();
     for evidence in &run.evidence {
         ensure!(
-            ids.insert(&evidence.id) && points.insert((&evidence.kind, &evidence.point)),
+            ids.insert(&evidence.id)
+                && points
+                    .insert((evidence.kind.as_str(), evidence.point.as_str()), evidence)
+                    .is_none(),
             "Duplicate evidence identifier or point"
         );
         ensure!(
@@ -60,47 +88,6 @@ pub fn validate_capture(files: &Files, run: &Run) -> Result<()> {
                 && evidence.end >= evidence.start,
             "Invalid evidence timeline"
         );
-        let path = safe_path(&directory, &evidence.file)?;
-        if evidence.kind != "image" {
-            ensure!(
-                file_hash(&path)?.as_ref() == Some(&evidence.sha256),
-                "Evidence is missing or has changed: {}",
-                evidence.point
-            );
-        }
-        match evidence.kind.as_str() {
-            "image" => png_receipt::verify(
-                &path,
-                &evidence.sha256,
-                (flow.definition.config.width, flow.definition.config.height),
-                &evidence.point,
-            )?,
-            "video" => {
-                let mut file = std::fs::File::open(path)?;
-                let mut header = [0u8; 4];
-                file.read_exact(&mut header)?;
-                ensure!(
-                    header == [0x1a, 0x45, 0xdf, 0xa3]
-                        && file.metadata()?.len() >= 1000
-                        && evidence.end > 0.0,
-                    "Video is empty or invalid"
-                );
-                let events = evidence.state["events"]
-                    .as_array()
-                    .context("Video events missing")?;
-                ensure!(
-                    events.len() == flow.definition.steps.len(),
-                    "Video timeline incomplete"
-                );
-                for (event, step) in events.iter().zip(&flow.definition.steps) {
-                    ensure!(
-                        event["step"] == step.id,
-                        "Video events do not match the recorded flow"
-                    );
-                }
-            }
-            _ => bail!("Unknown evidence media type"),
-        }
     }
     for step in &flow.definition.steps {
         let suffix = if matches!(step.action, Action::Capture) {
@@ -110,10 +97,9 @@ pub fn validate_capture(files: &Files, run: &Run) -> Result<()> {
         } else {
             continue;
         };
+        let point = format!("{}:{suffix}", step.id);
         ensure!(
-            run.evidence
-                .iter()
-                .any(|e| e.kind == "image" && e.point == format!("{}:{suffix}", step.id)),
+            points.contains_key(&("image", point.as_str())),
             "Required capture point missing: {}",
             step.id
         );
@@ -128,5 +114,83 @@ pub fn validate_capture(files: &Files, run: &Run) -> Result<()> {
                 == 1,
         "Required video missing"
     );
-    Ok(())
+    Ok(Capture {
+        directory,
+        definition: &flow.definition,
+        items: &run.evidence,
+        points,
+    })
+}
+
+impl<'a> Capture<'a> {
+    pub(super) fn items(&self) -> &'a [Evidence] {
+        self.items
+    }
+
+    pub(super) fn matching(&self, evidence: &Evidence) -> Option<&'a Evidence> {
+        self.points
+            .get(&(evidence.kind.as_str(), evidence.point.as_str()))
+            .copied()
+    }
+
+    fn size(&self) -> (u32, u32) {
+        (self.definition.config.width, self.definition.config.height)
+    }
+
+    pub(super) fn rgb(&self, evidence: &Evidence, held_pixels: u64) -> Result<image::RgbImage> {
+        ensure!(
+            evidence.kind == "image",
+            "Only PNG evidence has comparison pixels"
+        );
+        png_receipt::rgb(
+            &safe_path(&self.directory, &evidence.file)?,
+            &evidence.sha256,
+            self.size(),
+            &evidence.point,
+            held_pixels,
+        )
+    }
+
+    pub(super) fn verify(&self, evidence: &Evidence) -> Result<()> {
+        let path = safe_path(&self.directory, &evidence.file)?;
+        if evidence.kind == "image" {
+            return png_receipt::verify(&path, &evidence.sha256, self.size(), &evidence.point);
+        }
+        ensure!(
+            file_hash(&path)?.as_ref() == Some(&evidence.sha256),
+            "Evidence is missing or has changed: {}",
+            evidence.point
+        );
+        ensure!(evidence.kind == "video", "Unknown evidence media type");
+        let mut file = std::fs::File::open(path)?;
+        let mut header = [0u8; 4];
+        file.read_exact(&mut header)?;
+        ensure!(
+            header == [0x1a, 0x45, 0xdf, 0xa3]
+                && file.metadata()?.len() >= 1000
+                && evidence.end > 0.0,
+            "Video is empty or invalid"
+        );
+        let events = evidence.state["events"]
+            .as_array()
+            .context("Video events missing")?;
+        ensure!(
+            events.len() == self.definition.steps.len(),
+            "Video timeline incomplete"
+        );
+        for (event, step) in events.iter().zip(&self.definition.steps) {
+            ensure!(
+                event["step"] == step.id,
+                "Video events do not match the recorded flow"
+            );
+        }
+        Ok(())
+    }
+
+    fn verify_all(&self) -> Result<()> {
+        for evidence in self.items {
+            self.verify(evidence)?;
+        }
+        Ok(())
+    }
 }

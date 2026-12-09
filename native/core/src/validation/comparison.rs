@@ -1,12 +1,11 @@
 use super::{
-    model::{Baseline, Run},
+    evidence::{self, Capture},
+    model::{Baseline, Evidence, Run},
     repository,
 };
-use crate::{
-    files::{safe_path, Files},
-    store::Store,
-};
-use anyhow::{bail, Context, Result};
+use crate::{files::Files, store::Store};
+use anyhow::{anyhow, bail, Context, Result};
+use image::RgbImage;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -35,44 +34,97 @@ pub fn compare_with(
     run: &mut Run,
     baseline: Option<&(Baseline, Run)>,
 ) -> Result<()> {
-    validate_evidence(files, run)?;
+    let current_capture = evidence::visual_capture(files, run)?;
     let Some((baseline, previous)) = baseline else {
+        verify_current(&current_capture)?;
         run.verdict = "missingBaseline".into();
         return Ok(());
     };
     let flow = run.flow.as_ref().context("Missing flow")?;
-    super::judgment::baseline_valid(baseline, previous)?;
-    if baseline.project_id != run.project_id
-        || baseline.flow_id != flow.id
-        || baseline.signature != flow.definition.signature()?
-        || previous.engine_version != run.engine_version
-        || previous.runner_version != run.runner_version
-    {
-        run.verdict = "stale".into();
-        return Ok(());
+    let compatible = (|| -> Result<bool> {
+        super::judgment::baseline_valid(baseline, previous)?;
+        Ok(baseline.project_id == run.project_id
+            && baseline.flow_id == flow.id
+            && baseline.signature == flow.definition.signature()?
+            && previous.engine_version == run.engine_version
+            && previous.runner_version == run.runner_version)
+    })();
+    match compatible {
+        Ok(true) => {}
+        Ok(false) => {
+            verify_current(&current_capture)?;
+            run.verdict = "stale".into();
+            return Ok(());
+        }
+        Err(error) => {
+            verify_current(&current_capture)?;
+            return Err(error);
+        }
     }
-    validate_evidence(files, previous)?;
+    let previous_capture = match evidence::visual_capture(files, previous) {
+        Ok(capture) => capture,
+        Err(error) => {
+            verify_current(&current_capture)?;
+            return Err(error);
+        }
+    };
+    let config = &flow.definition.config;
+    let (green, findings) = compare_artifacts(
+        &current_capture,
+        &previous_capture,
+        &config.masks,
+        config.threshold,
+    )?;
+    run.verdict = if green { "autoPassed" } else { "needsReview" }.into();
+    run.judgments.push(
+        json!({"id":repository::id(),"at":repository::now(),"source":"automatic",
+        "method":super::judgment::METHOD,"baselineId":baseline.id,
+        "runId":run.id,"snapshotId":run.snapshot_id,"baselineSnapshotId":previous.snapshot_id,
+        "evidenceDigest":repository::digest(&run.evidence)?,"baselineEvidenceDigest":repository::digest(&previous.evidence)?,
+        "threshold":config.threshold,"verdict":run.verdict,"findings":findings}),
+    );
+    Ok(())
+}
+
+fn verify_current(capture: &Capture<'_>) -> Result<()> {
+    for item in capture.items() {
+        artifact(capture.verify(item), "当前画面证据", item)?;
+    }
+    Ok(())
+}
+
+fn artifact<T>(result: Result<T>, side: &str, item: &Evidence) -> Result<T> {
+    result.map_err(|error| anyhow!("{side}「{}」：{error:#}", item.point))
+}
+
+fn compare_artifacts(
+    current_capture: &Capture<'_>,
+    previous_capture: &Capture<'_>,
+    masks: &[[u32; 4]],
+    threshold: f64,
+) -> Result<(bool, Vec<Value>)> {
     let mut findings = vec![];
-    let mut green = run.evidence.len() == previous.evidence.len();
-    let current_dir = repository::run_dir(files, &run.id)?;
-    let previous_dir = repository::run_dir(files, &previous.id)?;
-    for current in &run.evidence {
-        let old = previous
-            .evidence
-            .iter()
-            .find(|old| old.point == current.point && old.kind == current.kind);
-        let Some(old) = old else {
+    let mut green = current_capture.items().len() == previous_capture.items().len();
+    for current in current_capture.items() {
+        let Some(old) = previous_capture.matching(current) else {
+            artifact(current_capture.verify(current), "当前画面证据", current)?;
             green = false;
             findings.push(json!({"point":current.point,"reason":"No matching baseline point"}));
             continue;
         };
         let (score, worst_tile) = if current.kind == "image" {
-            similarity(
-                &safe_path(&current_dir, &current.file)?,
-                &safe_path(&previous_dir, &old.file)?,
-                &flow.definition.config.masks,
-            )?
+            // Only keep the current pair. The second decoder must account for
+            // the first frame's RGB buffer in its allocation budget.
+            let a = artifact(current_capture.rgb(current, 0), "当前画面证据", current)?;
+            let b = artifact(
+                previous_capture.rgb(old, a.as_raw().len() as u64),
+                "基准画面证据",
+                old,
+            )?;
+            similarity_pixels(&a, &b, masks)?
         } else {
+            artifact(current_capture.verify(current), "当前画面证据", current)?;
+            artifact(previous_capture.verify(old), "基准画面证据", old)?;
             let current_events = event_steps(&current.state);
             let old_events = event_steps(&old.state);
             let valid = !current_events.is_empty()
@@ -80,8 +132,8 @@ pub fn compare_with(
                 && (current.end - old.end).abs() <= old.end * 0.2 + 1.0;
             (if valid { 1.0 } else { 0.0 }, if valid { 1.0 } else { 0.0 })
         };
-        let passed = score >= flow.definition.config.threshold
-            && worst_tile >= flow.definition.config.threshold
+        let passed = score >= threshold
+            && worst_tile >= threshold
             && (current.kind != "image" || current.state["scene"] == old.state["scene"]);
         green &= passed;
         findings.push(
@@ -89,15 +141,12 @@ pub fn compare_with(
             "score":score,"worstTile":worst_tile,"passed":passed}),
         );
     }
-    run.verdict = if green { "autoPassed" } else { "needsReview" }.into();
-    run.judgments.push(
-        json!({"id":repository::id(),"at":repository::now(),"source":"automatic",
-        "method":super::judgment::METHOD,"baselineId":baseline.id,
-        "runId":run.id,"snapshotId":run.snapshot_id,"baselineSnapshotId":previous.snapshot_id,
-        "evidenceDigest":repository::digest(&run.evidence)?,"baselineEvidenceDigest":repository::digest(&previous.evidence)?,
-        "threshold":flow.definition.config.threshold,"verdict":run.verdict,"findings":findings}),
-    );
-    Ok(())
+    for old in previous_capture.items() {
+        if current_capture.matching(old).is_none() {
+            artifact(previous_capture.verify(old), "基准画面证据", old)?;
+        }
+    }
+    Ok((green, findings))
 }
 
 fn event_steps(value: &Value) -> Vec<&Value> {
@@ -110,6 +159,10 @@ fn event_steps(value: &Value) -> Vec<&Value> {
 pub fn similarity(a: &Path, b: &Path, masks: &[[u32; 4]]) -> Result<(f64, f64)> {
     let a = image::ImageReader::open(a)?.decode()?.to_rgb8();
     let b = image::ImageReader::open(b)?.decode()?.to_rgb8();
+    similarity_pixels(&a, &b, masks)
+}
+
+fn similarity_pixels(a: &RgbImage, b: &RgbImage, masks: &[[u32; 4]]) -> Result<(f64, f64)> {
     if a.dimensions() != b.dimensions() {
         return Ok((0.0, 0.0));
     }
@@ -151,3 +204,6 @@ pub fn similarity(a: &Path, b: &Path, masks: &[[u32; 4]]) -> Result<(f64, f64)> 
     }
     Ok((1.0 - sum / count as f64, worst))
 }
+
+#[cfg(test)]
+mod tests;

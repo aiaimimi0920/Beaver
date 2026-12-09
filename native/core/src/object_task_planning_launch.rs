@@ -21,6 +21,7 @@ pub const INSTRUCTIONS: &str = concat!(
     "Only medium tasks select baseline: {basePolicy: latestAccepted}, {basePolicy: pinnedVersion, selectedVersionId: an accepted version ID on that object}, or {basePolicy: empty}. ",
     "For a new object with no accepted version, explicitly propose empty. Omission means latestAccepted and fails at claim time if no accepted version exists; never silently substitute empty. ",
     "Dependencies must exist and be acyclic. A single medium or fine addition is valid; no minimum step count. Each task needs a clear title, prompt and acceptance. ",
+    "Fine acceptance must describe a nonblank, observable result for that stage, not copy the whole-plan acceptance. Fix an invalid proposal within the current turn. ",
     "Beaver appends the original owner goal, whole-plan acceptance and explicit owner answers to the relevant new task instructions. Keep each proposed prompt focused on its own step and do not copy the full brief. ",
     "Do not claim that a proposal is committed or executed. The user must explicitly adopt and then commit it. Never replace or reinterpret a recorded user answer silently. Use the user's language.",
 );

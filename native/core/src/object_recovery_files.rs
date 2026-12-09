@@ -116,36 +116,62 @@ pub(super) fn baseline_input(project: &str, records: &Records) -> Result<Snapsho
 }
 
 fn content(runtime: &ProjectRuntime, records: &Records) -> Result<Snapshot> {
-    let mut input = baseline_input(runtime.project_id(), records)?;
+    let input = baseline_input(runtime.project_id(), records)?;
     let baseline = records
         .preparation
         .baseline
         .as_ref()
         .context("OBJECT_RUN_BASELINE_MISSING")?;
     object_import_content::verify(runtime.project_root(), &baseline.versions)?;
-    for attempt in records.history.iter().chain(records.attempt.iter()) {
-        ensure!(attempt.input == input, "OBJECT_RECOVERY_INPUT_MISMATCH");
-        let checkpoint = attempt.output.as_ref().unwrap_or(&attempt.input);
-        verify_checkpoint(runtime, checkpoint)?;
-        input = checkpoint.clone();
-    }
-    Ok(input)
+    let checkpoints = records
+        .history
+        .iter()
+        .chain(records.attempt.iter())
+        .map(|attempt| {
+            (
+                &attempt.input,
+                attempt.output.as_ref().unwrap_or(&attempt.input),
+            )
+        });
+    let storage = runtime.files();
+    let final_checkpoint = verify_checkpoint_chain(&input, checkpoints, |hash| {
+        verify_checkpoint_blob(&storage, hash)
+    })?;
+    Ok(final_checkpoint.clone())
 }
 
-fn verify_checkpoint(runtime: &ProjectRuntime, checkpoint: &Snapshot) -> Result<()> {
-    valid_snapshot(checkpoint)?;
-    for hash in checkpoint.values().collect::<BTreeSet<_>>() {
-        let path = runtime.files().blob(hash)?;
-        let metadata = fs::symlink_metadata(&path).context("OBJECT_RECOVERY_CONTENT_MISSING")?;
-        ensure!(
-            metadata.is_file() && !files::linked(&metadata),
-            "OBJECT_RECOVERY_INVALID_CONTENT_PATH"
-        );
-        ensure!(
-            files::file_hash_limited(&path, Some(FILE_LIMIT))?.as_deref() == Some(hash),
-            "OBJECT_RECOVERY_CONTENT_HASH_MISMATCH"
-        );
+fn verify_checkpoint_chain<'a>(
+    mut expected: &'a Snapshot,
+    checkpoints: impl IntoIterator<Item = (&'a Snapshot, &'a Snapshot)>,
+    mut verify_blob: impl FnMut(&str) -> Result<()>,
+) -> Result<&'a Snapshot> {
+    // Only deduplicate proven content within this call. A new verification or
+    // resume must re-open and hash the blobs, even with an unchanged receipt.
+    let mut verified = BTreeSet::new();
+    for (input, checkpoint) in checkpoints {
+        ensure!(input == expected, "OBJECT_RECOVERY_INPUT_MISMATCH");
+        valid_snapshot(checkpoint)?;
+        for hash in checkpoint.values().collect::<BTreeSet<_>>() {
+            if verified.insert(hash) {
+                verify_blob(hash)?;
+            }
+        }
+        expected = checkpoint;
     }
+    Ok(expected)
+}
+
+fn verify_checkpoint_blob(storage: &files::Files, hash: &str) -> Result<()> {
+    let path = storage.blob(hash)?;
+    let metadata = fs::symlink_metadata(&path).context("OBJECT_RECOVERY_CONTENT_MISSING")?;
+    ensure!(
+        metadata.is_file() && !files::linked(&metadata),
+        "OBJECT_RECOVERY_INVALID_CONTENT_PATH"
+    );
+    ensure!(
+        files::file_hash_limited(&path, Some(FILE_LIMIT))?.as_deref() == Some(hash),
+        "OBJECT_RECOVERY_CONTENT_HASH_MISMATCH"
+    );
     Ok(())
 }
 
@@ -184,3 +210,7 @@ fn workspace(
     }
     Ok(WorkspaceStatus::MatchesCheckpoint)
 }
+
+#[cfg(test)]
+#[path = "object_recovery_files_tests.rs"]
+mod tests;
