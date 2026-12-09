@@ -12,6 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "live_preview_layout_tests.rs"]
+mod layout;
+
 fn wait_frame(service: &Service, input: &Value, revision: u64) -> Result<Value> {
     let start = Instant::now();
     loop {

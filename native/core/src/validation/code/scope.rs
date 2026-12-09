@@ -80,8 +80,14 @@ pub(super) fn verify(
 ) -> Result<()> {
     ensure!(!cases.is_empty(), "GUT 没有执行任何用例");
     let mut covered = vec![false; directories.len()];
+    let mut last_verified = None;
     for (index, case) in cases.iter().enumerate() {
         ensure!(!case.name.is_empty(), "GUT 第 {} 条用例缺少名称", index + 1);
+        // GUT emits each script's cases consecutively. The same exact classname
+        // has already validated its frozen source and marked every matching directory.
+        if last_verified == Some(case.file.as_str()) {
+            continue;
+        }
         let source = source_in(&case.file, snapshot).with_context(|| {
             format!(
                 "GUT 第 {} 条用例在冻结的候选项目中找不到对应测试脚本",
@@ -99,6 +105,7 @@ pub(super) fn verify(
             }
         }
         ensure!(in_scope, "GUT 测试脚本不在本次登记的范围：{source}");
+        last_verified = Some(case.file.as_str());
     }
     if require_each {
         let missing: Vec<_> = directories
@@ -204,6 +211,71 @@ mod tests {
             let candidate = format!("{directory}/test_game.gd");
             let error = frozen(&config, &snapshot(&[&candidate])).unwrap_err();
             assert!(error.to_string().contains(directory));
+        }
+    }
+
+    #[test]
+    fn repeated_exact_classnames_preserve_nested_and_required_directory_coverage() {
+        let class = "tests/部件/é.gd.套组";
+        let other = "integrations/test_io.gd";
+        let last = "tests/untested/test_last.gd";
+        let dirs = [
+            "tests".into(),
+            "tests/部件".into(),
+            "integrations".into(),
+            "tests/untested".into(),
+        ];
+        let snapshot = snapshot(&["tests/部件/é.gd", other, last]);
+        let mut cases = vec![row(class), row(class), row(other), row(class)];
+        let error = verify(&dirs, &cases, &snapshot, true).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "GUT 未在必测目录执行用例：tests/untested"
+        );
+        cases.push(row(last));
+        assert!(verify(&dirs, &cases, &snapshot, true).is_ok());
+    }
+
+    #[test]
+    fn grouped_classnames_do_not_hide_the_first_invalid_case_or_raw_alias() {
+        let class = "tests/部件/é.gd.套组";
+        let snapshot = snapshot(&["tests/部件/é.gd", "tests/other.gd"]);
+        let dirs = ["tests".into()];
+        let mut unnamed = row(class);
+        unnamed.name.clear();
+        for (index, cases) in [
+            (2, vec![row(class), unnamed.clone(), row("invalid.gd")]),
+            (
+                4,
+                vec![
+                    row(class),
+                    row(class),
+                    row("tests/other.gd"),
+                    unnamed.clone(),
+                ],
+            ),
+        ] {
+            let error = verify(&dirs, &cases, &snapshot, true).unwrap_err();
+            assert_eq!(error.to_string(), format!("GUT 第 {index} 条用例缺少名称"));
+        }
+        for raw in [
+            "Tests/部件/é.gd.套组",
+            "tests/部件/e\u{301}.gd.套组",
+            "tests/部件/é.gd.套组.",
+            "tests/部件/../é.gd.套组",
+            "res://tests/部件/é.gd.套组",
+        ] {
+            let error = verify(
+                &dirs,
+                &[row(class), row(class), row(raw), unnamed.clone()],
+                &snapshot,
+                true,
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "GUT 第 3 条用例在冻结的候选项目中找不到对应测试脚本",
+            );
         }
     }
 }

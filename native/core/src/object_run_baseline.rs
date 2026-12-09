@@ -24,6 +24,19 @@ pub struct FrozenBaseline {
     pub content_digest: String,
 }
 
+impl FrozenBaseline {
+    /// The frozen target version remains editable. Every other pinned version
+    /// in the verified closure was brought into the work area as a fixed reference.
+    pub(crate) fn reference_versions<'a>(
+        &'a self,
+        target_object_id: &'a str,
+    ) -> impl Iterator<Item = &'a VersionManifest> + 'a {
+        self.versions
+            .iter()
+            .filter(move |version| version.object_id != target_object_id)
+    }
+}
+
 pub(crate) fn resolve(connection: &Connection, task: &TaskRecord) -> Result<FrozenBaseline> {
     let Identity::Medium {
         object_id,

@@ -22,6 +22,8 @@ pub(crate) struct Selection {
     pub digest: String,
 }
 
+type CatalogIndex<'a> = BTreeMap<&'a String, &'a ObjectRecord>;
+
 pub(crate) fn digest(value: &impl Serialize) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
 }
@@ -51,6 +53,15 @@ fn select_with(
     version_id: &str,
     historical: bool,
 ) -> Result<Selection> {
+    select_indexed(
+        &catalog_index(objects, project_id)?,
+        object_id,
+        version_id,
+        historical,
+    )
+}
+
+fn catalog_index<'a>(objects: &'a [ObjectRecord], project_id: &str) -> Result<CatalogIndex<'a>> {
     let mut catalog = BTreeMap::new();
     for object in objects {
         ensure!(
@@ -59,6 +70,15 @@ fn select_with(
             object.id
         );
     }
+    Ok(catalog)
+}
+
+fn select_indexed(
+    catalog: &CatalogIndex<'_>,
+    object_id: &str,
+    version_id: &str,
+    historical: bool,
+) -> Result<Selection> {
     let mut pending = vec![(object_id.to_owned(), version_id.to_owned())];
     let mut versions = BTreeMap::new();
     let mut component_owners = BTreeMap::new();
@@ -137,14 +157,21 @@ fn owner(
 }
 
 pub(crate) fn inspect(objects: &[ObjectRecord], project_id: &str) -> Vec<ImportVersion> {
+    // All browsed versions use the same immutable catalog. Reuse only its
+    // validated index; each version still owns its exact dependency checks.
+    let catalog = catalog_index(objects, project_id).map_err(|error| error.to_string());
     objects
         .iter()
         .flat_map(|object| {
             object.versions.iter().map(|version| {
-                let result = select(objects, project_id, &object.id, &version.version_id);
-                let (source_digest, blocker) = match result {
-                    Ok(selection) => (Some(selection.digest), None),
-                    Err(error) => (None, Some(error.to_string())),
+                let (source_digest, blocker) = match &catalog {
+                    Ok(index) => {
+                        match select_indexed(index, &object.id, &version.version_id, false) {
+                            Ok(selection) => (Some(selection.digest), None),
+                            Err(error) => (None, Some(error.to_string())),
+                        }
+                    }
+                    Err(blocker) => (None, Some(blocker.clone())),
                 };
                 ImportVersion {
                     object_id: object.id.clone(),
@@ -156,3 +183,7 @@ pub(crate) fn inspect(objects: &[ObjectRecord], project_id: &str) -> Vec<ImportV
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "object_import_snapshot_tests.rs"]
+mod tests;

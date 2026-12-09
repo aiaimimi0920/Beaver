@@ -7,6 +7,7 @@ import {
   type QueueMove,
   type QueueReceipt,
 } from "../../shared/object-task-queue";
+import { workspaceNotifications } from "./object-task-workspace-notifications";
 
 type Api = (method: string, input: unknown) => Promise<unknown>;
 interface State {
@@ -37,6 +38,15 @@ export class ObjectTaskQueueSession {
   private generation = 0;
   private disposed = false;
   private pending: Pending | null = null;
+  private readonly notifications = workspaceNotifications(
+    () =>
+      !this.disposed &&
+      !this.pending &&
+      !this.state.proposal &&
+      this.state.phase !== "loading" &&
+      this.state.phase !== "submitting",
+    () => this.read(true),
+  );
   constructor(
     readonly projectId: string,
     private api: Api,
@@ -52,32 +62,59 @@ export class ObjectTaskQueueSession {
   private set(next: Partial<State>) {
     this.state = { ...this.state, ...next };
     for (const listener of this.listeners) listener();
+    this.notifications.stateChanged();
   }
   cancel = () => {
     this.generation++;
     this.disposed = true;
     this.pending = null;
+    this.notifications.cancel();
   };
   refresh = async () => {
+    await this.read(false);
+  };
+  notified = () =>
+    this.disposed ? Promise.resolve() : this.notifications.notified();
+
+  private deferForPreview(notification: boolean): boolean {
+    if (!notification || !this.state.proposal) return false;
+    // The preview owns the exact version and anchors until explicitly resolved.
+    // Fetch again afterward rather than replacing it with a stale read.
+    void this.notifications.notified();
+    return true;
+  }
+
+  private async read(notification: boolean): Promise<boolean> {
     if (this.disposed || this.pending || this.state.phase === "submitting")
-      return;
+      return false;
     const generation = ++this.generation;
-    this.set({ phase: "loading", proposal: null, error: "", retry: false });
+    if (!notification)
+      this.set({ phase: "loading", proposal: null, error: "", retry: false });
+    if (generation !== this.generation) return false;
     try {
-      const view = parseQueueView(
-        await this.api("objectTask.queueView", { projectId: this.projectId }),
-        this.projectId,
-      );
-      if (generation === this.generation) this.set({ phase: "ready", view });
+      const raw = await this.api("objectTask.queueView", {
+        projectId: this.projectId,
+      });
+      if (generation !== this.generation) return false;
+      const view = parseQueueView(raw, this.projectId);
+      // Version is an optimistic mutation guard; only the whole parsed view
+      // can establish that the rendered order, blockers, and states did not change.
+      if (
+        notification &&
+        this.state.phase === "ready" &&
+        JSON.stringify(view) === JSON.stringify(this.state.view)
+      )
+        return true;
+      if (this.deferForPreview(notification)) return true;
+      this.set({ phase: "ready", view, error: "", retry: false });
+      return true;
     } catch (error) {
-      if (generation === this.generation)
-        this.set({ phase: "failed", error: String(error) });
+      if (generation !== this.generation || this.deferForPreview(notification))
+        return false;
+      this.set({ phase: "failed", error: String(error) });
+      return false;
     }
-  };
-  notified = () => {
-    if (!this.state.proposal && !this.pending && this.state.phase !== "loading")
-      void this.refresh();
-  };
+  }
   preview = (taskId: string, index: number) => {
     if (
       this.disposed ||

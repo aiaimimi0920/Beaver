@@ -123,12 +123,7 @@ pub(super) fn build(
         .output
         .as_ref()
         .context("OBJECT_CHECK_OUTPUT_REQUIRED")?;
-    let references: Vec<_> = baseline
-        .versions
-        .iter()
-        .filter(|v| v.object_id != object.id)
-        .cloned()
-        .collect();
+    let references: Vec<_> = baseline.reference_versions(&object.id).cloned().collect();
     let reference_files = crate::object_run_baseline::snapshot(&references)?;
     for (path, hash) in &reference_files {
         ensure!(

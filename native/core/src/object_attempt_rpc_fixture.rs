@@ -70,6 +70,30 @@ fn wait_for_release(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn reference_mode(mode: &str) -> bool {
+    matches!(
+        mode,
+        "preserve-references" | "edit-reference" | "rename-reference"
+    )
+}
+
+fn simulated_scene_edit(input: &Value, mode: &str) -> Result<()> {
+    let context: Value =
+        serde_json::from_str(input["params"]["input"][0]["text"].as_str().unwrap())?;
+    let has_fixed_reference = context["fixedReferences"]
+        .as_array()
+        .is_some_and(|entries| entries.iter().any(|entry| entry["path"] == "rival.tscn"));
+    fs::write("hero.tscn", "authorized hero scene edit")?;
+    // Without the explicit hint the mock edits both similarly shaped scenes.
+    if mode == "rename-reference" {
+        fs::rename("rival.tscn", "rival-temp.tscn")?;
+        fs::rename("rival-temp.tscn", "RIVAL.tscn")?;
+    } else if mode == "edit-reference" || !has_fixed_reference {
+        fs::write("rival.tscn", "unauthorized reference edit")?;
+    }
+    Ok(())
+}
+
 #[test]
 fn fake_server() -> Result<()> {
     let Some(root) = std::env::var_os("BEAVER_ATTEMPT_FAKE_ROOT") else {
@@ -103,7 +127,11 @@ fn fake_server() -> Result<()> {
             _ => None,
         };
         if method == "turn/start" {
-            fs::write("result.txt", "fine output")?;
+            if reference_mode(&mode) {
+                simulated_scene_edit(&input, &mode)?;
+            } else {
+                fs::write("result.txt", "fine output")?;
+            }
             if mode == "godot" {
                 fs::write("project.godot", "config_version=5\n")?;
                 fs::write(
@@ -112,6 +140,9 @@ fn fake_server() -> Result<()> {
                 )?;
             }
             spawn_writer(root)?;
+            if reference_mode(&mode) {
+                fs::remove_file("child-output.txt")?;
+            }
             if mode == "early" {
                 for phase in ["item/started", "item/completed"] {
                     writeln!(
@@ -166,8 +197,15 @@ fn fake_server() -> Result<()> {
                     "error":{"message":"Provider rejected test-provider-secret"}}})
                 )?,
                 "early" | "hang" => {}
+                mode if reference_mode(mode) => {
+                    writeln!(stdout, "{}", callback(300, json!({"operation":"context"})))?;
+                }
                 _ => writeln!(stdout, "{}", completed("thread", "turn"))?,
             }
+        }
+        if reference_mode(&mode) && input["id"] == 300 {
+            assert_eq!(input["result"]["success"], true);
+            writeln!(stdout, "{}", completed("thread", "turn"))?;
         }
         if mode == "identities" && input["id"] == 100 {
             assert!(input["error"]["message"]

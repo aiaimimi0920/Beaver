@@ -45,6 +45,12 @@ GLB 也允许将资源保存在单独文件中。`object_publication_glb_sidecar
 
 单次预览只更新模型视口一次。临时 RGBA 必须刚好等于宽 × 高 × 4，最大 8,294,400 字节（1080p）；临时文件不随最终预览保留。Beaver 在内存中生成并验摘要，写出一张静态 PNG。定向测试 `gltf_static_preview_real_dark_and_translucent_models_show_without_recoloring` 和 `gltf_static_preview_real_frozen_texture_keeps_four_authored_colors` 分别检查暗色、半透明、全透明和外置冻结贴图。实际窗口/游戏创作验收仍独立进行。
 
+## Godot 场景实时预览
+
+实时预览改变输出大小时保留项目原有的设计分辨率和缩放规则。场景画面、HUD 和边栏与同一冻结内容的截图对齐。点选和框选仍以完整预览图为坐标，黑边不命中物体，跨越黑边的选框只在实际内容区域查询。相机位置、截图摘要和帧标识仍按原流程核对，历史截图不重做，预览不能代替验收。
+
+使用已配置的 `BEAVER_TEST_GODOT` 在隔离环境运行 `cargo test --locked -p beaver-core --lib -- live_preview_real_preserves_authored_bars_hud_and_frozen_picks --ignored`。用左右留边、上下留边和关闭拉伸的合成项目，对照冻结原图与实时预览，并验证实物边缘、黑边和跨边选框。不存在留边且画布与输出大小一致时，不为补边额外复制一张图。
+
 ## 独立原生验收与耗时基线
 
 仅在明确安排了原生验收的专用环境运行。不接管正在使用的 Beaver，不读旧项目、旧凭据或旧发布。按仓库原生验收要求用 `scripts/start-fresh-native-test.ps1` 创建新空白项目及独立数据目录。新版对象规划与发布须通过原生业务 API/UI，不用旧版无界面任务替代。没有获准使用的模型或引擎时记录缺项，不手写游戏文件帮助这条验收通过。

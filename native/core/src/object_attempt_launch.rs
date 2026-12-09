@@ -31,6 +31,7 @@ pub const INSTRUCTIONS: &str = concat!(
     "Execute only the supplied fine task in this shared object workspace. ",
     "The task definition, acceptance criteria and input snapshot are frozen. ",
     "Use beaver_object_attempt to discover available Beaver capabilities, inspect the frozen context or read original input files by path and hash. Its scope is bound to this attempt; unavailable capabilities must not be assumed. ",
+    "Preserve every path in fixedReferences: do not edit, delete, rename, or regenerate those pinned reference files. If inputState is changed or missing, report the inherited conflict rather than trying to repair the foreign file or claiming success. ",
     "For frozen PNG feedback, call inputFile with its path and hash and inspect the returned image before editing. Region numbers follow the feedback array order in normalized top-left image coordinates; these are historical image regions, not engine hits. Recheck the current content before applying changes. ",
     "When context.feedbackImage is present, call feedbackImage without arguments other than operation to inspect that historical publication feedback. It is bound to this fine task and may differ from the current input; use its exact numbered regions and re-localize against current content. ",
     "Do not edit application state, the original project, sibling workspaces or personal configuration. ",

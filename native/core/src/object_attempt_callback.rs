@@ -2,12 +2,12 @@
 #[path = "object_attempt_feedback.rs"]
 mod feedback_image;
 use crate::{
-    object_attempt::{self, Lease},
-    object_attempt_file,
+    object_attempt::{self, Attempt, Lease},
+    object_attempt_file, object_run_baseline,
     project_runtime::ProjectRuntime,
 };
 use anyhow::{ensure, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub(crate) const TOOL: &str = "beaver_object_attempt";
@@ -35,14 +35,61 @@ pub(crate) fn definition() -> Value {
         }}})
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ReferenceInput {
+    Unchanged,
+    Changed,
+    Missing,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FixedReference<'a> {
+    path: &'a str,
+    input_state: ReferenceInput,
+}
+
+fn fixed_references(record: &Attempt) -> Result<Vec<FixedReference<'_>>> {
+    let baseline = record
+        .preparation
+        .baseline
+        .as_ref()
+        .context("OBJECT_RUN_BASELINE_MISSING")?;
+    let files = baseline
+        .reference_versions(&record.preparation.run.object_id)
+        .flat_map(|version| &version.files);
+    let mut references = Vec::new();
+    for file in files {
+        let input_state = match record.input.get(&file.path) {
+            None => ReferenceInput::Missing,
+            Some(hash) if hash == &file.sha256 => ReferenceInput::Unchanged,
+            Some(_) => ReferenceInput::Changed,
+        };
+        references.push(FixedReference {
+            path: &file.path,
+            input_state,
+        });
+    }
+    if !references.is_empty() {
+        // Reuse baseline closure checks, including path aliases with the editable
+        // version. Never expose a conflicting fixed/editable classification.
+        object_run_baseline::snapshot(&baseline.versions)?;
+    }
+    Ok(references)
+}
+
 pub(crate) fn context(runtime: &ProjectRuntime, lease: &Lease) -> Result<Value> {
     let record = lease.record();
-    Ok(
-        json!({"projectId":record.preparation.project_id,"objectId":record.preparation.run.object_id,
+    let references = fixed_references(record)?;
+    let mut value = json!({"projectId":record.preparation.project_id,"objectId":record.preparation.run.object_id,
         "runId":record.preparation.run.id,"attemptId":record.id,"fine":record.fine,
         "medium":record.preparation.medium,"baseline":record.preparation.baseline,"input":record.input,
-        "feedbackImage":feedback_image::resolve(runtime, record)?}),
-    )
+        "feedbackImage":feedback_image::resolve(runtime, record)?});
+    if !references.is_empty() {
+        value["fixedReferences"] = serde_json::to_value(references)?;
+    }
+    Ok(value)
 }
 
 pub(crate) fn call(runtime: &ProjectRuntime, lease: &Lease, params: &Value) -> Result<Value> {

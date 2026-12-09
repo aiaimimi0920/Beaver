@@ -7,7 +7,7 @@ use super::{
 };
 use anyhow::{anyhow, Result};
 use std::{
-    collections::BTreeSet,
+    collections::{hash_map::Entry, BTreeSet, HashMap},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -45,6 +45,14 @@ fn owned_projects(
 }
 
 fn claim(state: &State, kind: &str) -> Result<Option<(Run, Arc<AtomicBool>, Storage)>> {
+    claim_with_upgrade_gate(state, kind, crate::workflows::upgrade_blocked)
+}
+
+fn claim_with_upgrade_gate(
+    state: &State,
+    kind: &str,
+    mut upgrade_blocked: impl FnMut(&crate::store::Store, &str) -> Result<bool>,
+) -> Result<Option<(Run, Arc<AtomicBool>, Storage)>> {
     if state.stop.load(Ordering::SeqCst) {
         return Ok(None);
     }
@@ -66,14 +74,18 @@ fn claim(state: &State, kind: &str) -> Result<Option<(Run, Arc<AtomicBool>, Stor
             .lock()
             .map_err(|_| anyhow!("Database lock unavailable"))?;
         let owned = owned_projects(&storage, &store, &project_ids)?;
+        let mut upgrade_gates = HashMap::new();
         for run in store.list::<Run>("validationRun")? {
-            let owned_by_storage = owned.contains(&run.project_id);
-            if owned_by_storage
-                && !crate::workflows::upgrade_blocked(&store, &run.project_id)?
-                && run.managed
-                && matches_lane(&run.kind, kind)
-                && run.status == "queued"
-            {
+            let Some(project) = owned.get(run.project_id.as_str()) else {
+                continue;
+            };
+            // Probe on the first owned row, even terminal history, to preserve
+            // gate errors and their order. Reuse only within this store scan.
+            let blocked = match upgrade_gates.entry(project.as_str()) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => *entry.insert(upgrade_blocked(&store, project)?),
+            };
+            if !blocked && run.managed && matches_lane(&run.kind, kind) && run.status == "queued" {
                 candidates.push((run, storage.clone()));
             }
         }
@@ -94,8 +106,9 @@ fn claim(state: &State, kind: &str) -> Result<Option<(Run, Arc<AtomicBool>, Stor
         .lock()
         .map_err(|_| anyhow!("Database lock unavailable"))?;
     let current: Run = repository::get(&store, "validationRun", &run.id)?;
+    // Never reuse a discovery result for authoritative admission.
     if !owned_projects(&storage, &store, &project_ids)?.contains(&current.project_id)
-        || crate::workflows::upgrade_blocked(&store, &current.project_id)?
+        || upgrade_blocked(&store, &current.project_id)?
         || !current.managed
         || !matches_lane(&current.kind, kind)
         || current.status != "queued"
@@ -255,3 +268,7 @@ mod lifecycle_tests;
 #[cfg(test)]
 #[path = "jobs_registration_tests.rs"]
 mod registration_tests;
+
+#[cfg(test)]
+#[path = "jobs_upgrade_gate_tests.rs"]
+mod upgrade_gate_tests;

@@ -1,3 +1,6 @@
+#[path = "object_attempt_fixed_reference_tests.rs"]
+mod fixed_references;
+
 use super::{attempt_fixture::*, run_fixture};
 use crate::{object_attempt, object_attempt_callback as callback, object_attempt_control};
 use anyhow::Result;

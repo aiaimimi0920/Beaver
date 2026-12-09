@@ -99,9 +99,7 @@ pub(super) fn build(
         blockers.push("OBJECT_REVISION_DRIFT".into());
     }
     let references: Vec<_> = baseline
-        .versions
-        .iter()
-        .filter(|version| version.object_id != records.object.id)
+        .reference_versions(&records.object.id)
         .map(|version| Reference {
             object_id: version.object_id.clone(),
             version_id: version.version_id.clone(),
@@ -115,8 +113,13 @@ pub(super) fn build(
     }) {
         blockers.push("REFERENCE_CLOSURE_REVIEW_REQUIRED".into());
     }
+    let fixed_paths: BTreeSet<_> = baseline
+        .reference_versions(&records.object.id)
+        .flat_map(|version| version.files.iter().map(|file| file.path.to_lowercase()))
+        .collect();
     let mut files = Vec::new();
     for path in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+        let folded = path.to_lowercase();
         let owners: Vec<_> = source
             .objects
             .iter()
@@ -124,17 +127,11 @@ pub(super) fn build(
                 object
                     .files
                     .iter()
-                    .any(|file| file.path.to_lowercase() == path.to_lowercase())
+                    .any(|file| file.path.to_lowercase() == folded)
             })
             .map(|object| object.id.clone())
             .collect();
-        let reference = baseline.versions.iter().any(|version| {
-            version.object_id != records.object.id
-                && version
-                    .files
-                    .iter()
-                    .any(|file| file.path.to_lowercase() == path.to_lowercase())
-        });
+        let reference = fixed_paths.contains(&folded);
         // Show unchanged files too: ownership and reference closure cover the whole candidate.
         if !reference && (owners.len() != 1 || owners[0] != records.object.id) {
             blockers.push(format!("FILE_OWNERSHIP_REVIEW_REQUIRED: {path}"));
