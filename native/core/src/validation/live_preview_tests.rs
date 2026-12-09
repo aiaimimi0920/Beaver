@@ -14,6 +14,8 @@ use std::{
 
 #[path = "live_preview_camera_tests.rs"]
 mod camera;
+#[path = "live_preview_cull_tests.rs"]
+mod cull;
 #[path = "live_preview_dedup_tests.rs"]
 mod dedup;
 #[path = "live_preview_layout_tests.rs"]

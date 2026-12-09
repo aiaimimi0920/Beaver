@@ -2,6 +2,7 @@ extends RefCounted
 
 # Copy geometry at the rendered frame boundary; never query a later live scene.
 const MAX_TRIANGLES := 100000
+const CULL_UNKNOWN := -1
 var meshes: Array[Dictionary] = []
 var transform: Transform3D
 var inverse_projection: Projection
@@ -25,9 +26,14 @@ func collect(node: Node, mask: int) -> void:
 		var supported := mesh != null and node.skin == null and node.material_overlay == null
 		if supported and mesh is ArrayMesh:
 			supported = mesh.get_blend_shape_count() == 0
+		var modes := PackedInt32Array()
 		if supported:
 			for surface in mesh.get_surface_count():
 				var material: Material = node.get_active_material(surface)
+				if material is BaseMaterial3D:
+					modes.append(material.cull_mode)
+				else:
+					modes.append(BaseMaterial3D.CULL_BACK if material == null else CULL_UNKNOWN)
 				if material != null and material.next_pass != null:
 					supported = false
 				if material is ShaderMaterial:
@@ -44,16 +50,65 @@ func collect(node: Node, mask: int) -> void:
 			if triangles + faces.size() / 3 > MAX_TRIANGLES:
 				skipped += 1
 			else:
+				var pose: Transform3D = node.global_transform
 				for index in faces.size():
-					faces[index] = node.global_transform * faces[index]
+					faces[index] = pose * faces[index]
 				triangles += faces.size() / 3
-				meshes.append({"path": str(root_path(node)), "faces": faces})
+				var determinant := pose.basis.determinant()
+				var valid_pose := pose.is_finite() and is_finite(determinant) and determinant != 0.0
+				meshes.append({
+					"path": str(root_path(node)), "faces": faces,
+					"culls": cull_ranges(mesh, modes, int(faces.size() / 3)) if valid_pose else [],
+					"orientation": -1.0 if determinant < 0.0 else 1.0
+				})
 		else:
 			skipped += 1
 	elif node is GeometryInstance3D and node.is_visible_in_tree():
 		skipped += 1
 	for child in node.get_children():
 		collect(child, mask)
+
+
+func cull_ranges(mesh: Mesh, modes: PackedInt32Array, total: int) -> Array[Vector2i]:
+	if modes.is_empty() or total == 0:
+		return []
+	var uniform := true
+	for mode in modes:
+		if mode != modes[0]:
+			uniform = false
+			break
+	if uniform:
+		return [Vector2i(total, modes[0])]
+	if not mesh is ArrayMesh:
+		return []
+	# ArrayMesh.get_faces() flattens triangle surfaces in order. Store only
+	# exclusive ends so per-frame geometry and triangle indices stay intact.
+	var ranges: Array[Vector2i] = []
+	var end := 0
+	for surface in modes.size():
+		var topology: int = mesh.surface_get_primitive_type(surface)
+		if topology not in [Mesh.PRIMITIVE_TRIANGLES, Mesh.PRIMITIVE_TRIANGLE_STRIP]:
+			continue
+		var count: int = mesh.surface_get_array_index_len(surface)
+		if count == 0:
+			count = mesh.surface_get_array_len(surface)
+		if count < 3 or (topology == Mesh.PRIMITIVE_TRIANGLES and count % 3 != 0):
+			return []
+		end += int(count / 3) if topology == Mesh.PRIMITIVE_TRIANGLES else count - 2
+		ranges.append(Vector2i(end, modes[surface]))
+	return ranges if end == total else []
+
+
+func face_cull(ranges: Array, triangle: int) -> int:
+	var low := 0
+	var high := ranges.size()
+	while low < high:
+		var mid := (low + high) >> 1
+		if triangle < ranges[mid].x:
+			high = mid
+		else:
+			low = mid + 1
+	return ranges[low].y if low < ranges.size() else CULL_UNKNOWN
 
 
 func root_path(node: Node) -> NodePath:
@@ -80,12 +135,21 @@ func pick(point: Dictionary) -> Dictionary:
 				continue
 			var distance: float = start.distance_to(position)
 			if distance < nearest:
-				nearest = distance
 				var normal := (
 					(faces[index + 2] - faces[index])
 					. cross(faces[index + 1] - faces[index])
 					. normalized()
 				)
+				var mode := face_cull(item.culls, int(index / 3))
+				# Godot flips face culling for mirrored mesh instances. Keep the
+				# receipt's world-space normal, correcting only the facing test.
+				var facing: float = normal.dot(end - start) * item.orientation
+				if (
+					(mode == BaseMaterial3D.CULL_BACK and facing >= 0.0)
+					or (mode == BaseMaterial3D.CULL_FRONT and facing <= 0.0)
+				):
+					continue
+				nearest = distance
 				hit = {
 					"nodePath": item.path,
 					"triangle": index / 3,

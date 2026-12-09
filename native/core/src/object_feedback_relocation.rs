@@ -94,6 +94,27 @@ pub(crate) fn resolve_pair(
     target_frame: &Reference,
     confirmation: &Confirmation,
 ) -> Result<(Value, Resolved)> {
+    let original = resolve_source(db, target, confirmation)?;
+    let current = frames::resolve(db, target, target_frame)?;
+    let source = bind_regions(original, &current, confirmation)?;
+    Ok((current, source))
+}
+
+/// Rework already verifies the reviewed target before examining its history.
+/// Keep that diagnostic order and use the same verified frame to bind regions.
+pub(super) fn resolve_rework_pair(
+    db: &Connection,
+    target: &Attempt,
+    target_frame: &Reference,
+    confirmation: &Confirmation,
+) -> Result<(Value, Resolved)> {
+    let current = frames::resolve(db, target, target_frame)?;
+    let original = resolve_source(db, target, confirmation)?;
+    let source = bind_regions(original, &current, confirmation)?;
+    Ok((current, source))
+}
+
+fn resolve_source(db: &Connection, target: &Attempt, confirmation: &Confirmation) -> Result<Value> {
     confirmation.validate()?;
     let source = crate::object_attempt_view::read(
         db,
@@ -106,8 +127,14 @@ pub(crate) fn resolve_pair(
             && source.preparation.run.object_id == target.preparation.run.object_id,
         "FEEDBACK_RELOCATION_SOURCE_MISMATCH"
     );
-    let mut original = frames::resolve(db, &source, &confirmation.source_frame)?;
-    let current = frames::resolve(db, target, target_frame)?;
+    frames::resolve(db, &source, &confirmation.source_frame)
+}
+
+fn bind_regions(
+    mut original: Value,
+    current: &Value,
+    confirmation: &Confirmation,
+) -> Result<Resolved> {
     let source_regions = original["selection"]["regions"]
         .as_array()
         .context("PREVIEW_FEEDBACK_SELECTION_REQUIRED")?;
@@ -132,12 +159,9 @@ pub(crate) fn resolve_pair(
         .remove("dataUrl")
         .and_then(|v| v.as_str().map(str::to_owned))
         .context("PREVIEW_FRAME_PNG_REQUIRED")?;
-    Ok((
-        current,
-        Resolved {
-            confirmation: confirmation.clone(),
-            source_frame: original,
-            data_url,
-        },
-    ))
+    Ok(Resolved {
+        confirmation: confirmation.clone(),
+        source_frame: original,
+        data_url,
+    })
 }

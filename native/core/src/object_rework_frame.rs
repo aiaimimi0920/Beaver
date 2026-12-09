@@ -1,4 +1,5 @@
 //! Rework attachment authority follows validated resume receipts, including plain retries.
+use super::super::super::candidate::publication::deferred::frames;
 use crate::{object_attempt::Attempt, object_attempt_file, project_runtime::ProjectRuntime};
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
@@ -116,23 +117,26 @@ pub(crate) fn resolve(runtime: &ProjectRuntime, attempt: &Attempt) -> Result<Opt
                 let Some(reference) = approval.preview_frame else {
                     return Ok(None);
                 };
-                let mut frame =
-                    super::super::super::candidate::publication::deferred::frames::resolve(
-                        db, &source, &reference,
-                    )?;
+                // The receipt above and this attachment each validate separately.
+                // Within this check, the mapping and payload share one target read.
+                let (mut frame, relocation) = match approval.relocation.as_ref() {
+                    Some(confirmation) => {
+                        let (frame, relocation) = super::relocation::resolve_rework_pair(
+                            db,
+                            &source,
+                            &reference,
+                            confirmation,
+                        )?;
+                        (frame, Some(relocation))
+                    }
+                    None => (frames::resolve(db, &source, &reference)?, None),
+                };
                 let data_url = frame["frame"]
                     .as_object_mut()
                     .context("PREVIEW_FRAME_PNG_REQUIRED")?
                     .remove("dataUrl")
                     .and_then(|v| v.as_str().map(str::to_owned))
                     .context("PREVIEW_FRAME_PNG_REQUIRED")?;
-                let relocation = approval
-                    .relocation
-                    .as_ref()
-                    .map(|confirmation| {
-                        super::relocation::resolve(db, &source, &reference, confirmation)
-                    })
-                    .transpose()?;
                 return Ok(Some(Binding {
                     rework_request_id: id.clone(),
                     source_attempt_id: source.id,

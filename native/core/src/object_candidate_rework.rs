@@ -74,12 +74,13 @@ fn definition(
     );
     let mut fine = records.fine.clone().context("OBJECT_ATTEMPT_NOT_FOUND")?;
     if let Some(reference) = &approval.preview_frame {
-        super::super::candidate::publication::deferred::frames::resolve(
-            connection, previous, reference,
-        )?;
-        if let Some(relocation) = &approval.relocation {
-            self::relocation::resolve(connection, previous, reference, relocation)?;
+        if let Some(confirmation) = &approval.relocation {
+            relocation::resolve_rework_pair(connection, previous, reference, confirmation)?;
             fine.prompt.push_str("\n\nOwner-confirmed historical region correspondence is attached to feedbackImage. Inspect both labeled images and the zero-based region mapping. An absent region has no current counterpart; never copy its old coordinates. Confirmation applies only to this input checkpoint, not future topology.");
+        } else {
+            super::super::candidate::publication::deferred::frames::resolve(
+                connection, previous, reference,
+            )?;
         }
         fine.prompt.push_str(&format!(
             "\n\nArchived numbered frame feedback (attempt {}; archive {} / {}): call beaver_object_attempt feedbackImage to inspect the original PNG, numbered regions, optional historical static mesh receipts and camera provenance. Box receipts include occluded meshes and may be truncated. Re-localize against current content before editing; image coordinates alone do not assert 3D hits.",

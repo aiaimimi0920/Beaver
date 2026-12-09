@@ -3,6 +3,12 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
+import {
+  ModelPreviewPaint,
+  modelPreviewPixelRatio,
+  modelPreviewViewport,
+} from "./model-preview-paint";
+
 export function ModelPreview({
   url,
   fit = false,
@@ -26,7 +32,6 @@ export function ModelPreview({
       setError("当前设备无法创建 WebGL 预览，可将模型交给 Codex 处理。");
       return;
     }
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     host.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
     scene.background = new THREE.Color("#090c11");
@@ -38,12 +43,71 @@ export function ModelPreview({
     camera.position.set(3, 2, 3);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    const resize = () => {
-      const height = fit ? Math.max(1, host.clientHeight) : 360;
-      renderer.setSize(host.clientWidth, height);
-      camera.aspect = host.clientWidth / height;
-      camera.updateProjectionMatrix();
+    let viewport: ReturnType<typeof modelPreviewViewport> = null;
+    let hasSize = false;
+    let contextLost = false;
+    let resolution: MediaQueryList | undefined;
+    let observedDpr: number | undefined;
+    const resolutionChanged = () => resize();
+    const syncPixelRatio = () => {
+      const dpr = window.devicePixelRatio;
+      if (observedDpr !== dpr) {
+        resolution?.removeEventListener("change", resolutionChanged);
+        resolution = window.matchMedia(`(resolution: ${dpr}dppx)`);
+        resolution.addEventListener("change", resolutionChanged);
+        observedDpr = dpr;
+      }
+      const ratio = modelPreviewPixelRatio(dpr);
+      if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
     };
+    const shown = () => !dead && !document.hidden && !host.closest("[hidden]");
+    const paint = new ModelPreviewPaint(
+      () => shown() && hasSize && !contextLost,
+      () => {
+        // Some environments expose a new ratio before delivering resize or
+        // media-query notifications. Apply it on the next legitimate paint.
+        syncPixelRatio();
+        // With damping on, update emits "change" until the camera settles.
+        controls.update();
+        renderer.render(scene, camera);
+      },
+    );
+    controls.addEventListener("change", paint.request);
+    const resize = () => {
+      const next =
+        shown() &&
+        modelPreviewViewport(host.clientWidth, host.clientHeight, fit);
+      hasSize = !!next;
+      if (!next || contextLost) {
+        paint.cancel();
+        return;
+      }
+      // Don't send a zero-size drawing buffer or aspect to a hidden preview.
+      syncPixelRatio();
+      if (viewport?.width !== next.width || viewport?.height !== next.height) {
+        renderer.setSize(next.width, next.height);
+        camera.aspect = next.width / next.height;
+        camera.updateProjectionMatrix();
+      }
+      viewport = next;
+      paint.request();
+    };
+    const loseContext = () => {
+      contextLost = true;
+      paint.cancel();
+    };
+    const restoreContext = () => {
+      contextLost = false;
+      viewport = null;
+      resize();
+    };
+    renderer.domElement.addEventListener("webglcontextlost", loseContext);
+    renderer.domElement.addEventListener(
+      "webglcontextrestored",
+      restoreContext,
+    );
+    document.addEventListener("visibilitychange", resize);
+    window.addEventListener("resize", resize);
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(host);
@@ -64,6 +128,7 @@ export function ModelPreview({
       camera.far = extent * 100 + 100;
       camera.updateProjectionMatrix();
       controls.update();
+      paint.request();
       setLoadedModel(true);
     };
     const failed = (e: unknown) => {
@@ -72,14 +137,19 @@ export function ModelPreview({
     if (new URL(url).pathname.toLowerCase().endsWith(".obj"))
       new OBJLoader().load(url, loaded, undefined, failed);
     else new GLTFLoader().load(url, (g) => loaded(g.scene), undefined, failed);
-    renderer.setAnimationLoop(() => {
-      controls.update();
-      renderer.render(scene, camera);
-    });
     return () => {
       dead = true;
       observer.disconnect();
-      renderer.setAnimationLoop(null);
+      document.removeEventListener("visibilitychange", resize);
+      window.removeEventListener("resize", resize);
+      resolution?.removeEventListener("change", resolutionChanged);
+      renderer.domElement.removeEventListener("webglcontextlost", loseContext);
+      renderer.domElement.removeEventListener(
+        "webglcontextrestored",
+        restoreContext,
+      );
+      paint.close();
+      controls.removeEventListener("change", paint.request);
       controls.dispose();
       if (model) dispose(model);
       renderer.dispose();
