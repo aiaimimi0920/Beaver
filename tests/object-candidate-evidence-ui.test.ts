@@ -2,8 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { openCandidateOutput } from "../src/ui/object-tasks/ObjectCandidateReviewFiles";
-import { ObjectCandidateReviewPanel } from "../src/ui/object-tasks/ObjectCandidateReviewPanel";
+import {
+  candidateModelTarget,
+  openCandidateOutput,
+} from "../src/ui/object-tasks/ObjectCandidateReviewFiles";
+import {
+  candidateReviewModelScope,
+  ObjectCandidateReviewPanel,
+} from "../src/ui/object-tasks/ObjectCandidateReviewPanel";
 import { deferred, execution, session } from "./fixtures/object-attempts";
 import { candidateReport } from "./fixtures/object-candidate-review";
 
@@ -176,4 +182,89 @@ test("row preview pins the exact output path and digest, not a baseline or anoth
   html = render();
   assert.match(html, /冻结文件响应与所选文件不匹配/);
   assert.doesNotMatch(html, /Wrong frozen content/);
+});
+
+test("candidate review presents a direct static model entry only for its frozen current output", async () => {
+  const saved = candidateReport(request);
+  const model = {
+    path: "props/Chair.GLB",
+    before: null,
+    after: "f".repeat(64),
+    owners: ["fine"],
+    reference: false,
+  };
+  saved.files.push(
+    model,
+    { ...model, path: "removed.gltf", before: "b".repeat(64), after: null },
+    { ...model, path: "scene.tscn" },
+    { ...model, path: "notes.GLTF.txt" },
+  );
+  const calls: string[] = [];
+  const owner = session(async (method) => {
+    calls.push(method);
+    return [saved];
+  });
+  const review = owner.candidateFor(attempt);
+  await review.refresh();
+  const props = {
+    session: review,
+    checks: owner.checksFor(attempt),
+    execution: owner,
+    attempt,
+  };
+  const html = renderToStaticMarkup(
+    createElement(ObjectCandidateReviewPanel, props),
+  );
+  assert.match(html, /aria-label="查看候选模型预览：props\/Chair\.GLB"/);
+  assert.match(html, /aria-label="查看候选输出：props\/Chair\.GLB"/);
+  assert.equal((html.match(/aria-label="查看候选模型预览：/g) ?? []).length, 1);
+  assert.deepEqual(calls, ["objectTask.candidateReviews"]);
+  const mismatch = { ...attempt, target: { ...attempt.target, generation: 2 } };
+  const stale = renderToStaticMarkup(
+    createElement(ObjectCandidateReviewPanel, { ...props, attempt: mismatch }),
+  );
+  assert.doesNotMatch(stale, /aria-label="查看候选模型预览：/);
+});
+
+test("static preview target derives its exact project, attempt, path and output digest", () => {
+  const scope = candidateReviewModelScope("p", attempt, request);
+  const file = {
+    path: "models/animated.gltf",
+    before: "1".repeat(64),
+    after: "2".repeat(64),
+    owners: [],
+    reference: true,
+  };
+  assert.deepEqual(candidateModelTarget(scope, file), {
+    projectId: "p",
+    runId: attempt.target.runId,
+    attemptId: attempt.target.attemptId,
+    checkpoint: "output",
+    path: "models/animated.gltf",
+    sha256: file.after,
+  });
+  assert.equal(candidateReviewModelScope("other", attempt, request), undefined);
+  assert.equal(
+    candidateReviewModelScope(
+      "p",
+      { ...attempt, outputCaptured: false },
+      request,
+    ),
+    undefined,
+  );
+  assert.equal(
+    candidateModelTarget(scope, { ...file, after: null }),
+    undefined,
+  );
+  assert.equal(
+    candidateModelTarget(scope, { ...file, after: "bad" }),
+    undefined,
+  );
+  assert.equal(
+    candidateModelTarget(scope, {
+      ...file,
+      path: "project/scenes/allowed-for-normal-body.tscn",
+    }),
+    undefined,
+  );
 });

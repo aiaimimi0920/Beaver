@@ -59,6 +59,14 @@ fn staging_directory(parent: &Path) -> Result<&Path> {
 }
 
 pub(super) fn restore(blob: &Path, destination: &Path, hash: &str) -> Result<()> {
+    restore_inner(blob, destination, hash, true)
+}
+
+pub(super) fn restore_disposable(blob: &Path, destination: &Path, hash: &str) -> Result<()> {
+    restore_inner(blob, destination, hash, false)
+}
+
+fn restore_inner(blob: &Path, destination: &Path, hash: &str, sync: bool) -> Result<()> {
     let mut source = match File::open(blob) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => bail!("快照内容缺失或损坏"),
@@ -72,7 +80,9 @@ pub(super) fn restore(blob: &Path, destination: &Path, hash: &str) -> Result<()>
         .tempfile_in(staging_directory(parent)?)?;
     copy_verified(&mut source, &mut temporary, hash)?;
     drop(source);
-    temporary.as_file().sync_all()?;
+    if sync {
+        temporary.as_file().sync_all()?;
+    }
     fs::create_dir_all(parent)?;
     temporary
         .persist(destination)

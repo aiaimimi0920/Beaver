@@ -1,11 +1,36 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ObjectCandidateReview } from "./object-candidate-review";
 import type { ObjectAttemptChecks } from "./object-attempt-checks";
 import type { ObjectTaskExecution } from "./object-task-execution";
 import type { ObjectExecution } from "../../shared/object-attempts";
-import { ObjectCandidateReviewFiles } from "./ObjectCandidateReviewFiles";
+import type { ObjectCandidateReport } from "../../shared/object-candidate-review";
+import {
+  ObjectCandidateReviewFiles,
+  type CandidateModelScope,
+} from "./ObjectCandidateReviewFiles";
 import { ObjectCandidateReworkPanel } from "./ObjectCandidateReworkPanel";
 import { ObjectPublicationPanel } from "./ObjectPublicationPanel";
+
+export function candidateReviewModelScope(
+  projectId: string | undefined,
+  attempt: ObjectExecution["attempt"] | undefined,
+  request: ObjectCandidateReport["request"],
+): CandidateModelScope | undefined {
+  if (
+    !projectId ||
+    !attempt ||
+    !attempt.outputCaptured ||
+    projectId !== attempt.projectId ||
+    projectId !== request.projectId ||
+    JSON.stringify(attempt.target) !== JSON.stringify(request.target)
+  )
+    return;
+  return {
+    projectId,
+    runId: request.target.runId,
+    attemptId: request.target.attemptId,
+  };
+}
 
 const blockers: Record<string, string> = {
   FINAL_FINE_OWNER_ACCEPTANCE_REQUIRED: "最后细任务尚未人工接受",
@@ -44,6 +69,7 @@ export function ObjectCandidateReviewPanel({
     void session.refresh();
     return session.cancel;
   }, [session]);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const latest = technical.reports.at(-1);
   return (
     <section aria-label="对象整体候选审阅">
@@ -80,7 +106,21 @@ export function ObjectCandidateReviewPanel({
         <p>尚无整体候选审阅记录，请先完成上方技术检查。</p>
       )}
       {state.reports.map((report) => (
-        <details key={report.request.requestId}>
+        <details
+          key={report.request.requestId}
+          onToggle={(event) => {
+            if (event.target !== event.currentTarget) return;
+            const visible = event.currentTarget.open;
+            const id = report.request.requestId;
+            setOpened((current) => {
+              if (current.has(id) === visible) return current;
+              const next = new Set(current);
+              if (visible) next.add(id);
+              else next.delete(id);
+              return next;
+            });
+          }}
+        >
           <summary>{report.time} · 整体候选（冻结时尚未接受或发布）</summary>
           <p>
             审阅 ID：{report.request.requestId} · 技术报告：
@@ -127,6 +167,12 @@ export function ObjectCandidateReviewPanel({
           )}
           <ObjectCandidateReviewFiles
             files={report.files}
+            modelScope={candidateReviewModelScope(
+              execution?.projectId,
+              attempt,
+              report.request,
+            )}
+            visible={opened.has(report.request.requestId)}
             viewer={
               execution && attempt
                 ? execution.filesFor(

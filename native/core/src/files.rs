@@ -122,6 +122,23 @@ impl Files {
         }
         Ok(())
     }
+    /// Install verified input only in a new disposable validator workspace.
+    /// Project and evidence writes retain the normal durable restore path.
+    pub(crate) fn restore_validation_workspace(
+        &self,
+        snapshot: &Snapshot,
+        temporary: &tempfile::TempDir,
+    ) -> Result<PathBuf> {
+        let target = temporary.path().join("project");
+        fs::create_dir(&target)?;
+        for (relative, hash) in snapshot {
+            let destination = safe_path(&target, relative)?;
+            let blob = self.blob(hash)?;
+            blob_io::restore_disposable(&blob, &destination, hash)?;
+        }
+        Ok(target)
+    }
+
     pub fn changes(before: &Snapshot, after: &Snapshot) -> Vec<Change> {
         diff::changes(before, after)
     }

@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { z } from "zod";
+import {
+  loadTaskConversationDraft,
+  matchesDelegationReceipt,
+  useTaskConversationRoute,
+} from "./task-conversation-drafts";
 import type { Task } from "../shared/types";
 import { directions, taskDirection, taskAttention } from "../shared/task-board";
 import { TaskResources } from "./TaskResources";
@@ -37,29 +41,12 @@ export function TaskConversation({
   open: (id: string) => void;
 }) {
   const draftKey = `beaver.task-draft.v1.${task.id}`;
-  const [draft] = useState(() => {
-    try {
-      return z
-        .object({
-          text: z.string(),
-          answers: z.record(z.string(), z.string()),
-          pendingId: z.string().optional(),
-          automatic: z.array(z.string()).optional(),
-        })
-        .parse(JSON.parse(localStorage.getItem(draftKey) ?? "{}"));
-    } catch {
-      return {
-        text: "",
-        answers: {} as Record<string, string>,
-        pendingId: undefined,
-        automatic: [],
-      };
-    }
-  });
+  const [draft] = useState(() => loadTaskConversationDraft(draftKey));
   const lastPending = useRef(draft.pendingId);
   const [tab, setTab] = useState("对话");
   const [draftError, setDraftError] = useState("");
   const [text, setText] = useState(draft.text);
+  const [delegateText, setDelegateText] = useState(draft.delegateText);
   const [busy, setBusy] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>(draft.answers);
   const [autoIds, setAutoIds] = useState<string[]>(draft.automatic ?? []);
@@ -70,6 +57,7 @@ export function TaskConversation({
   const [mode, setMode] = useState("补充");
   const children = tasks.filter((item) => item.parentTaskId === task.id);
   const delegating = tab === "子任务";
+  const route = useTaskConversationRoute(task, tab, paneVisible);
   const pending = task.clarifications?.find((item) => !item.answers);
   const question =
     pending?.questions[Math.min(questionIndex, pending.questions.length - 1)];
@@ -90,6 +78,7 @@ export function TaskConversation({
         draftKey,
         JSON.stringify({
           text,
+          delegateText,
           answers,
           automatic: autoIds,
           pendingId: pending?.id,
@@ -99,7 +88,7 @@ export function TaskConversation({
     } catch {
       setDraftError("草稿缓存失败，请先提交或复制内容再离开。");
     }
-  }, [draftKey, text, answers, autoIds, pending?.id]);
+  }, [draftKey, text, delegateText, answers, autoIds, pending?.id]);
   const terminal = ["completed", "rolledBack", "conflict"].includes(
     task.status,
   );
@@ -145,13 +134,21 @@ export function TaskConversation({
   const fileCount = Math.max(1, Math.ceil(task.changes.length / 5));
   const currentFilePage = Math.min(filePage, fileCount - 1);
   function send() {
+    const origin = route.current;
     if (busy) return;
     setBusy(true);
     void run(async () => {
       if (delegating) {
-        const next = await call<Task>("task.delegate", { id: task.id, text });
-        open(next.id);
-      } else if (pending)
+        const next = await call<unknown>("task.delegate", {
+          id: task.id,
+          text: delegateText,
+        });
+        if (!matchesDelegationReceipt(next, task))
+          throw new Error("无法核对子任务回执，已保留草稿，请核对任务列表。");
+        setDelegateText("");
+        if (origin && route.current === origin && paneVisible) open(next.id);
+        return;
+      } else if (pending) {
         await call("task.answer", {
           id: task.id,
           questionId: pending.id,
@@ -166,7 +163,9 @@ export function TaskConversation({
             ),
           ),
         });
-      else if (mode === "对话回退" || task.status === "conflict") {
+        // The response is for the answers, not for the unsent conversation.
+        return;
+      } else if (mode === "对话回退" || task.status === "conflict") {
         const next = await call<Task>("task.dialogueRollback", {
           id: task.id,
           text,
@@ -339,6 +338,7 @@ export function TaskConversation({
         )}
       </main>
       <section className="conversation-composer">
+        {draftError && delegating && <p role="alert">{draftError}</p>}
         {pending && !delegating && (
           <div className="question-navigation">
             <button
@@ -421,7 +421,13 @@ export function TaskConversation({
           </div>
         )}
         <PagedEditor
-          key={question?.id ?? "follow"}
+          key={
+            delegating
+              ? "delegate"
+              : question
+                ? "answer:" + question.id
+                : "follow"
+          }
           label={
             delegating
               ? "子任务目标"
@@ -430,13 +436,16 @@ export function TaskConversation({
                 : "补充任务对话"
           }
           value={
-            pending && question && !delegating
-              ? (answers[question.id] ?? "")
-              : text
+            delegating
+              ? delegateText
+              : pending && question
+                ? (answers[question.id] ?? "")
+                : text
           }
           disabled={busy || (task.status === "waitingChildren" && !delegating)}
           change={(value) => {
-            if (pending && question && !delegating) {
+            if (delegating) setDelegateText(value);
+            else if (pending && question) {
               setAutoIds((ids) => ids.filter((id) => id !== question.id));
               setAnswers((old) => ({ ...old, [question.id]: value }));
             } else setText(value);
@@ -469,7 +478,7 @@ export function TaskConversation({
               (task.status === "waitingChildren" && !delegating) ||
               (pending && !delegating
                 ? pending.questions.some((q) => !answers[q.id]?.trim())
-                : !text.trim())
+                : !(delegating ? delegateText : text).trim())
             }
             onClick={send}
           >

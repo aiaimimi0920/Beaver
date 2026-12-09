@@ -356,3 +356,91 @@ fn gut_junit_real_engine_preserves_exact_escaped_script_paths() -> Result<()> {
     assert_eq!(f.files.capture(&f.project)?, original);
     Ok(())
 }
+
+#[test]
+fn validation_workspace_keeps_verified_bytes_private_and_refuses_missing_or_corrupt_blobs(
+) -> Result<()> {
+    let fixture = Fixture::project()?;
+    let run = fixture.run(None)?;
+    let destination = super::repository::run_dir(&fixture.files, &run.id)?;
+    let hash = &run.snapshot["game.gd"];
+    let blob = fixture.files.blob(hash)?;
+    let expected = fs::read(&blob)?;
+    let sandbox = sandbox::Sandbox::prepare(&fixture.files, &run)?;
+    let project = sandbox.project.clone();
+    assert_eq!(fs::read(project.join("game.gd"))?, expected);
+    assert_eq!(fs::read(fixture.project.join("game.gd"))?, expected);
+    assert_eq!(
+        crate::files::file_hash(&project.join("game.gd"))?.as_ref(),
+        Some(hash)
+    );
+
+    // Cancellation stays at the original pre-spawn boundary, even after the
+    // disposable workspace is fully prepared.
+    let cancelled = sandbox.execute(
+        &sandbox.output.join("this-engine-does-not-exist"),
+        &["--version"],
+        1,
+        &AtomicBool::new(true),
+    );
+    assert!(cancelled
+        .err()
+        .context("cancelled engine unexpectedly ran")?
+        .to_string()
+        .contains("工具操作已取消"));
+
+    fs::write(project.join("game.gd"), b"scratch edit")?;
+    assert_eq!(fs::read(&blob)?, expected);
+    let receipt = destination.join("completed-evidence.log");
+    fs::write(&receipt, b"retained evidence")?;
+    drop(sandbox);
+    assert!(!project.exists());
+    assert_eq!(fs::read(&receipt)?, b"retained evidence");
+
+    let mut broken = expected.clone();
+    broken[0] ^= 1;
+    fs::write(&blob, broken)?;
+    for missing in [false, true] {
+        if missing {
+            fs::remove_file(&blob)?;
+        }
+        let error = sandbox::Sandbox::prepare(&fixture.files, &run)
+            .err()
+            .context("invalid historical bytes must not produce a sandbox")?;
+        assert_eq!(error.to_string(), "快照内容缺失或损坏");
+        for item in fs::read_dir(&destination)? {
+            assert!(!item?
+                .file_name()
+                .to_string_lossy()
+                .starts_with("workspace-"));
+        }
+        assert_eq!(fs::read(&receipt)?, b"retained evidence");
+    }
+    Ok(())
+}
+
+#[test]
+fn validation_workspace_refuses_to_populate_an_already_existing_child() -> Result<()> {
+    let fixture = Fixture::project()?;
+    let run = fixture.run(None)?;
+    let temporary = tempfile::Builder::new()
+        .prefix("dedicated-workspace-")
+        .tempdir_in(fixture._temp.path())?;
+    let project = temporary.path().join("project");
+    fs::create_dir(&project)?;
+    let sentinel = project.join("already-present.txt");
+    fs::write(&sentinel, b"keep this")?;
+    let error = fixture
+        .files
+        .restore_validation_workspace(&run.snapshot, &temporary)
+        .expect_err("creating the private input path must be exclusive");
+    assert_eq!(
+        error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(fs::read(sentinel)?, b"keep this");
+    assert_eq!(fs::read_dir(project)?.count(), 1);
+    Ok(())
+}

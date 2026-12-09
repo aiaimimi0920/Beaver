@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from "react";
 import { ObjectScenePreview } from "../object-preview/ObjectScenePreview";
 import {
+  scenePreviewKind,
   scenePreviewLabel,
   type SceneTarget,
 } from "../object-preview/object-scene-preview";
@@ -11,10 +12,12 @@ export function ObjectAttemptFilePreview({
   session,
   onClose = session.cancel,
   visible = true,
+  hideStaticModel = false,
 }: {
   session: ObjectAttemptFile;
   onClose?: () => void;
   visible?: boolean;
+  hideStaticModel?: boolean;
 }) {
   const state = useSyncExternalStore(
     session.subscribe,
@@ -23,7 +26,10 @@ export function ObjectAttemptFilePreview({
   );
   if (!state.request) return null;
   const content = state.response?.content;
-  const preview = scenePreviewLabel(state.request.path);
+  const preview =
+    hideStaticModel && scenePreviewKind(state.request.path) === "static-model"
+      ? null
+      : scenePreviewLabel(state.request.path);
   return (
     <section aria-label="冻结文件正文">
       <h4>

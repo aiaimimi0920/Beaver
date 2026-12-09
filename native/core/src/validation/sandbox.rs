@@ -51,8 +51,7 @@ impl Sandbox {
         let temporary = tempfile::Builder::new()
             .prefix("workspace-")
             .tempdir_in(&output)?;
-        let project = temporary.path().join("project");
-        files.restore_copy(&run.snapshot, &project)?;
+        let project = files.restore_validation_workspace(&run.snapshot, &temporary)?;
         if run.kind == "objectPreview" && !project.join("project.godot").exists() {
             fs::write(project.join("project.godot"), "config_version=5\n")?;
         }

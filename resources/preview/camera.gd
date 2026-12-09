@@ -75,6 +75,8 @@ func apply_view(view: Dictionary) -> Camera3D:
 	observer.size = initial_size * scale_factor
 	if active != observer:
 		observer.make_current()
+	# Make the observation transform visible to this draw before publishing its metadata.
+	observer.force_update_transform()
 	return viewport.get_camera_3d()
 
 
