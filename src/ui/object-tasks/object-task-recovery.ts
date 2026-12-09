@@ -206,18 +206,10 @@ export class ObjectTaskRecovery {
   }
 
   canVerify = (): boolean => {
-    if (this.resume.blocks()) return false;
-    const disposition = this.state.view?.disposition;
     if (
       this.state.phase === "submitting" ||
       this.state.refreshing ||
-      this.confirmation ||
-      this.dispositionRequest ||
-      (disposition && disposition.result?.status !== "blocked") ||
-      this.state.dispositionReceipt?.result?.status ===
-        "cancelledAndRetained" ||
-      this.state.dispositionReceipt?.result?.status ===
-        "cancelledAndWorkspaceRemoved"
+      this.blocksInterrupt()
     )
       return false;
     return (
@@ -231,11 +223,12 @@ export class ObjectTaskRecovery {
   blocksInterrupt = (): boolean => {
     if (this.resume.blocks()) return true;
     const disposition = this.state.view?.disposition;
+    const outcome = this.state.dispositionReceipt?.result?.status;
     return (
       !!this.confirmation ||
       !!this.dispositionRequest ||
-      this.state.dispositionReceipt?.result?.status ===
-        "cancelledAndRetained" ||
+      outcome === "cancelledAndRetained" ||
+      outcome === "cancelledAndWorkspaceRemoved" ||
       (!!disposition && disposition.result?.status !== "blocked")
     );
   };
