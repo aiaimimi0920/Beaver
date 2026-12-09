@@ -8,6 +8,7 @@ use quick_xml::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     fs::File,
     io::{self, BufRead, BufReader, Read},
     path::Path,
@@ -81,18 +82,43 @@ pub(super) fn read_report_source(source: impl Read, max_bytes: usize) -> Result<
     })
 }
 
-fn attributes(start: &BytesStart<'_>, decoder: Decoder) -> Result<Vec<(Vec<u8>, String)>> {
-    start
-        .attributes()
-        .map(|a| {
-            let a = a?;
-            Ok((
-                a.key.as_ref().to_vec(),
-                a.decoded_and_normalized_value(XmlVersion::Implicit1_0, decoder)?
-                    .into_owned(),
-            ))
-        })
-        .collect()
+type ReportAttribute<'a> = (&'a [u8], Cow<'a, str>);
+
+// GUT emits up to five attributes per element. Keep additional valid XML
+// attributes in order without changing their normalization or error checks.
+struct ReportAttributes<'a> {
+    inline: [Option<ReportAttribute<'a>>; 5],
+    overflow: Vec<ReportAttribute<'a>>,
+}
+
+impl<'a> ReportAttributes<'a> {
+    fn iter(&self) -> impl Iterator<Item = &ReportAttribute<'a>> {
+        self.inline.iter().flatten().chain(&self.overflow)
+    }
+
+    fn into_values(self) -> impl Iterator<Item = ReportAttribute<'a>> {
+        self.inline.into_iter().flatten().chain(self.overflow)
+    }
+}
+
+fn attributes<'a>(start: &'a BytesStart<'_>, decoder: Decoder) -> Result<ReportAttributes<'a>> {
+    let mut parsed = ReportAttributes {
+        inline: std::array::from_fn(|_| None),
+        overflow: Vec::new(),
+    };
+    for (index, attr) in start.attributes().enumerate() {
+        let attr = attr?;
+        let value = (
+            attr.key.into_inner(),
+            attr.decoded_and_normalized_value(XmlVersion::Implicit1_0, decoder)?,
+        );
+        if let Some(slot) = parsed.inline.get_mut(index) {
+            *slot = Some(value);
+        } else {
+            parsed.overflow.push(value);
+        }
+    }
+    Ok(parsed)
 }
 
 pub fn parse_report(xml: &str) -> Result<Vec<CodeCase>> {
@@ -135,7 +161,7 @@ fn parse(input: impl BufRead) -> Result<ParsedReport> {
                     b"testsuites" | b"testsuite" => {
                         let count = attrs
                             .iter()
-                            .find(|(key, _)| key == b"tests")
+                            .find(|(key, _)| *key == b"tests")
                             .map(|(_, value)| value.parse::<usize>())
                             .transpose()?;
                         ensure!(
@@ -144,8 +170,8 @@ fn parse(input: impl BufRead) -> Result<ParsedReport> {
                         );
                         // GUT counts failed/pending assertions (including setup
                         // and teardown), not necessarily the number of red rows.
-                        for (key, value) in &attrs {
-                            if matches!(key.as_slice(), b"failures" | b"errors" | b"skipped") {
+                        for (key, value) in attrs.iter() {
+                            if matches!(*key, b"failures" | b"errors" | b"skipped") {
                                 reported_issues |= value.parse::<usize>()? != 0;
                             }
                         }
@@ -166,11 +192,11 @@ fn parse(input: impl BufRead) -> Result<ParsedReport> {
                             "Invalid GUT testcase nesting"
                         );
                         let mut next = CodeCase::default();
-                        for (key, value) in attrs {
-                            match key.as_slice() {
-                                b"name" => next.name = value,
-                                b"classname" => next.file = value,
-                                b"status" => next.status = value,
+                        for (key, value) in attrs.into_values() {
+                            match key {
+                                b"name" => next.name = value.into_owned(),
+                                b"classname" => next.file = value.into_owned(),
+                                b"status" => next.status = value.into_owned(),
                                 b"assertions" => next.assertions = value.parse()?,
                                 _ => {}
                             }
@@ -187,7 +213,7 @@ fn parse(input: impl BufRead) -> Result<ParsedReport> {
                             }
                             .into();
                         }
-                        if let Some((_, message)) = attrs.iter().find(|(key, _)| key == b"message")
+                        if let Some((_, message)) = attrs.iter().find(|(key, _)| *key == b"message")
                         {
                             current.message.push_str(message);
                         }

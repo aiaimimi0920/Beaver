@@ -13,6 +13,9 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod startup_log;
+use startup_log::PlayerLog;
+
 #[derive(Default)]
 struct State {
     closing: bool,
@@ -79,16 +82,13 @@ impl Drop for ChildGroup {
     }
 }
 
-async fn drain(mut reader: impl AsyncRead + Unpin, log: Arc<Mutex<Vec<u8>>>) {
+async fn drain(mut reader: impl AsyncRead + Unpin, log: Arc<Mutex<PlayerLog>>, stderr: bool) {
     let mut bytes = [0; 4096];
     while let Ok(length) = reader.read(&mut bytes).await {
         if length == 0 {
             break;
         }
-        let mut log = log.lock().unwrap();
-        log.extend_from_slice(&bytes[..length]);
-        let discard = log.len().saturating_sub(8000);
-        log.drain(..discard);
+        log.lock().unwrap().append(&bytes[..length], stderr);
     }
 }
 
@@ -131,26 +131,31 @@ async fn supervise(
     mut stop: oneshot::Receiver<()>,
     ready: oneshot::Sender<Result<(), String>>,
 ) -> Result<()> {
-    let log = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::new(Mutex::new(PlayerLog::default()));
     let stdout = tokio::spawn(drain(
         child.stdout.take().context("游戏输出管道不可用")?,
         log.clone(),
+        false,
     ));
     let stderr = tokio::spawn(drain(
         child.stderr.take().context("游戏错误管道不可用")?,
         log.clone(),
+        true,
     ));
     let mut startup = Some(ready);
     let startup_timer = tokio::time::sleep(Duration::from_millis(900));
     tokio::pin!(startup_timer);
+    let mut verified_failed_exit = false;
     let result = loop {
         tokio::select! {
             biased;
             _ = &mut stop => break terminate(&mut child).await,
             exit = child.wait() => {
+                verified_failed_exit = exit.as_ref().is_ok_and(|status| !status.success());
                 break exit.map(|_| ()).map_err(anyhow::Error::from);
             }
             _ = &mut startup_timer, if startup.is_some() => {
+                log.lock().unwrap().started();
                 if startup.take().unwrap().send(Ok(())).is_err() {
                     break terminate(&mut child).await;
                 }
@@ -175,7 +180,7 @@ async fn supervise(
         stderr.abort();
     }
     if let Some(ready) = startup {
-        let tail = String::from_utf8_lossy(&log.lock().unwrap()).into_owned();
+        let tail = log.lock().unwrap().failure(verified_failed_exit);
         let _ = ready.send(Err(format!("游戏启动后退出或已取消，请检查项目。\n{tail}")));
     }
     result
@@ -276,11 +281,11 @@ mod tests {
     async fn output_keeps_only_bounded_tail() {
         let mut bytes = vec![b'x'; 100_000];
         bytes.extend_from_slice(b"last startup diagnostic");
-        let log = Arc::new(Mutex::new(Vec::new()));
-        drain(bytes.as_slice(), log.clone()).await;
-        let log = log.lock().unwrap();
-        assert_eq!(log.len(), 8000);
-        assert!(log.ends_with(b"last startup diagnostic"));
+        let log = Arc::new(Mutex::new(PlayerLog::default()));
+        drain(bytes.as_slice(), log.clone(), false).await;
+        let output = log.lock().unwrap().failure(false);
+        assert_eq!(output.len(), 8000);
+        assert!(output.ends_with("last startup diagnostic"));
     }
 
     #[tokio::test]

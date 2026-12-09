@@ -1,14 +1,6 @@
 import { useEffect, useState } from "react";
+import { decodeBase64Bytes } from "../shared/base64-bytes";
 import type { FrozenMediaContent } from "../shared/frozen-media";
-
-export function decodeFrozenMediaBytes(base64: string) {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
-}
 
 const CHECKER =
   "repeating-conic-gradient(#65717d 0% 25%, #8794a1 0% 50%) 0 0 / 16px 16px";
@@ -86,7 +78,7 @@ export function FrozenMedia({
   const [url, setUrl] = useState("");
   const [error, setError] = useState(false);
   useEffect(() => {
-    const bytes = decodeFrozenMediaBytes(content.base64);
+    const bytes = decodeBase64Bytes(content.base64);
     const source = URL.createObjectURL(
       new Blob([bytes], { type: content.mime }),
     );

@@ -1,3 +1,10 @@
 # Preserve the exact upstream bytes pinned by the bundled package manifest.
 # Recognize upstream CRLF in whitespace checks without rewriting those bytes.
 resources/packages/npr-characters/addons/npr_character_frame/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+
+# NPR upgrades embed these manifests and hash their exact installed provenance bytes.
+resources/workflows/npr-upgrade-from-05f3dcee.json -text
+resources/workflows/npr-upgrade-from-48839ce1.json -text
+resources/workflows/npr-upgrade-from-ab3946a0.json -text
+resources/workflows/npr-upgrade-from-c1efb927.json -text
+resources/workflows/npr-upgrade-from-eb5a0511.json -text

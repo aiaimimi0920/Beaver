@@ -77,28 +77,24 @@ impl Inner {
         Ok(())
     }
     fn receive(&self, bytes: &[u8]) {
-        let Ok(Value::Object(message)) = serde_json::from_slice::<Value>(bytes) else {
+        let Ok(Value::Object(mut message)) = serde_json::from_slice::<Value>(bytes) else {
             let _ = self
                 .events
                 .send(Event::Log("忽略无法解析的 Codex 输出".into()));
             return;
         };
-        if let Some(method) = message.get("method").and_then(Value::as_str) {
+        // The envelope is consumed here; its owned fields can go directly to the receiver.
+        if let Some(Value::String(method)) = message.remove("method") {
             let params = message
-                .get("params")
-                .filter(|v| v.is_object())
-                .cloned()
-                .unwrap_or(json!({}));
-            let event = match message.get("id").filter(|v| v.is_string() || v.is_number()) {
-                Some(id) => Event::ServerRequest {
-                    id: id.clone(),
-                    method: method.into(),
-                    params,
-                },
-                None => Event::Notification {
-                    method: method.into(),
-                    params,
-                },
+                .remove("params")
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            let event = match message
+                .remove("id")
+                .filter(|v| v.is_string() || v.is_number())
+            {
+                Some(id) => Event::ServerRequest { id, method, params },
+                None => Event::Notification { method, params },
             };
             let _ = self.events.send(event);
         } else if let Some(id) = message.get("id").and_then(Value::as_u64) {
@@ -110,7 +106,7 @@ impl Inner {
                         .unwrap_or("Codex RPC error")
                         .into())
                 } else {
-                    Ok(message.get("result").cloned().unwrap_or(Value::Null))
+                    Ok(message.remove("result").unwrap_or(Value::Null))
                 };
                 let _ = reply.send(value);
             }

@@ -63,6 +63,41 @@ fn formatted_junit_assertion_retains_standard_entities() {
 }
 
 #[test]
+fn gut_normalizes_inline_and_extra_attributes_without_losing_fields() -> anyhow::Result<()> {
+    let xml = report(concat!(
+        "<testcase name=\"中&amp;文&#10;标注\" classname=\"tests/art&#9;stage.gd\" ",
+        "status=\"pass\" assertions=\"2\" time=\"0.001\" future=\"a &gt; b\" ",
+        "spare=\"&#x56FE;\"/>"
+    ));
+    let evidence = read_report_source(xml.as_bytes(), xml.len())?;
+    assert_eq!(evidence.sha256, format!("{:x}", Sha256::digest(&xml)));
+    assert_eq!(evidence.cases.len(), 1);
+    assert!(!evidence.reported_issues);
+    let case = &evidence.cases[0];
+    assert_eq!(case.name, "中&文\n标注");
+    assert_eq!(case.file, "tests/art\tstage.gd");
+    assert_eq!(case.status, "pass");
+    assert_eq!(case.assertions, 2);
+    Ok(())
+}
+
+#[test]
+fn gut_checks_unknown_and_duplicate_attributes_after_inline_slots() {
+    let fixture = concat!(
+        "<testcase name=\"test_input\" classname=\"tests/test_input.gd\" ",
+        "status=\"pass\" assertions=\"not-a-number\" time=\"0.001\" spare=\"1\" "
+    );
+    let unknown = report(&format!("{fixture}future=\"&unregistered;\"/>"));
+    let error = parse_report(&unknown).unwrap_err().to_string();
+    assert!(error.contains("unrecognized entity"), "{error}");
+    assert!(error.contains("unregistered"), "{error}");
+
+    let duplicate = report(&format!("{fixture}name=\"different\"/>"));
+    let error = parse_report(&duplicate).unwrap_err().to_string();
+    assert!(error.to_ascii_lowercase().contains("duplicat"), "{error}");
+}
+
+#[test]
 fn streaming_gut_receipt_hashes_one_bounded_read_of_original_bytes() -> anyhow::Result<()> {
     struct Chunked<R>(R);
     impl<R: Read> Read for Chunked<R> {

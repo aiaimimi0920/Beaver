@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from "react";
+import { decodeBase64Bytes } from "../../shared/base64-bytes";
 import type { DeliveryCandidate } from "../../shared/asset-delivery";
 import { call, type Run } from "../api";
 import {
@@ -151,9 +152,7 @@ function CandidateFiles({ candidate, run }: Props) {
         });
         return;
       }
-      const bytes = Uint8Array.from(atob(deliveryFullBase64(file)), (c) =>
-        c.charCodeAt(0),
-      );
+      const bytes = decodeBase64Bytes(deliveryFullBase64(file));
       if (format.kind === "image") {
         setPreview({
           path,
@@ -175,9 +174,7 @@ function CandidateFiles({ candidate, run }: Props) {
       try {
         const file = await readFile(path, ticket.current, "full");
         if (!file || !ticket.current()) return;
-        const bytes = Uint8Array.from(atob(deliveryFullBase64(file)), (c) =>
-          c.charCodeAt(0),
-        );
+        const bytes = decodeBase64Bytes(deliveryFullBase64(file));
         const url = URL.createObjectURL(
           new Blob([bytes], { type: "application/octet-stream" }),
         );
