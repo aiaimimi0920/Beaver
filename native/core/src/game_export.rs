@@ -124,6 +124,7 @@ pub struct Prepared {
     target: Target,
     project: String,
     template_directory: Option<PathBuf>,
+    requires_windows_pck: bool,
     provenance: Value,
 }
 
@@ -145,23 +146,40 @@ impl Prepared {
     }
 }
 
-fn custom_template(config: &str, preset: &ConfiguredTarget<'_>) -> Result<Option<String>> {
+struct ExportOptions {
+    custom_template: Option<String>,
+    requires_windows_pck: bool,
+}
+
+fn export_options(config: &str, preset: &ConfiguredTarget<'_>) -> Result<ExportOptions> {
     let options = format!("{}.options]", preset.section.trim_end_matches(']'));
     let mut section = "";
-    let mut selected = None;
+    let mut custom_template = None;
+    let mut explicit_sidecar = false;
     for line in config.lines().map(str::trim) {
         if line.starts_with('[') {
             section = line;
         } else if let Some((key, value)) = line.split_once('=') {
-            if key.trim() == "custom_template/release" {
-                let path = serde_json::from_str::<String>(value.trim())?;
-                if section == options {
-                    selected = Some(path);
+            match key.trim() {
+                "custom_template/release" => {
+                    let path = serde_json::from_str::<String>(value.trim())?;
+                    if section == options {
+                        custom_template = Some(path);
+                    }
                 }
+                "binary_format/embed_pck" if section == options => {
+                    // Only the selected preset's explicit boolean false creates
+                    // this requirement; do not guess an engine default.
+                    explicit_sidecar = value.split(';').next().map(str::trim) == Some("false");
+                }
+                _ => {}
             }
         }
     }
-    Ok(selected.filter(|path| !path.is_empty()))
+    Ok(ExportOptions {
+        custom_template: custom_template.filter(|path| !path.is_empty()),
+        requires_windows_pck: preset.target.entry == "Game.exe" && explicit_sidecar,
+    })
 }
 
 /// Caller holds the project write lock only while freezing this export snapshot.
@@ -223,13 +241,14 @@ pub fn prepare_snapshot(
     if chosen.target.entry.is_empty() {
         bail!("首版导出仅支持 Windows、Linux、macOS 桌面预设");
     }
-    let custom_template = custom_template(&export_config, &chosen)?;
+    let options = export_options(&export_config, &chosen)?;
     // After restoration, the job owns its copy and no longer needs the content store.
     let workspace = tempfile::Builder::new()
         .prefix("export-workspace-")
         .tempdir_in(scratch)?;
     files.restore_copy(snapshot, workspace.path())?;
-    let template_directory = custom_template
+    let template_directory = options
+        .custom_template
         .map(|path| -> Result<PathBuf> {
             let path = if let Some(relative) = path.strip_prefix("res://") {
                 safe_path(workspace.path(), relative)?
@@ -251,9 +270,22 @@ pub fn prepare_snapshot(
         target: chosen.target,
         project: project["name"].as_str().unwrap_or("Game").to_owned(),
         template_directory,
+        requires_windows_pck: options.requires_windows_pck,
         provenance: json!({"purpose":"internal"}),
     })
 }
+
+fn check_required_pack(files: &[export_bundle::Record], required: bool) -> Result<()> {
+    anyhow::ensure!(
+        !required
+            || files
+                .iter()
+                .any(|file| file.path == "Game.pck" && file.bytes > 0),
+        "非内嵌 Windows 导出缺少可用的 Game.pck，未生成交付清单"
+    );
+    Ok(())
+}
+
 pub fn execute(mut job: Prepared, godot: &Path, cancelled: &AtomicBool) -> Result<Value> {
     if cancelled.load(Ordering::SeqCst) {
         bail!("应用正在退出");
@@ -327,6 +359,7 @@ pub fn execute(mut job: Prepared, godot: &Path, cancelled: &AtomicBool) -> Resul
         .iter()
         .find(|file| file.path == job.target.entry)
         .context("导出产物缺少入口程序")?;
+    check_required_pack(&files, job.requires_windows_pck)?;
     let manifest = json!({"version":2,"project":job.project,"preset":job.target.name,"platform":job.target.platform,"entry":job.target.entry,"sha256":file.sha256,"files":files,"exportedAt":chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis,true),"runtimeVerified":false,"validation":job.provenance,"toolchain":toolchain});
     fs::write(
         folder.join("export-manifest.json"),
@@ -484,8 +517,11 @@ mod tests {
         let config = "[preset.0]\nname=\"One\"\n[preset.0.options]\ncustom_template/release=\"res://one.exe\"\n[preset.1]\nname=\"Two\"\n[preset.1.options]\ncustom_template/release=\"\"\n";
         let one = unique_target(config, "One")?.context("missing preset One")?;
         let two = unique_target(config, "Two")?.context("missing preset Two")?;
-        assert_eq!(custom_template(config, &one)?, Some("res://one.exe".into()));
-        assert_eq!(custom_template(config, &two)?, None);
+        assert_eq!(
+            export_options(config, &one)?.custom_template,
+            Some("res://one.exe".into())
+        );
+        assert_eq!(export_options(config, &two)?.custom_template, None);
         assert!(unique_target(config, "Missing")?.is_none());
         Ok(())
     }

@@ -80,6 +80,76 @@ impl Fixture {
 }
 
 #[test]
+fn requires_a_sidecar_only_for_the_selected_frozen_windows_explicit_false() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let files = fixture.runtime.files();
+    let path = fixture.root.join("export_presets.cfg");
+    for (platform, options, required) in [
+        (
+            "Windows Desktop",
+            "binary_format/embed_pck=false ; external",
+            true,
+        ),
+        ("Windows Desktop", "binary_format/embed_pck=true", false),
+        (
+            "Windows Desktop",
+            "binary_format/embed_pck=false\nbinary_format/embed_pck=true",
+            false,
+        ),
+        (
+            "Windows Desktop",
+            "binary_format/embed_pck=\"false\"",
+            false,
+        ),
+        ("Windows Desktop", "", false),
+        ("Linux", "binary_format/embed_pck=false", false),
+        ("macOS", "binary_format/embed_pck=false", false),
+    ] {
+        fs::write(&path, format!(
+            "[preset.0]\nname=\"Desktop\"\nplatform=\"{platform}\"\n[preset.0.options]\n{options}\n\
+             [preset.1]\nname=\"Different\"\nplatform=\"Windows Desktop\"\n[preset.1.options]\nbinary_format/embed_pck=false\n"
+        ))?;
+        let frozen = files.capture(&fixture.root)?;
+        // Selection must come from the authorized snapshot, not today's editor.
+        fs::write(
+            &path,
+            format!(
+                "{PRESETS}[preset.0.options]\nbinary_format/embed_pck={}\n",
+                required
+            ),
+        )?;
+        let job = fixture.prepare(&frozen)?;
+        assert_eq!(job.requires_windows_pck, required, "{platform}: {options}");
+    }
+    Ok(())
+}
+
+#[test]
+fn captured_payload_requires_the_exact_nonempty_root_pack_before_manifest() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let root = &fixture.destination;
+    fs::write(root.join("Game.exe"), "temporary entry marker")?;
+    let interrupted = export_bundle::capture(root)?;
+    let failure = check_required_pack(&interrupted, true)
+        .unwrap_err()
+        .to_string();
+    assert!(failure.contains("Game.pck") && failure.contains("未生成交付清单"));
+    check_required_pack(&interrupted, false)?;
+
+    fs::create_dir(root.join("nested"))?;
+    fs::write(root.join("nested/Game.pck"), "nested copy")?;
+    fs::write(root.join("Renamed.pck"), "different entry")?;
+    assert!(check_required_pack(&export_bundle::capture(root)?, true).is_err());
+
+    let exact = root.join("Game.pck");
+    fs::write(&exact, [])?;
+    assert!(check_required_pack(&export_bundle::capture(root)?, true).is_err());
+    fs::write(&exact, "nonempty pack fixture")?;
+    check_required_pack(&export_bundle::capture(root)?, true)?;
+    Ok(())
+}
+
+#[test]
 fn ambiguous_export_names_fail_before_preparing_a_workspace() -> Result<()> {
     let fixture = Fixture::new()?;
     let files = fixture.runtime.files();
