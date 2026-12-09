@@ -24,16 +24,22 @@ const SCRIPT: &str = "live_layout_fixture.gd";
 const SIDE: [u32; 2] = [1200, 900];
 const TOP: [u32; 2] = [1440, 600];
 
-fn authored_scene(fixture: &Fixture, mode: &str, [width, height]: [u32; 2]) -> Result<()> {
+fn authored_scene(
+    fixture: &Fixture,
+    mode: &str,
+    [width, height]: [u32; 2],
+    hdr_2d: bool,
+) -> Result<()> {
     fs::write(
         fixture.project.join("project.godot"),
         format!(
             concat!(
                 "config_version=5\n[display]\nwindow/size/viewport_width={}\n",
                 "window/size/viewport_height={}\nwindow/stretch/mode=\"{}\"\n",
-                "window/stretch/aspect=\"keep\"\n[rendering]\nrenderer/rendering_method=\"gl_compatibility\"\n"
+                "window/stretch/aspect=\"keep\"\n[rendering]\n",
+                "renderer/rendering_method=\"gl_compatibility\"\nviewport/hdr_2d={}\n"
             ),
-            width, height, mode
+            width, height, mode, hdr_2d
         ),
     )?;
     fs::write(
@@ -156,9 +162,9 @@ fn check_picks(
     Ok(())
 }
 
-fn exercise(engine: &str, mode: &str, logical: [u32; 2]) -> Result<()> {
+fn exercise(engine: &str, mode: &str, logical: [u32; 2], hdr_2d: bool) -> Result<()> {
     let mut fixture = Fixture::new()?;
-    authored_scene(&fixture, mode, logical)?;
+    authored_scene(&fixture, mode, logical, hdr_2d)?;
     fs::remove_file(fixture.project.join("export_presets.cfg"))?;
     let mut flow = fixture.flow()?;
     flow.definition.entry = SCENE.into();
@@ -244,6 +250,17 @@ fn exercise(engine: &str, mode: &str, logical: [u32; 2]) -> Result<()> {
             );
             let image = image::load_from_memory(&png)?.to_rgb8();
             check_layout(&image, logical, mode);
+            if hdr_2d {
+                let authored = [36, 48, 78];
+                let actual = image.get_pixel(535, 525).0;
+                assert!(
+                    actual
+                        .into_iter()
+                        .zip(authored)
+                        .all(|(seen, authored)| seen.abs_diff(authored) <= 2),
+                    "Compatibility preview altered the authored midtone: {actual:?}"
+                );
+            }
             assert_eq!(frame["frozen"], true);
             check_picks(&service, &read, frame, logical, mode)?;
             let saved = service.preview(
@@ -281,7 +298,14 @@ fn live_preview_real_preserves_authored_bars_hud_and_frozen_picks() -> Result<()
         ("canvas_items", TOP),
         ("disabled", SIDE),
     ] {
-        exercise(&engine, mode, logical)?;
+        exercise(&engine, mode, logical, false)?;
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires BEAVER_TEST_GODOT and a graphical Godot engine"]
+fn live_preview_real_hdr_matches_frozen_capture_colors() -> Result<()> {
+    let engine = std::env::var("BEAVER_TEST_GODOT").context("Set BEAVER_TEST_GODOT")?;
+    exercise(&engine, "disabled", [960, 540], true)
 }

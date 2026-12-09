@@ -18,7 +18,10 @@ pub(super) fn check_stage(
             .take(12)
             .collect();
         let hint = frozen
-            .and_then(|root| frozen_missing_reference(root, &lines))
+            .and_then(|root| {
+                frozen_missing_reference(root, &lines)
+                    .or_else(|| frozen_csharp_loader_hint(root, &lines))
+            })
             .unwrap_or_default();
         let relevant = lines.join("\n").chars().take(2000).collect::<String>();
         bail!(
@@ -97,6 +100,34 @@ fn frozen_missing_reference(root: &Path, lines: &[&str]) -> Option<String> {
     None
 }
 
+fn frozen_csharp_loader_hint(root: &Path, lines: &[&str]) -> Option<String> {
+    let metadata = fs::symlink_metadata(root).ok()?;
+    if !metadata.is_dir() || linked(&metadata) {
+        return None;
+    }
+    let path = lines.iter().find_map(|line| {
+        let path = line
+            .trim()
+            .strip_prefix("ERROR: No loader found for resource: res://")?
+            .strip_suffix(" (expected type: CSharpScript)")?;
+        if path.len() > 300
+            || !path.ends_with(".cs")
+            || path.trim() != path
+            || path
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '"' | '\'' | '\u{fffd}'))
+            || !checked_asset_metadata(root, path).is_ok_and(|metadata| metadata.is_file())
+        {
+            return None;
+        }
+        Some(path)
+    })?;
+    Some(format!(
+        "\n冻结副本包含 C# 脚本 res://{path}，当前 Godot 没有相应加载器。\
+         请在工具设置中选择 Godot .NET 编辑器，确认项目所需的 .NET SDK 已安装后再验证导出。"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +197,43 @@ mod tests {
         }
         assert!(check_stage("导入", 0, "WARNING: test", root, Some(root)).is_ok());
         assert!(frozen_missing_reference(&root.join("unknown-root"), &[IMPORT]).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_csharp_loader_hint_requires_real_source_and_exact_engine_diagnostic() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let log = root.join("import.log");
+        let loader = "ERROR: No loader found for resource: res://logic suite/Controller.cs (expected type: CSharpScript)";
+        let fail = |text: &str, frozen: Option<&Path>| {
+            check_stage("导入", 0, text, &log, frozen)
+                .unwrap_err()
+                .to_string()
+        };
+        let plain = fail(loader, None);
+        assert_eq!(fail(loader, Some(root)), plain);
+        fs::create_dir(root.join("logic suite"))?;
+        fs::write(root.join("logic suite/Controller.cs"), "fixture")?;
+        let enriched = fail(loader, Some(root));
+        assert!(enriched.starts_with(&plain));
+        assert!(enriched.ends_with(
+            "请在工具设置中选择 Godot .NET 编辑器，确认项目所需的 .NET SDK 已安装后再验证导出。"
+        ));
+        assert!(enriched.contains("冻结副本包含 C# 脚本 res://logic suite/Controller.cs"));
+
+        for text in [
+            loader.replace("No loader found for resource:", "Resource file not found:"),
+            loader.replace("CSharpScript", "Shader"),
+            loader.replace("logic suite", "logic suite/../logic suite"),
+            loader.replace("res://", "user://"),
+            loader.replace("Controller.cs", "\"Controller.cs\""),
+            loader.replace("ERROR:", "WARNING:") + "\nERROR: unrelated",
+            loader.replace("Controller.cs", "Controller.gd"),
+        ] {
+            assert_eq!(fail(&text, Some(root)), fail(&text, None), "{text}");
+        }
+        assert!(check_stage("导出", 0, "normal GDScript import", &log, Some(root)).is_ok());
         Ok(())
     }
 }

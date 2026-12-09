@@ -13,7 +13,9 @@ export function FrameworkConfiguration({
   disabled: boolean;
   action: FrameworkAction;
 }) {
-  const [text, setText] = useState(JSON.stringify(configuration, null, 2));
+  const [text, setText] = useState(() =>
+    JSON.stringify(configuration, null, 2),
+  );
   const [error, setError] = useState("");
   return (
     <details>

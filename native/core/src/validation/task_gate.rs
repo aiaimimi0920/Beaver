@@ -7,6 +7,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -46,14 +47,21 @@ pub fn validation_only(task: &Value) -> bool {
 }
 
 pub fn candidate(current: &Snapshot, changes: &[Change]) -> Result<Snapshot> {
-    let mut result = current.clone();
+    candidate_with(Cow::Borrowed(current), changes)
+}
+
+fn candidate_with(current: Cow<'_, Snapshot>, changes: &[Change]) -> Result<Snapshot> {
+    // Every precondition must compare to the original project, including repeated paths.
     for change in changes {
-        let old = current.get(&change.path).cloned();
+        let old = current.get(&change.path);
         anyhow::ensure!(
-            old == change.before || old == change.after,
+            old == change.before.as_ref() || old == change.after.as_ref(),
             "Merge conflict: {}",
             change.path
         );
+    }
+    let mut result = current.into_owned();
+    for change in changes {
         if let Some(hash) = &change.after {
             result.insert(change.path.clone(), hash.clone());
         } else {
@@ -109,7 +117,7 @@ fn prepare(store: &Store, files: &Files, id: &str) -> Result<Option<Run>> {
     }
     task["validationPrepared"] = json!(true);
     store.put("task", id, &task)?;
-    let Ok(snapshot) = candidate(&current, &changes) else {
+    let Ok(snapshot) = candidate_with(Cow::Owned(current), &changes) else {
         return Ok(None);
     };
     if !required(&task, &changes) {
@@ -187,7 +195,10 @@ pub fn ready(store: &Store, files: &Files, task: &mut Value, changes: &[Change])
     }
     let id = task["id"].as_str().context("Task ID missing")?.to_owned();
     let project = task["projectId"].as_str().context("Project ID missing")?;
-    let snapshot = candidate(&repository::snapshot(store, files, project)?, changes)?;
+    let snapshot = candidate_with(
+        Cow::Owned(repository::snapshot(store, files, project)?),
+        changes,
+    )?;
     let run = task["codeValidation"]["runId"]
         .as_str()
         .map(|id| repository::get::<Run>(store, "validationRun", id))
@@ -230,3 +241,7 @@ pub fn ready(store: &Store, files: &Files, task: &mut Value, changes: &[Change])
     )?;
     Ok(false)
 }
+
+#[cfg(test)]
+#[path = "task_gate_candidate_tests.rs"]
+mod candidate_tests;

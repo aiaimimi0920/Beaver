@@ -18,6 +18,7 @@ var captured_revision := -1
 var captured_content := Rect2i()
 var captured_size := Vector2i()
 var valid_viewport := false
+var hdr_readback_is_linear := true
 var published_pixels := PackedByteArray()
 var published_descriptor: Dictionary = {}
 
@@ -27,6 +28,12 @@ func _enter_tree() -> void:
 	config = JSON.parse_string(
 		FileAccess.get_file_as_string("res://beaver_live_preview/config.json")
 	)
+	# Compatibility readback can already be display encoded even with HDR 2D.
+	# Detect the real renderer once; preserve the previous path when unavailable.
+	if RenderingServer.has_method(&"get_current_rendering_method"):
+		hdr_readback_is_linear = (
+			RenderingServer.call(&"get_current_rendering_method") != "gl_compatibility"
+		)
 	valid_viewport = resize_viewport()
 	Engine.max_fps = 30
 
@@ -139,7 +146,8 @@ func presentation(window: Window, render_size: Vector2i) -> Rect2i:
 func present(image: Image, content: Rect2i, window: Window) -> Image:
 	if window.use_hdr_2d:
 		image.convert(Image.FORMAT_RGBA8)
-		image.linear_to_srgb()
+		if hdr_readback_is_linear:
+			image.linear_to_srgb()
 	if content == Rect2i(Vector2i.ZERO, window.size) and image.get_size() == window.size:
 		return image
 	image.convert(Image.FORMAT_RGBA8)

@@ -1,5 +1,50 @@
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { FrameworkAction, FrameworkState } from "../../shared/framework";
 import { operationTerminal } from "../../shared/framework";
+
+function EvidenceDisclosure({
+  summary,
+  readValue,
+  children,
+}: {
+  summary: ReactNode;
+  readValue: () => unknown;
+  children?: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const pane = useRef<HTMLPreElement>(null);
+  const scroll = useRef({ top: 0, left: 0 });
+  useLayoutEffect(() => {
+    if (!open || !pane.current) return;
+    pane.current.scrollTop = scroll.current.top;
+    pane.current.scrollLeft = scroll.current.left;
+  }, [open]);
+  return (
+    <details
+      onToggle={(event) => {
+        if (event.target === event.currentTarget)
+          setOpen(event.currentTarget.open);
+      }}
+    >
+      <summary>{summary}</summary>
+      {open && (
+        <>
+          {children}
+          <pre
+            ref={pane}
+            onScroll={(event) => {
+              const el = event.currentTarget;
+              if (el.closest("details")?.open)
+                scroll.current = { top: el.scrollTop, left: el.scrollLeft };
+            }}
+          >
+            {JSON.stringify(readValue(), null, 2)}
+          </pre>
+        </>
+      )}
+    </details>
+  );
+}
 
 export function FrameworkEvidence({
   data,
@@ -15,10 +60,15 @@ export function FrameworkEvidence({
       <h4>持久操作</h4>
       {!data.operations.length && <p>尚无框架操作。</p>}
       {data.operations.map((op) => (
-        <details key={op.id}>
-          <summary>
-            {op.job.kind} · {op.status} · {op.id}
-          </summary>
+        <EvidenceDisclosure
+          key={op.id}
+          summary={
+            <>
+              {op.job.kind} · {op.status} · {op.id}
+            </>
+          }
+          readValue={() => ({ job: op.job, result: op.result })}
+        >
           <p>
             {op.source} · {op.createdAt} · 结束：{op.endedAt || "未结束"}
           </p>
@@ -33,10 +83,7 @@ export function FrameworkEvidence({
               取消操作
             </button>
           )}
-          <pre>
-            {JSON.stringify({ job: op.job, result: op.result }, null, 2)}
-          </pre>
-        </details>
+        </EvidenceDisclosure>
       ))}
       <p>
         取消后先检查文件与场景。宿主重启保留中断记录，外部修改不会自动重放。
@@ -50,23 +97,23 @@ export function FrameworkEvidence({
           ["recovery", "恢复历史"],
         ] as const
       ).map(([key, label]) => (
-        <details key={key}>
-          <summary>
-            {label} · {data[key].length}
-          </summary>
-          <pre>{JSON.stringify(data[key], null, 2)}</pre>
-        </details>
+        <EvidenceDisclosure
+          key={key}
+          summary={
+            <>
+              {label} · {data[key].length}
+            </>
+          }
+          readValue={() => data[key]}
+        />
       ))}
-      <details>
-        <summary>当前恢复与证据范围</summary>
-        <pre>
-          {JSON.stringify(
-            { recovery: data.currentRecovery, coverage: data.coverage },
-            null,
-            2,
-          )}
-        </pre>
-      </details>
+      <EvidenceDisclosure
+        summary="当前恢复与证据范围"
+        readValue={() => ({
+          recovery: data.currentRecovery,
+          coverage: data.coverage,
+        })}
+      />
       <p>
         工具事件只保存请求和结果的结构及摘要；未观察到的 Skill
         使用不会补造执行证明。实时帧与冻结候选预览分别保存。
