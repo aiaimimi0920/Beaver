@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { Project } from "../../shared/types";
 import type { ObjectAttemptCheckRequest } from "../../shared/object-attempt-checks";
 import { Icon } from "../Icon";
@@ -9,6 +18,7 @@ import type { ObjectType } from "./object-categories";
 import { ObjectCatalogGrid } from "./ObjectCatalogGrid";
 import { useObjectCatalog } from "./use-object-catalog";
 import { ObjectCatalogDetails } from "./ObjectCatalogDetails";
+import { ObjectCatalogLink } from "./object-catalog-link";
 import { useObjectTaskQuery } from "../object-tasks/use-object-task-query";
 import { ObjectProductionTasks } from "./ObjectProductionTasks";
 import { ObjectTaskExecution } from "../object-tasks/object-task-execution";
@@ -44,11 +54,21 @@ export function ObjectFrameworkWorkspace({
   const [selectedTask, setSelectedTask] = useState<string>();
   const [tasksOpen, setTasksOpen] = useState(false);
   const [execution, setExecution] = useState<ObjectTaskExecution | null>(null);
-  const selectObject = useCallback((id: string) => {
-    setSelectedObject(id);
-    setSelectedTask(undefined);
-    setTasksOpen(true);
-  }, []);
+  const [catalogLink] = useState(() => new ObjectCatalogLink(call));
+  const link = useSyncExternalStore(
+    catalogLink.subscribe,
+    catalogLink.getSnapshot,
+    catalogLink.getSnapshot,
+  );
+  const selectObject = useCallback(
+    (id: string) => {
+      catalogLink.clear();
+      setSelectedObject(id);
+      setSelectedTask(undefined);
+      setTasksOpen(true);
+    },
+    [catalogLink],
+  );
   const selectCatalogCard = useCallback(
     (id: string) => {
       selectObject(id);
@@ -65,6 +85,14 @@ export function ObjectFrameworkWorkspace({
     catalogRevision,
     !loading && page === "objects",
   );
+  const linkScope =
+    project && catalog.kind === "ready"
+      ? JSON.stringify([project.id, catalog.query, catalogRevision])
+      : undefined;
+  useLayoutEffect(() => () => catalogLink.clear(), [catalogLink, linkScope]);
+  const activeLink =
+    link?.scope === linkScope && link?.projectId === project?.id ? link : null;
+  const activeObjectId = activeLink?.object?.id ?? selectedObject;
   const { state: taskQuery, refresh: refreshTasks } = useObjectTaskQuery(
     project?.id,
   );
@@ -103,13 +131,14 @@ export function ObjectFrameworkWorkspace({
           },
         ),
       );
+      catalogLink.clear();
       setSelectedObject(target.objectId);
       setSelectedTask(target.taskId);
       setTasksOpen(true);
     } catch (error: unknown) {
       setNotice(String(error));
     }
-  }, [initialCheck, project?.id, taskQuery, refreshTasks]);
+  }, [initialCheck, project?.id, taskQuery, refreshTasks, catalogLink]);
   const taskCount =
     taskQuery.kind === "ready" ? taskQuery.snapshot.tasks.length : undefined;
   const searching = catalog.kind === "searching";
@@ -130,9 +159,16 @@ export function ObjectFrameworkWorkspace({
     [visibleObjects],
   );
   const selectedObjectRecord =
-    selectedObject && visibleObjects
-      ? visibleObjects.find((object) => object.id === selectedObject)
-      : undefined;
+    activeLink?.object ??
+    visibleObjects?.find((object) => object.id === selectedObject);
+  const openRelation = useCallback(
+    (id: string) => {
+      if (!project?.id || !linkScope) return;
+      if (visibleObjects?.some((object) => object.id === id)) selectObject(id);
+      else void catalogLink.open(linkScope, project.id, id);
+    },
+    [catalogLink, linkScope, project?.id, selectObject, visibleObjects],
+  );
   const message = loading ? (
     <section className="op-framework-message" role="status">
       正在打开本地工作室…
@@ -206,9 +242,33 @@ export function ObjectFrameworkWorkspace({
                     search={visibleCatalog.query}
                     tags={tags}
                     thumbnailSize={thumbnailSize}
-                    selected={selectedObject}
+                    selected={activeObjectId}
                     select={selectCatalogCard}
                   />
+                  {activeLink && (
+                    <div className="op-catalog-warning">
+                      {activeLink.phase === "loading" ? (
+                        <p role="status">
+                          正在读取关联对象 <code>{activeLink.targetId}</code>…
+                        </p>
+                      ) : activeLink.phase === "ready" ? (
+                        <p role="status">正在查看搜索结果之外的关联对象。</p>
+                      ) : (
+                        <>
+                          <p role="alert">{activeLink.message}</p>
+                          <button
+                            type="button"
+                            onClick={() => openRelation(activeLink.targetId)}
+                          >
+                            重试读取关联对象
+                          </button>
+                        </>
+                      )}
+                      <button type="button" onClick={catalogLink.clear}>
+                        {activeLink.object ? "返回原对象" : "取消查看关联对象"}
+                      </button>
+                    </div>
+                  )}
                   {selectedObjectRecord && project && (
                     <CatalogDetails
                       key={JSON.stringify([
@@ -218,16 +278,18 @@ export function ObjectFrameworkWorkspace({
                       object={selectedObjectRecord}
                       objects={visibleCatalog.objects}
                       currentProjectId={project.id}
-                      select={selectObject}
+                      filtered={Boolean(visibleCatalog.query)}
+                      select={openRelation}
                     />
                   )}
                 </section>
               )}
               {project && !loading && (page === "manufacture" || tasksOpen) && (
                 <div className="op-library-scroll">
-                  {selectedObject && (
+                  {activeObjectId && (
                     <button
                       onClick={() => {
+                        catalogLink.clear();
                         setSelectedObject(undefined);
                         setSelectedTask(undefined);
                       }}
@@ -237,18 +299,20 @@ export function ObjectFrameworkWorkspace({
                   )}
                   <ObjectProductionTasks
                     query={taskQuery}
-                    objectId={selectedObject}
-                    taskId={selectedTask}
+                    objectId={activeObjectId}
+                    taskId={activeLink?.object ? undefined : selectedTask}
                     manufacture={page === "manufacture"}
                     refresh={() => {
                       void refreshTasks();
                     }}
                     select={(task) => {
+                      catalogLink.clear();
                       setSelectedObject(task.objectId!);
                       setSelectedTask(task.id);
                       navigate("manufacture");
                     }}
                     openObject={(id) => {
+                      catalogLink.clear();
                       setSearch("");
                       setFilter("全部");
                       setTags([]);
@@ -274,7 +338,7 @@ export function ObjectFrameworkWorkspace({
                 </div>
               )}
               {notice && <p role="status">{notice}</p>}
-              {page === "objects" && !selectedObject && (
+              {page === "objects" && !activeObjectId && (
                 <div className="op-framework-contents" aria-label="子对象内容">
                   <span>选择对象后查看组件、文件、引用和版本</span>
                 </div>
@@ -302,10 +366,11 @@ export function ObjectFrameworkWorkspace({
                 <Icon name="back" />
               </button>
               <button
-                disabled={!selectedObject}
+                disabled={!activeObjectId}
                 aria-label="返回所选对象"
                 title="返回所选对象"
                 onClick={() => {
+                  if (activeLink?.object) selectObject(activeLink.object.id);
                   setSearch("");
                   setFilter("全部");
                   setTags([]);

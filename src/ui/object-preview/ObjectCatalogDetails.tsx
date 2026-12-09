@@ -9,22 +9,24 @@ export function ObjectCatalogDetails({
   object,
   objects,
   currentProjectId,
+  filtered = false,
   select,
 }: {
   object: ObjectCatalogRecord;
   objects: ObjectCatalogRecord[];
   currentProjectId: string;
+  filtered?: boolean;
   select: (id: string) => void;
 }) {
   const [thumbnailUnavailable, setThumbnailUnavailable] = useState(false);
   const foreignReferences = object.references.filter(
     (reference) => reference.projectId !== currentProjectId,
   );
-  const parent = object.parentObjectId
+  const parentId = object.parentObjectId;
+  const parent = parentId
     ? objects.find(
         (candidate) =>
-          candidate.projectId === currentProjectId &&
-          candidate.id === object.parentObjectId,
+          candidate.projectId === currentProjectId && candidate.id === parentId,
       )
     : undefined;
   const children = objects.filter(
@@ -105,10 +107,12 @@ export function ObjectCatalogDetails({
                 <button type="button" onClick={() => select(parent.id)}>
                   {parent.name}
                 </button>
+              ) : parentId && filtered ? (
+                <button type="button" onClick={() => select(parentId)}>
+                  查看搜索结果之外的父对象 {parentId}
+                </button>
               ) : (
-                <small>
-                  {object.parentObjectId ? "未在当前项目目录中找到" : "无"}
-                </small>
+                <small>{parentId ? "未在当前项目目录中找到" : "无"}</small>
               )}
             </li>
             {children.map((child) => (
@@ -121,7 +125,11 @@ export function ObjectCatalogDetails({
               </li>
             ))}
           </ul>
-          {!children.length && <p className="op-muted">暂无子对象</p>}
+          {!children.length && (
+            <p className="op-muted">
+              {filtered ? "当前搜索结果未列出子对象。" : "暂无子对象"}
+            </p>
+          )}
         </section>
         <section aria-label="对象组件">
           <h3>组件 ({object.components.length})</h3>

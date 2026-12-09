@@ -364,39 +364,53 @@ pub fn search(
     project_id: &str,
     query: Option<&str>,
 ) -> Result<Vec<ObjectRecord>> {
-    let objects = list(store, project_id)?;
     let Some(query) = query.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(objects);
+        return list(store, project_id);
     };
+    id(project_id, "project id")?;
     let query = query.to_ascii_lowercase();
-    Ok(objects
-        .into_iter()
-        .filter(|object| {
-            object.name.to_ascii_lowercase().contains(&query)
-                || object.id.to_ascii_lowercase().contains(&query)
-                || object.components.iter().any(|component| {
-                    component.name.to_ascii_lowercase().contains(&query)
-                        || component.kind.to_ascii_lowercase().contains(&query)
-                })
-                || object
-                    .files
-                    .iter()
-                    .any(|file| file.path.to_ascii_lowercase().contains(&query))
-                || object.category.to_ascii_lowercase().contains(&query)
-                || object
-                    .tags
-                    .iter()
-                    .any(|tag| tag.to_ascii_lowercase().contains(&query))
-                || object
-                    .thumbnail_path
-                    .as_deref()
-                    .is_some_and(|path| path.to_ascii_lowercase().contains(&query))
-                || object
-                    .parent_object_id
-                    .as_deref()
-                    .is_some_and(|parent| parent.to_ascii_lowercase().contains(&query))
+    let mut statement = store
+        .connection
+        .prepare("SELECT id,value FROM entities WHERE kind=? ORDER BY rowid DESC")?;
+    let rows = statement.query_map([OBJECT_KIND], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut matching = Vec::new();
+    // Keep the full typed scan even if a matching record has already been seen.
+    for row in rows {
+        let (_, value) = row?;
+        let object: ObjectRecord = serde_json::from_str(&value)?;
+        if object.project_id == project_id && matches_query(&object, &query) {
+            matching.push(object);
+        }
+    }
+    Ok(matching)
+}
+
+fn matches_query(object: &ObjectRecord, query: &str) -> bool {
+    object.name.to_ascii_lowercase().contains(query)
+        || object.id.to_ascii_lowercase().contains(query)
+        || object.components.iter().any(|component| {
+            component.name.to_ascii_lowercase().contains(query)
+                || component.kind.to_ascii_lowercase().contains(query)
         })
-        .collect())
+        || object
+            .files
+            .iter()
+            .any(|file| file.path.to_ascii_lowercase().contains(query))
+        || object.category.to_ascii_lowercase().contains(query)
+        || object
+            .tags
+            .iter()
+            .any(|tag| tag.to_ascii_lowercase().contains(query))
+        || object
+            .thumbnail_path
+            .as_deref()
+            .is_some_and(|path| path.to_ascii_lowercase().contains(query))
+        || object
+            .parent_object_id
+            .as_deref()
+            .is_some_and(|parent| parent.to_ascii_lowercase().contains(query))
 }
 
 #[cfg(test)]

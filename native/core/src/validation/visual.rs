@@ -9,6 +9,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::{collections::HashSet, fs, path::Path, sync::atomic::AtomicBool, thread, time::Duration};
 
+mod initial_saves;
 mod record;
 
 pub fn execute(
@@ -55,6 +56,8 @@ pub fn execute(
     run.phase = "importing".into();
     progress(run);
     run.log = sandbox.import(engine, cancelled)?;
+    // Only the visual process, not the importer, may stage startup saves.
+    initial_saves::stage(&sandbox.project, &flow.definition.config.saves)?;
     let fps = flow.definition.config.fps.to_string();
     let resolution = format!(
         "{}x{}",

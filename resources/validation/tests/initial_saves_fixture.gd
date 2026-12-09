@@ -81,6 +81,7 @@ func verify() -> void:
 	spec.close()
 	if not check(written, "fixture replay configuration write failed"):
 		return
+	Driver.stage_initial_saves([declared])
 	var driver := FixtureDriver.new()
 	root.add_child(driver)
 	if mode == "failed-publish":

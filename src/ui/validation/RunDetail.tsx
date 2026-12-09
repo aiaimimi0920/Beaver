@@ -1,8 +1,13 @@
-import { useState, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import type { Task } from "../../shared/types";
 import { Icon } from "../Icon";
 import { CodeResults } from "./CodeResults";
-import { ConfirmEvidence } from "./ConfirmEvidence";
+import {
+  ConfirmEvidence,
+  evidenceConfirmationScope,
+  planEvidenceConfirmation,
+  type EvidenceConfirmationIntent,
+} from "./ConfirmEvidence";
 import { EvidenceViewer } from "./EvidenceViewer";
 import { FeedbackPanel } from "./FeedbackPanel";
 import {
@@ -63,13 +68,18 @@ export function RunDetail({
     scope: string;
     attachment: BoundFeedbackSelection;
   }>();
-  const [confirm, setConfirm] = useState(false);
+  const [confirmation, setConfirmation] =
+    useState<EvidenceConfirmationIntent>();
   const [panel, setPanel] = useState("results");
   const run =
     reported?.id === runId && reported.projectId === projectId
       ? reported
       : undefined;
   const scope = run ? feedbackDraftScope(run) : "";
+  const confirmable = useMemo(
+    () => run && evidenceConfirmationScope(run),
+    [run],
+  );
   // Text changes update the form but do not rerender the evidence viewers.
   const draftAttachment = useSyncExternalStore(
     feedbackDrafts.subscribe,
@@ -106,6 +116,7 @@ export function RunDetail({
     feedbackDrafts.changeAttachment(scope, next);
   };
   const media = run.evidence.find((e) => e.id === selected.evidenceId);
+  const reviewIntent = planEvidenceConfirmation(confirmable, media?.id);
   const refs = [
     ...(run.flow?.definition.references ?? []),
     ...(media?.references ?? []),
@@ -236,19 +247,27 @@ export function RunDetail({
               </button>
               <button
                 className="primary"
-                disabled={
-                  busy ||
-                  run.status !== "completed" ||
-                  !!run.integrityError ||
-                  !run.evidence.length
-                }
-                onClick={() => setConfirm(true)}
+                disabled={busy || !reviewIntent}
+                onClick={() => {
+                  if (!busy && reviewIntent) setConfirmation(reviewIntent);
+                }}
               >
                 标记画面正确
               </button>
               <span>
                 用户已认可 {approved.size}/{run.evidence.length} 项
               </span>
+              {run.kind === "visual" &&
+                run.status === "completed" &&
+                !run.integrityError &&
+                run.evidence.length > 0 &&
+                !reviewIntent && (
+                  <span className="muted">
+                    {confirmable
+                      ? "请先选择并查看画面，再标记正确。"
+                      : "画面回执不完整，请刷新结果后再确认。"}
+                  </span>
+                )}
             </div>
             {run.judgments.length > 0 && (
               <details>
@@ -285,13 +304,13 @@ export function RunDetail({
         </p>
         <pre>{run.log || "暂无日志"}</pre>
       </div>
-      {confirm && (
+      {confirmation && (
         <ConfirmEvidence
           run={run}
-          selected={selected.evidenceId}
+          intent={confirmation}
           mutate={mutate}
           busy={busy}
-          close={() => setConfirm(false)}
+          close={() => setConfirmation(undefined)}
           saved={refresh}
         />
       )}

@@ -92,3 +92,77 @@ fn metadata_is_searchable() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn catalog_query_preserves_order_complete_history_and_scope() -> Result<()> {
+    let (_temp, store) = store();
+    let mut first = object("older");
+    first.name = "Match Ä".into();
+    first.versions.push(ObjectVersion {
+        version_id: "old-v1".into(),
+        manifest: json!({"future":{"z":[1,null,-0.0],"a":"未改动"},"opaque":{"size":u64::MAX}}),
+    });
+    // Historical list/search uses the embedded ID when the key can be decoded.
+    store.put("object", "historic-db-key", &first)?;
+    let mut foreign = object("foreign");
+    foreign.project_id = "project-2".into();
+    foreign.name = "Match Ä".into();
+    store.put("object", &foreign.id, &foreign)?;
+    let mut latest = object("newer");
+    latest.tags = vec!["MATCH".into()];
+    latest.thumbnail_path = Some("assets/newer-preview.png".into());
+    latest.parent_object_id = Some(first.id.clone());
+    store.put("object", &latest.id, &latest)?;
+
+    let result = search(&store, "project-1", Some("  MaTcH  "))?;
+    assert_eq!(
+        serde_json::to_vec(&result)?,
+        serde_json::to_vec(&[&latest, &first])?
+    );
+    assert_eq!(search(&store, "project-1", Some("Ä"))?, vec![first]);
+    assert!(search(&store, "project-1", Some("ä"))?.is_empty());
+    assert_eq!(
+        search(&store, "project-1", Some("newer-preview"))?,
+        vec![latest]
+    );
+    assert!(search(&store, "project-1", Some("unrelated"))?.is_empty());
+    assert_eq!(
+        search(&store, "project-1", Some(" \t "))?,
+        list(&store, "project-1")?
+    );
+    Ok(())
+}
+
+#[test]
+fn catalog_query_rejects_bad_rows_even_after_a_matching_result() -> Result<()> {
+    let (_temp, store) = store();
+    store.put("object", "older-damaged", &json!({"projectId":"project-2"}))?;
+    let matching = object("matching");
+    store.put("object", &matching.id, &matching)?;
+    let old_list_error = list(&store, "project-1").unwrap_err().to_string();
+    assert!(old_list_error.contains("missing field"));
+    for query in ["matching", "absent", " \t "] {
+        assert_eq!(
+            search(&store, "project-1", Some(query))
+                .unwrap_err()
+                .to_string(),
+            old_list_error
+        );
+    }
+
+    store.connection.execute(
+        "INSERT INTO entities(kind,id,value) VALUES('object',?,?)",
+        rusqlite::params![vec![65u8], serde_json::to_string(&matching)?],
+    )?;
+    let bad_id = list(&store, "project-1").unwrap_err().to_string();
+    assert!(bad_id.contains("Blob at index: 0"));
+    assert_eq!(
+        search(&store, "project-1", Some("matching"))
+            .unwrap_err()
+            .to_string(),
+        bad_id
+    );
+    let invalid_project = search(&store, "invalid id", Some("matching")).unwrap_err();
+    assert!(invalid_project.to_string().contains("invalid project id"));
+    Ok(())
+}

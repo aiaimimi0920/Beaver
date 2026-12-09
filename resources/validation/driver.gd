@@ -6,6 +6,7 @@ var record := {"complete": false, "completedSteps": 0, "evidence": [], "events":
 var captures: RefCounted
 var held_actions: Array[String] = []
 var held_keys: Array[int] = []
+static var staged_initial_saves: Dictionary = {}
 
 
 func _enter_tree() -> void:
@@ -19,14 +20,23 @@ func _enter_tree() -> void:
 	var window := get_tree().root
 	# Resize the output window without replacing the game's logical design canvas.
 	window.size = viewport_size
-	for declaration in spec.config.saves:
-		var error := prepare_initial_save(str(declaration))
-		if not error.is_empty():
-			record.error = error
+	if not spec.config.saves.is_empty():
+		if staged_initial_saves.get("declarations", []) != spec.config.saves:
+			record.error = "Initial saves were not staged before game startup"
 			return
+		record.error = staged_initial_saves.error
 
 
-func prepare_initial_save(declaration: String) -> String:
+static func stage_initial_saves(declarations: Array) -> void:
+	var error := ""
+	for declaration in declarations:
+		error = prepare_initial_save(str(declaration))
+		if not error.is_empty():
+			break
+	staged_initial_saves = {"declarations": declarations.duplicate(), "error": error}
+
+
+static func prepare_initial_save(declaration: String) -> String:
 	# Match the host's project-relative path contract; strip only an optional res://.
 	var path := declaration.trim_prefix("res://")
 	if "\\" in path or ":" in path or path.to_utf8_buffer().has(0):
@@ -66,7 +76,7 @@ func prepare_initial_save(declaration: String) -> String:
 	return failure
 
 
-func copy_initial_save(source: FileAccess, output: FileAccess) -> Error:
+static func copy_initial_save(source: FileAccess, output: FileAccess) -> Error:
 	var length := source.get_length()
 	var remaining := length
 	while remaining > 0:
