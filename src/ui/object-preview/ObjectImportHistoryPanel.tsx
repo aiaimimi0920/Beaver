@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
   ImportHistoryEntry,
   ImportHistoryReceipt,
@@ -39,47 +39,14 @@ export function ImportPreparationDetails({
           <p>
             来源摘要：<code>{receipt.sourceDigest}</code>
           </p>
-          {receipt.versions.map((version) => (
-            <details
-              key={JSON.stringify([version.objectId, version.versionId])}
-            >
-              <summary>
-                {version.name} · {version.objectId} / {version.versionId}（
-                {version.files.length} 个文件）
-              </summary>
-              <p>
-                目标对象：
-                <code>{receipt.identityMap.objects[version.objectId]}</code>
-              </p>
-              <p>
-                目标版本：
-                <code>{receipt.identityMap.versions[version.versionId]}</code>
-              </p>
-              <ul aria-label="冻结文件">
-                {version.files.map((file) => (
-                  <li key={file.path}>
-                    {file.path} · {file.role} · {file.bytes} B ·{" "}
-                    <code>{file.sha256}</code>
-                  </li>
-                ))}
-              </ul>
-              <ul aria-label="组件映射">
-                {version.components.map((component) => (
-                  <li key={component.id}>
-                    {component.name}（{component.kind}） · {component.id} →{" "}
-                    {receipt.identityMap.components[component.id]}
-                  </li>
-                ))}
-              </ul>
-              <ul aria-label="固定依赖">
-                {version.references.map((reference) => (
-                  <li key={JSON.stringify(reference)}>
-                    {reference.objectId} / {reference.versionId}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          ))}
+          <FrozenProjectVersions
+            key={JSON.stringify([
+              receipt.targetProjectId,
+              receipt.preparationId,
+              receipt.requestDigest,
+            ])}
+            receipt={receipt}
+          />
         </>
       ) : (
         <>
@@ -107,6 +74,130 @@ export function ImportPreparationDetails({
         </>
       )}
     </section>
+  );
+}
+
+type ProjectReceipt = Extract<ImportHistoryReceipt, { kind: "project" }>;
+type FrozenVersion = ProjectReceipt["versions"][number];
+
+const searchText = (text: string) => text.toLowerCase().replaceAll("\\", "/");
+
+function FrozenProjectVersions({ receipt }: { receipt: ProjectReceipt }) {
+  const [query, setQuery] = useState("");
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  const needle = searchText(query.trim());
+  const visible = useMemo(
+    () =>
+      needle
+        ? receipt.versions.filter(
+            (version) =>
+              [version.name, version.objectId, version.versionId].some((text) =>
+                searchText(text).includes(needle),
+              ) ||
+              version.files.some((file) =>
+                searchText(file.path).includes(needle),
+              ),
+          )
+        : receipt.versions,
+    [needle, receipt.versions],
+  );
+  return (
+    <>
+      {receipt.versions.length > 1 && (
+        <label>
+          筛选冻结版本内的文件
+          <input
+            type="search"
+            placeholder="版本、对象或文件路径"
+            value={query}
+            onChange={(event) => setQuery(event.currentTarget.value)}
+          />
+        </label>
+      )}
+      {needle && (
+        <p role="status">
+          {visible.length
+            ? `匹配 ${visible.length} 个冻结版本`
+            : "没有匹配的冻结版本"}
+        </p>
+      )}
+      {visible.map((version) => {
+        const key = JSON.stringify([version.objectId, version.versionId]);
+        const open = opened.has(key);
+        return (
+          <details
+            key={key}
+            open={open}
+            onToggle={(event) => {
+              if (event.target !== event.currentTarget) return;
+              const visible = event.currentTarget.open;
+              setOpened((current) => {
+                if (current.has(key) === visible) return current;
+                const next = new Set(current);
+                if (visible) next.add(key);
+                else next.delete(key);
+                return next;
+              });
+            }}
+          >
+            <summary>
+              {version.name} · {version.objectId} / {version.versionId}（
+              {version.files.length} 个文件）
+            </summary>
+            {open && (
+              <FrozenProjectVersionContents
+                receipt={receipt}
+                version={version}
+              />
+            )}
+          </details>
+        );
+      })}
+    </>
+  );
+}
+
+export function FrozenProjectVersionContents({
+  receipt,
+  version,
+}: {
+  receipt: ProjectReceipt;
+  version: FrozenVersion;
+}) {
+  return (
+    <>
+      <p>
+        目标对象：
+        <code>{receipt.identityMap.objects[version.objectId]}</code>
+      </p>
+      <p>
+        目标版本：
+        <code>{receipt.identityMap.versions[version.versionId]}</code>
+      </p>
+      <ul aria-label="冻结文件">
+        {version.files.map((file) => (
+          <li key={file.path}>
+            {file.path} · {file.role} · {file.bytes} B ·{" "}
+            <code>{file.sha256}</code>
+          </li>
+        ))}
+      </ul>
+      <ul aria-label="组件映射">
+        {version.components.map((component) => (
+          <li key={component.id}>
+            {component.name}（{component.kind}） · {component.id} →{" "}
+            {receipt.identityMap.components[component.id]}
+          </li>
+        ))}
+      </ul>
+      <ul aria-label="固定依赖">
+        {version.references.map((reference) => (
+          <li key={JSON.stringify(reference)}>
+            {reference.objectId} / {reference.versionId}
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 

@@ -263,6 +263,10 @@ export function ModelPreview({
       animation?.close();
       if (model) dispose(model);
       renderer.dispose();
+      // A retired canvas must not compete with still-active preview contexts.
+      const context = renderer.getContext();
+      if (!context.isContextLost())
+        context.getExtension("WEBGL_lose_context")?.loseContext();
       renderer.domElement.remove();
     };
   }, [url, fit]);

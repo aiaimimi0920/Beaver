@@ -19,6 +19,8 @@ use tokio::{
 
 #[path = "executor_delivery_probe.rs"]
 mod delivery_probe;
+#[path = "executor_redaction.rs"]
+mod redaction;
 #[path = "executor_retry_clock.rs"]
 mod retry_clock;
 use retry_clock::{retry_stage, task_deadline, RetryStage};
@@ -59,17 +61,7 @@ pub struct Execution {
 
 impl Execution {
     fn redact(&self, text: &str) -> String {
-        let mut text = text.to_string();
-        let mut keys: Vec<_> = self.secrets.iter().filter(|s| !s.is_empty()).collect();
-        keys.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        for key in keys {
-            text = text.replace(key, "[REDACTED_SECRET]");
-        }
-        static BEARER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        BEARER
-            .get_or_init(|| regex::Regex::new(r"(?i)Bearer\s+[A-Za-z0-9._~+/\-]+").unwrap())
-            .replace_all(&text, "Bearer [REDACTED_SECRET]")
-            .into_owned()
+        redaction::text(&self.secrets, text).into_owned()
     }
     fn task(&self) -> Result<Value, String> {
         self.store
@@ -108,7 +100,7 @@ impl Execution {
                 &self.task_id,
                 &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                 kind,
-                &self.redact(text),
+                redaction::text(&self.secrets, text).as_ref(),
             )
             .map_err(|e| e.to_string())
     }
