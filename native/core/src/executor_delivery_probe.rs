@@ -54,7 +54,7 @@ mod tests {
             db.put("task", "t", &task)?;
             // A different task's pending delivery must not interrupt this one.
             db.put("task", "other", &json!({"waitingDelivery":"different"}))?;
-            let old_bytes: u64 = db.connection.query_row(
+            let old_bytes: i64 = db.connection.query_row(
                 "SELECT length(CAST(value AS BLOB)) FROM entities WHERE kind='task' AND id='t'",
                 [],
                 |row| row.get(0),
