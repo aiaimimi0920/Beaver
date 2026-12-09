@@ -1,4 +1,4 @@
-//! Real frozen screenshot, point and through-box receipts for front/back culling.
+//! Real frozen screenshot and selection receipts for face culling and viewport worlds.
 use super::{
     super::{
         runner,
@@ -136,6 +136,45 @@ fn assert_visible_faces(service: &Service, read: &Value, frame: &Value) -> Resul
         }
         let region = pick(service, read, frame, name, [x, y], true)?;
         assert_eq!(region["nodePaths"], json!([near, far]), "{name}");
+    }
+    assert_visible_worlds(service, read, frame, &pixels)
+}
+
+fn assert_visible_worlds(
+    service: &Service,
+    read: &Value,
+    frame: &Value,
+    pixels: &image::RgbImage,
+) -> Result<()> {
+    for (label, world_x, color, path) in [
+        ("other-world", 0.0, [25, 30, 40], None),
+        (
+            "inherited-world",
+            1.5,
+            [0, 255, 255],
+            Some("InheritedView/SharedCyan"),
+        ),
+        (
+            "rejoined-world",
+            -1.5,
+            [255, 215, 0],
+            Some("Portrait/RejoinedView/SharedGold"),
+        ),
+    ] {
+        let x: f64 = 0.5 + world_x / (4.0 * 960.0 / 540.0);
+        let y: f64 = 0.5 - 1.75 / 4.0;
+        assert_eq!(
+            pixels
+                .get_pixel((960.0 * x).round() as u32, (540.0 * y).round() as u32)
+                .0,
+            color,
+            "{label}"
+        );
+        let point = pick(service, read, frame, label, [x, y], false)?;
+        assert_eq!(point["hit"]["nodePath"].as_str(), path, "{label}");
+        let region = pick(service, read, frame, label, [x, y], true)?;
+        let paths: Vec<_> = path.into_iter().collect();
+        assert_eq!(region["nodePaths"], json!(paths), "{label}");
     }
     Ok(())
 }

@@ -43,6 +43,52 @@ export function objectTaskRevisionImpact(
     .sort();
 }
 
+type IterationRun = ObjectTaskSnapshot["runs"][number];
+
+function ownedRevisionBlock(
+  task: ObjectTaskRecord,
+  findRun: (id: string | null) => IterationRun | undefined,
+): string | undefined {
+  if (task.status === "cancelled") return;
+  if (task.status !== "planned") return "责任范围中已有任务开始执行";
+  if (task.granularity === "coarse") return;
+  const run = findRun(task.runId);
+  if (!run || run.status !== "planned" || run.baselineVersionId !== null)
+    return "责任范围中的迭代已开始、已撤销或已有执行基准，不能修订";
+}
+
+/** Derive display hints from the list's indexes; actions still validate the target. */
+export function editableObjectTaskIds(
+  records: ReadonlyMap<string, ObjectTaskRecord>,
+  runs: ReadonlyMap<string, IterationRun>,
+): ReadonlySet<string> {
+  const blocked = new Set<string>();
+  const findRun = (id: string | null) =>
+    id === null ? undefined : runs.get(id);
+  for (const task of records.values()) {
+    if (!ownedRevisionBlock(task, findRun)) continue;
+    // An invalid owned task blocks its ancestors, not its dependencies or
+    // siblings. Follow ownership through cancelled ancestors too.
+    let ancestor: ObjectTaskRecord | undefined = task;
+    while (ancestor && !blocked.has(ancestor.id)) {
+      blocked.add(ancestor.id);
+      ancestor = ancestor.parentTaskId
+        ? records.get(ancestor.parentTaskId)
+        : undefined;
+    }
+  }
+  const editable = new Set<string>();
+  for (const task of records.values()) {
+    if (task.status !== "planned" || blocked.has(task.id)) continue;
+    if (task.parentTaskId) {
+      const parent = records.get(task.parentTaskId);
+      if (!parent || parent.status === "cancelled") continue;
+    }
+    editable.add(task.id);
+  }
+  return editable;
+}
+
 export function requireObjectTaskRevisionEligibility(
   snapshot: ObjectTaskSnapshot,
   taskId: string,
@@ -57,18 +103,12 @@ export function requireObjectTaskRevisionEligibility(
     throw new Error("责任父任务已撤销，不能修订该任务");
   }
   const owned = scope(snapshot, taskId, false);
+  const findRun = (id: string | null) =>
+    snapshot.runs.find((run) => run.id === id);
   for (const candidate of snapshot.tasks) {
-    if (!owned.has(candidate.id) || candidate.status === "cancelled") continue;
-    if (candidate.status !== "planned")
-      throw new Error("责任范围中已有任务开始执行");
-    if (candidate.granularity !== "coarse") {
-      const run = snapshot.runs.find((run) => run.id === candidate.runId);
-      if (!run || run.status !== "planned" || run.baselineVersionId !== null) {
-        throw new Error(
-          "责任范围中的迭代已开始、已撤销或已有执行基准，不能修订",
-        );
-      }
-    }
+    if (!owned.has(candidate.id)) continue;
+    const reason = ownedRevisionBlock(candidate, findRun);
+    if (reason) throw new Error(reason);
   }
   return task;
 }

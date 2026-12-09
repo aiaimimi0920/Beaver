@@ -1,4 +1,4 @@
-use super::{inspect, select, ImportVersion};
+use super::{inspect, select, BrowseManifest, BrowseMemo, ImportVersion, BROWSE_MEMO_BYTES};
 use crate::{
     object_catalog::{ObjectRecord, ObjectVersion},
     object_external_snapshot,
@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::fs;
+use std::{fs, rc::Rc};
 
 fn catalog_object(id: &str, version_ids: &[&str], reference: Option<&str>) -> ObjectRecord {
     let versions = version_ids
@@ -74,7 +74,11 @@ fn import_catalog_inspection_preserves_wire_receipts_from_an_isolated_sqlite_sna
     owner
         .store()
         .put("project", "studio", &json!({"id":"studio"}))?;
-    let hero = catalog_object("hero", &["hero-1", "hero-2"], Some("lib-1"));
+    let hero = catalog_object(
+        "hero",
+        &["hero-1", "hero-2", "hero-3", "hero-4", "hero-5"],
+        Some("lib-1"),
+    );
     let library = catalog_object("library", &["lib-1", "lib-2"], None);
     owner.store().put("object", "hero", &hero)?;
     owner.store().put("object", "library", &library)?;
@@ -85,7 +89,7 @@ fn import_catalog_inspection_preserves_wire_receipts_from_an_isolated_sqlite_sna
         serde_json::to_vec(&initial.import_versions)?,
         serde_json::to_vec(&independent_selections(&initial.objects))?
     );
-    assert_eq!(initial.import_versions.len(), 4);
+    assert_eq!(initial.import_versions.len(), 7);
     assert!(initial
         .import_versions
         .iter()
@@ -93,7 +97,7 @@ fn import_catalog_inspection_preserves_wire_receipts_from_an_isolated_sqlite_sna
     let filtered = object_external_snapshot::read(temp.path(), "studio", Some("hero"))?;
     assert_eq!(filtered.objects.len(), 1);
     // A hidden dependency must still participate in the visible version digest.
-    assert_eq!(filtered.import_versions, initial.import_versions[..2]);
+    assert_eq!(filtered.import_versions, initial.import_versions[..5]);
 
     let owner = ProjectStore::open(temp.path(), "studio")?;
     let mut library: ObjectRecord = owner
@@ -104,7 +108,15 @@ fn import_catalog_inspection_preserves_wire_receipts_from_an_isolated_sqlite_sna
     owner.store().put("object", "library", &library)?;
     drop(owner);
     let next = object_external_snapshot::read(temp.path(), "studio", None)?;
-    assert_ne!(next.import_versions[0], initial.import_versions[0]);
+    for (updated, old) in next.import_versions[..5]
+        .iter()
+        .zip(&initial.import_versions)
+    {
+        assert_ne!(
+            updated, old,
+            "each visible root depends on the changed source"
+        );
+    }
     assert_eq!(
         serde_json::to_vec(&next.import_versions)?,
         serde_json::to_vec(&independent_selections(&next.objects))?
@@ -156,4 +168,64 @@ fn import_catalog_inspection_keeps_global_and_version_specific_blockers() {
             .unwrap()
             .starts_with(blocker));
     }
+}
+
+#[test]
+fn browse_memo_reuses_only_one_bounded_immutable_dependency() -> Result<()> {
+    let original = catalog_object("library", &["lib-1"], None);
+    let mut different = original.clone();
+    different.versions[0].manifest["files"][0]["sha256"] = json!("1".repeat(64));
+    let mut oversized = original.clone();
+    oversized.versions[0].manifest["files"][0]["role"] = json!("x".repeat(BROWSE_MEMO_BYTES));
+    let sibling = catalog_object("different", &["different-1"], None);
+    let owned_version = &original.versions[0];
+
+    let mut memo = BrowseMemo::default();
+    assert!(matches!(
+        memo.read(&original, owned_version, false)?,
+        BrowseManifest::Fresh(_)
+    ));
+    assert!(memo.previous.is_none());
+    assert!(matches!(
+        memo.read(&original, owned_version, true)?,
+        BrowseManifest::Fresh(_)
+    ));
+    let BrowseManifest::Shared(first) = memo.read(&original, owned_version, true)? else {
+        panic!("the second validated dependency should be retained");
+    };
+    let BrowseManifest::Shared(reused) = memo.read(&original, owned_version, true)? else {
+        panic!("the same immutable manifest should reuse its validation");
+    };
+    assert!(Rc::ptr_eq(&first, &reused));
+    assert_eq!(
+        serde_json::to_vec(&BrowseManifest::Shared(reused))?,
+        serde_json::to_vec(first.as_ref())?
+    );
+    assert!(matches!(
+        memo.read(&original, owned_version, false)?,
+        BrowseManifest::Fresh(_)
+    ));
+    let BrowseManifest::Fresh(current) = memo.read(&different, &different.versions[0], true)?
+    else {
+        panic!("equal logical identity must not stand in for an independent record");
+    };
+    assert_ne!(&current, first.as_ref());
+    for _ in 0..3 {
+        assert!(matches!(
+            memo.read(&sibling, &sibling.versions[0], true)?,
+            BrowseManifest::Fresh(_)
+        ));
+    }
+    assert!(Rc::ptr_eq(&memo.saved.as_ref().unwrap().1, &first));
+
+    let mut cold = BrowseMemo::default();
+    for _ in 0..3 {
+        assert!(matches!(
+            cold.read(&oversized, &oversized.versions[0], true)?,
+            BrowseManifest::Fresh(_)
+        ));
+    }
+    assert!(cold.saved.is_none());
+    assert!(cold.disabled);
+    Ok(())
 }

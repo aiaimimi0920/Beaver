@@ -50,6 +50,7 @@ func _ready() -> void:
 	sample("MirrorFront", 0, -1, false, BaseMaterial3D.CULL_BACK, true)
 	sample("MirrorBack", 2.2, -1, true, BaseMaterial3D.CULL_BACK, true)
 	mixed_surfaces()
+	overlapping_viewport_worlds(camera.get_world_3d())
 
 
 func patch_surface(mesh: ArrayMesh, x: float, cull: int, indexed_strip := false) -> void:
@@ -95,3 +96,39 @@ func mixed_surfaces() -> void:
 	patch_backing("MixedLeftFar", -2.2)
 	patch_backing("MixedCenterFar", 0.0)
 	patch_backing("MixedRightFar", 2.2)
+
+
+func preview_world_view(
+	parent: Node, label: String, owns_world: bool, world: World3D = null
+) -> SubViewport:
+	var view := SubViewport.new()
+	view.name = label
+	view.size = Vector2i(96, 96)
+	view.own_world_3d = owns_world
+	if world != null:
+		view.world_3d = world
+	parent.add_child(view)
+	return view
+
+
+func world_marker(parent: Node, label: String, at: Vector3, color: Color) -> void:
+	var marker := MeshInstance3D.new()
+	marker.name = label
+	var box := BoxMesh.new()
+	box.size = Vector3(0.38, 0.30, 0.26)
+	marker.mesh = box
+	marker.position = at
+	marker.material_override = tint(color, BaseMaterial3D.CULL_BACK)
+	parent.add_child(marker)
+
+
+func overlapping_viewport_worlds(world: World3D) -> void:
+	var portrait := preview_world_view(self, "Portrait", true)
+	world_marker(portrait, "InFrontNotRendered", Vector3(0, 1, 3), Color.RED)
+	world_marker(portrait, "PortraitOnly", Vector3(0, 1.75, 2), Color.RED)
+	var other := preview_world_view(self, "ExplicitForeign", false, World3D.new())
+	world_marker(other, "ExternalOnly", Vector3(0, 1.75, 3), Color.YELLOW)
+	var inherited := preview_world_view(self, "InheritedView", false)
+	world_marker(inherited, "SharedCyan", Vector3(1.5, 1.75, 0), Color.CYAN)
+	var rejoined := preview_world_view(portrait, "RejoinedView", false, world)
+	world_marker(rejoined, "SharedGold", Vector3(-1.5, 1.75, 0), Color.GOLD)

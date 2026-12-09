@@ -183,3 +183,110 @@ fn check_legacy_receipt(runner_version: &str, camera: &str) -> Result<()> {
     assert_eq!(f.count("validationBaseline")?, 0);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires BEAVER_TEST_GODOT and an available graphical renderer"]
+fn gltf_static_preview_real_axis_aligned_lines_need_real_visible_pixels() -> Result<()> {
+    let engine = std::env::var("BEAVER_TEST_GODOT")?;
+    const SOURCE: &str = "line-topology.gltf";
+    let cases: &[(&str, u8, &[[f32; 3]], Option<&str>)] = &[
+        ("x line", 1, &[[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], None),
+        ("y line", 1, &[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]], None),
+        ("z line", 1, &[[0.0, 0.0, -1.0], [0.0, 0.0, 1.0]], None),
+        (
+            "x line strip",
+            3,
+            &[[-1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            None,
+        ),
+        (
+            "separate collapsed line segments",
+            1,
+            &[
+                [-1.0, 0.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ],
+            Some("PREVIEW_GLTF_EMPTY_FRAME"),
+        ),
+        (
+            "collinear triangle",
+            4,
+            &[[-1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            Some("PREVIEW_GLTF_NO_VISIBLE_GEOMETRY"),
+        ),
+    ];
+    for &(label, mode, positions, error) in cases {
+        let f = Fixture::new()?;
+        let model = single_primitive_gltf(mode, positions)?;
+        let hash = format!("{:x}", Sha256::digest(&model));
+        fs::write(f.temp.path().join(SOURCE), model)?;
+        let (mut run, target) = queue_version(&f, SOURCE, &[SOURCE])?;
+        assert_eq!(target.sha256, hash);
+        runner::execute(
+            &f.runtime.files(),
+            Path::new(&engine),
+            None,
+            &mut run,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        if let Some(expected) = error {
+            assert_eq!(run.status, "failed", "{label}: {:?}", run.error);
+            assert!(run
+                .error
+                .as_deref()
+                .is_some_and(|message| message.contains(expected)));
+            assert!(run.evidence.is_empty());
+            continue;
+        }
+        assert_eq!(run.status, "completed", "{label}: {:?}", run.error);
+        assert_eq!(run.evidence.len(), 1, "{label}");
+        let frame = &run.evidence[0];
+        assert_eq!(frame.state["sourceSha256"], hash);
+        assert_eq!(frame.state["cameraSource"], CAMERA);
+        assert_eq!(frame.state["meshCount"], 1);
+        let path = evidence::media_path(&f.runtime.files(), &run, &frame.id)?;
+        let image = image::open(path)?.to_rgb8();
+        assert_eq!(image.dimensions(), (960, 540));
+        assert!(
+            foreground(&image).count >= 100,
+            "{label} was not actually drawn"
+        );
+    }
+    Ok(())
+}
+
+fn single_primitive_gltf(mode: u8, positions: &[[f32; 3]]) -> Result<Vec<u8>> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut low = positions[0];
+    let mut high = positions[0];
+    for position in positions {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(position[axis]);
+            high[axis] = high[axis].max(position[axis]);
+        }
+    }
+    let bytes: Vec<_> = positions
+        .iter()
+        .flatten()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let uri = format!(
+        "data:application/octet-stream;base64,{}",
+        STANDARD.encode(&bytes)
+    );
+    Ok(serde_json::to_vec(&json!({
+        "asset":{"version":"2.0"},
+        "extensionsUsed":["KHR_materials_unlit"],
+        "buffers":[{"byteLength":bytes.len(),"uri":uri}],
+        "bufferViews":[{"buffer":0,"byteLength":bytes.len(),"target":34962}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":positions.len(),
+            "type":"VEC3","min":low,"max":high}],
+        "materials":[{"doubleSided":true,"pbrMetallicRoughness":{"baseColorFactor":[0.09,0.58,0.87,1.0]},
+            "extensions":{"KHR_materials_unlit":{}}}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0,"mode":mode}]}],
+        "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0
+    }))?)
+}

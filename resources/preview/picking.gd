@@ -16,12 +16,16 @@ func freeze(root: Node, camera: Camera3D) -> Dictionary:
 	triangles = 0
 	transform = camera.get_camera_transform()
 	inverse_projection = camera.get_camera_projection().inverse()
-	collect(root, camera.cull_mask)
+	collect(root, camera.cull_mask, camera.get_world_3d())
 	return {"capability": "frozen-static-mesh-ray", "triangles": triangles, "skipped": skipped}
 
 
-func collect(node: Node, mask: int) -> void:
-	if node is MeshInstance3D and node.is_visible_in_tree() and node.layers & mask:
+func collect(node: Node, mask: int, world: World3D) -> void:
+	# A visible node in a separate SubViewport world is not in this camera's image.
+	var in_world: bool = (
+		node is GeometryInstance3D and node.is_visible_in_tree() and node.get_world_3d() == world
+	)
+	if in_world and node is MeshInstance3D and node.layers & mask:
 		var mesh: Mesh = node.mesh
 		var supported := mesh != null and node.skin == null and node.material_overlay == null
 		if supported and mesh is ArrayMesh:
@@ -63,10 +67,11 @@ func collect(node: Node, mask: int) -> void:
 				})
 		else:
 			skipped += 1
-	elif node is GeometryInstance3D and node.is_visible_in_tree():
+	elif in_world:
 		skipped += 1
+	# A nested SubViewport can explicitly share the camera's World3D again.
 	for child in node.get_children():
-		collect(child, mask)
+		collect(child, mask, world)
 
 
 func cull_ranges(mesh: Mesh, modes: PackedInt32Array, total: int) -> Array[Vector2i]:

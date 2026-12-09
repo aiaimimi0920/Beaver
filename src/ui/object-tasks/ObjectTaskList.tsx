@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { requireObjectTaskRevisionEligibility } from "../../shared/object-task-revision-plan";
+import { editableObjectTaskIds } from "../../shared/object-task-revision-plan";
 import type {
   ObjectTaskRecord,
   ObjectTaskSnapshot,
@@ -7,15 +7,6 @@ import type {
 import { objectTaskStatusLabels } from "./object-task-status";
 
 const labels = { coarse: "粗修", medium: "中修", fine: "精修" } as const;
-
-function canRevise(snapshot: ObjectTaskSnapshot, taskId: string): boolean {
-  try {
-    requireObjectTaskRevisionEligibility(snapshot, taskId);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 export function ObjectTaskList({
   snapshot,
@@ -39,13 +30,22 @@ export function ObjectTaskList({
   dispatchDisabled?: boolean;
 }) {
   const children = new Map<string | null, ObjectTaskRecord[]>();
+  const records = new Map<string, ObjectTaskRecord>();
   for (const task of snapshot.tasks) {
+    records.set(task.id, task);
     const siblings = children.get(task.parentTaskId) ?? [];
     siblings.push(task);
     children.set(task.parentTaskId, siblings);
   }
   const runs = new Map(snapshot.runs.map((run) => [run.id, run]));
-  const records = new Map(snapshot.tasks.map((task) => [task.id, task]));
+  // Check the visible snapshot, not its reference or plan revision. A fresh
+  // run status can change these hints without changing the task definition.
+  const editableIds =
+    onRevise &&
+    records.size === snapshot.tasks.length &&
+    runs.size === snapshot.runs.length
+      ? editableObjectTaskIds(records, runs)
+      : null;
   const dispatch = new Map(
     [...snapshot.dispatchControls, ...snapshot.coarseDispatchControls].map(
       (control) => [control.taskId, control],
@@ -58,7 +58,7 @@ export function ObjectTaskList({
       <ol className="object-task-tree">
         {tasks.map((task) => {
           const run = task.runId ? runs.get(task.runId) : undefined;
-          const editable = onRevise && canRevise(snapshot, task.id);
+          const editable = editableIds?.has(task.id);
           return (
             <li key={task.id}>
               <article className="object-task-record">

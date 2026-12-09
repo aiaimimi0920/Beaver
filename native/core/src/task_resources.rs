@@ -1,5 +1,6 @@
 use crate::files::{file_hash, list_files, safe_path, Files, Snapshot};
 use anyhow::{bail, Context, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
@@ -21,7 +22,7 @@ pub fn resources(files: &Files, task: &Value) -> Result<Value> {
         return Ok(json!([]));
     }
     let workspace = workspace(files, task)?;
-    let baseline: Snapshot = serde_json::from_value(task["baseline"].clone())?;
+    let baseline = Snapshot::deserialize(&task["baseline"])?;
     let mut paths: Vec<(String, &'static str)> = Vec::new();
     fn add(paths: &mut Vec<(String, &'static str)>, path: &str, origin: &'static str) {
         if let Some(item) = paths.iter_mut().find(|item| item.0 == path) {
@@ -66,7 +67,7 @@ pub fn resources(files: &Files, task: &Value) -> Result<Value> {
         };
         result.push(json!({"path":path,"origin":origin,"exists":exists}));
     }
-    Ok(json!(result))
+    Ok(Value::Array(result))
 }
 
 fn bytes(files: &Files, task: &Value, relative: &str) -> Result<Vec<u8>> {
@@ -202,6 +203,59 @@ mod tests {
         assert!(text(&files, &task, "big.txt").is_err());
         task["references"] = json!([{"path":"../outside"}]);
         assert!(resources(&files, &task).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn resource_catalog_keeps_origin_order_and_validates_entire_baseline() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        fs::write(temp.path().join("project.godot"), "config_version=5\n")?;
+        let runtime = crate::project_storage::ProjectStore::initialize(temp.path(), "project-a")?
+            .into_runtime();
+        let files = runtime.files();
+        let work = files.workspace("task-a")?;
+        fs::create_dir(&work)?;
+        for path in ["reported.md", "gone.md", "same-size.md", "ref.md"] {
+            fs::write(work.join(path), "before")?;
+        }
+        let baseline = files.capture(&work)?;
+        let changed = work.join("same-size.md");
+        let time = fs::metadata(&changed)?.modified()?;
+        fs::write(&changed, "after!")?;
+        fs::File::options()
+            .write(true)
+            .open(&changed)?
+            .set_times(fs::FileTimes::new().set_modified(time))?;
+        fs::remove_file(work.join("gone.md"))?;
+        fs::write(work.join("new.gd"), "extends Node\n")?;
+        let mut task = json!({
+            "id":"task-a", "workspace":files.workspace_location("task-a")?, "baseline":baseline,
+            "references":[{"path":"ref.md"},{"path":"gone.md"},{"path":"reported.md"}],
+            "changes":[{"path":"reported.md"},{"path":"reported.md"}],
+        });
+        assert_eq!(
+            resources(&files, &task)?,
+            json!([
+                {"path":"ref.md","origin":"参考","exists":true},
+                {"path":"gone.md","origin":"删除","exists":false},
+                {"path":"reported.md","origin":"修改","exists":true},
+                {"path":"new.gd","origin":"修改","exists":true},
+                {"path":"same-size.md","origin":"修改","exists":true},
+            ])
+        );
+        task["baseline"]["unrelated.md"] = Value::Null;
+        task["changes"] = Value::Null;
+        assert_eq!(
+            resources(&files, &task).unwrap_err().to_string(),
+            "invalid type: null, expected a string"
+        );
+        task["workspace"] = json!(".beaver/workspaces/another-task");
+        assert_eq!(
+            resources(&files, &task).unwrap_err().to_string(),
+            "任务工作副本不属于当前项目或任务"
+        );
+        task["workspacePrepared"] = Value::Bool(false);
+        assert_eq!(resources(&files, &task)?, json!([]));
         Ok(())
     }
 

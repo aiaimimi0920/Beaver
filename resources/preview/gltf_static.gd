@@ -55,6 +55,18 @@ func definitely_transparent(mesh: MeshInstance3D) -> bool:
 	return true
 
 
+
+func has_only_line_surfaces(mesh: Mesh) -> bool:
+	var array_mesh := mesh as ArrayMesh
+	if array_mesh == null or array_mesh.get_surface_count() == 0:
+		return false
+	for index in array_mesh.get_surface_count():
+		var primitive := array_mesh.surface_get_primitive_type(index)
+		if primitive != Mesh.PRIMITIVE_LINES and primitive != Mesh.PRIMITIVE_LINE_STRIP:
+			return false
+	return true
+
+
 func invalid_bounds(bounds: AABB) -> bool:
 	return bounds.get_center().abs().length() > MAX_COORDINATE or bounds.size.length() > MAX_COORDINATE
 
@@ -81,7 +93,8 @@ func bounds_for(scene: Node) -> Dictionary:
 				var axes: Array[float] = [box.size.x, box.size.y, box.size.z]
 				axes.sort()
 				# Godot's zero-area meshes may have a tiny injected bound on each axis.
-				if axes[1] > MIN_SIZE:
+				# Real line primitives need one span; other meshes still need two.
+				if axes[1] > MIN_SIZE or (axes[2] > MIN_SIZE and has_only_line_surfaces(mesh.mesh)):
 					if definitely_transparent(mesh):
 						if not filtering:
 							# Until the first exclusion, both boxes are identical.
