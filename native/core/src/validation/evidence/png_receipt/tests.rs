@@ -39,6 +39,20 @@ fn matching_png_colors_and_hash_are_checked_with_one_read_through_eof() -> Resul
 }
 
 #[test]
+fn renderer_receipt_hashes_the_same_png_stream_used_for_decode() -> Result<()> {
+    let bytes = png(&[15, 20, 42, 87], ExtendedColorType::Rgba8)?;
+    let mut source = Cursor::new(&bytes);
+    assert_eq!(
+        certify_stream(&mut source, bytes.len() as u64, (64, 64))?,
+        digest(&bytes)
+    );
+    assert_eq!(source.position(), bytes.len() as u64);
+    let start = bytes.windows(4).position(|part| part == b"IDAT").unwrap();
+    assert!(certify_stream(&bytes[..start + 6], bytes.len() as u64, (64, 64)).is_err());
+    Ok(())
+}
+
+#[test]
 fn replaced_png_of_the_same_dimensions_never_matches_the_old_receipt() -> Result<()> {
     let first = png(&[19, 47, 98], ExtendedColorType::Rgb8)?;
     let replacement = png(&[21, 71, 107], ExtendedColorType::Rgb8)?;

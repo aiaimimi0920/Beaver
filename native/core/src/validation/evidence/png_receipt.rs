@@ -80,20 +80,37 @@ fn read_verified(
 ) -> Result<DynamicImage> {
     let file =
         File::open(path).with_context(|| format!("Evidence is missing or has changed: {point}"))?;
-    let metadata = file.metadata()?;
-    ensure!(metadata.is_file(), "PNG evidence is not a regular file");
-    ensure!(
-        metadata.len() <= MAX_COMPRESSED,
-        "PNG evidence exceeds compressed size limit"
-    );
     verify_stream(
-        file,
+        checked_file(file)?,
         MAX_COMPRESSED,
         expected_hash,
         expected_size,
         point,
         held_pixels,
     )
+}
+
+/// Register newly captured bytes only after the same stream has validated the
+/// PNG dimensions, decoded the complete image and supplied its digest.
+pub(in super::super) fn certify(path: &Path, expected_size: (u32, u32)) -> Result<String> {
+    let file = checked_file(File::open(path)?)?;
+    certify_stream(file, MAX_COMPRESSED, expected_size)
+}
+
+fn checked_file(file: File) -> Result<File> {
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "PNG evidence is not a regular file");
+    ensure!(
+        metadata.len() <= MAX_COMPRESSED,
+        "PNG evidence exceeds compressed size limit"
+    );
+    Ok(file)
+}
+
+fn certify_stream(source: impl Read, byte_limit: u64, size: (u32, u32)) -> Result<String> {
+    let (digest, image) = decoded_stream(source, byte_limit, size, 0)?;
+    drop(image?);
+    Ok(digest)
 }
 
 fn verify_stream(
@@ -104,6 +121,20 @@ fn verify_stream(
     point: &str,
     held_pixels: u64,
 ) -> Result<DynamicImage> {
+    let (digest, decoded) = decoded_stream(source, byte_limit, expected_size, held_pixels)?;
+    ensure!(
+        digest == expected_hash,
+        "Evidence is missing or has changed: {point}"
+    );
+    decoded
+}
+
+fn decoded_stream(
+    source: impl Read,
+    byte_limit: u64,
+    expected_size: (u32, u32),
+    held_pixels: u64,
+) -> Result<(String, Result<DynamicImage>)> {
     let mut input = ReceiptInput {
         source: source.take(byte_limit.saturating_add(1)),
         bytes: 0,
@@ -117,11 +148,7 @@ fn verify_stream(
         input.bytes <= byte_limit,
         "PNG evidence exceeds compressed size limit"
     );
-    ensure!(
-        format!("{:x}", input.sha256.finalize()) == expected_hash,
-        "Evidence is missing or has changed: {point}"
-    );
-    decoded
+    Ok((format!("{:x}", input.sha256.finalize()), decoded))
 }
 
 fn decode_png(
