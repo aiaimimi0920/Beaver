@@ -3,7 +3,7 @@ use anyhow::{ensure, Result};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-pub(super) struct Document {
+pub(crate) struct Document {
     asset: Option<Asset>,
     #[serde(default)]
     buffers: Vec<Resource>,
@@ -24,7 +24,7 @@ struct Resource {
 }
 
 impl Document {
-    pub(super) fn version(&self) -> Option<&str> {
+    pub(crate) fn version(&self) -> Option<&str> {
         self.asset.as_ref().map(|asset| asset.version.as_str())
     }
 
@@ -45,11 +45,13 @@ impl Document {
         Ok(length)
     }
 
-    pub(super) fn external_uris(&self) -> impl Iterator<Item = (&str, u64)> {
+    pub(crate) fn external_uris(&self) -> impl Iterator<Item = (&str, u64, bool)> {
         self.buffers
             .iter()
-            .map(|buffer| (buffer, buffer.byte_length.unwrap_or(1).max(1)))
-            .chain(self.images.iter().map(|image| (image, 1)))
-            .filter_map(|(resource, bytes)| resource.uri.as_deref().map(|uri| (uri, bytes)))
+            .map(|buffer| (buffer, buffer.byte_length.unwrap_or(1).max(1), false))
+            .chain(self.images.iter().map(|image| (image, 1, true)))
+            .filter_map(|(resource, bytes, image)| {
+                resource.uri.as_deref().map(|uri| (uri, bytes, image))
+            })
     }
 }

@@ -23,6 +23,7 @@ pub const INSTRUCTIONS: &str = concat!(
     "Dependencies must exist and be acyclic. A single medium or fine addition is valid; no minimum step count. Each task needs a clear title, prompt and acceptance. ",
     "Fine acceptance must describe a nonblank, observable result for that stage, not copy the whole-plan acceptance. Fix an invalid proposal within the current turn. ",
     "Beaver appends the original owner goal, whole-plan acceptance and explicit owner answers to the relevant new task instructions. Keep each proposed prompt focused on its own step and do not copy the full brief. ",
+    "Fine siblings run in ascending (position, task ID). A fine may depend on earlier siblings, not later siblings or its owning medium. Correct an invalid order in the same round. ",
     "Do not claim that a proposal is committed or executed. The user must explicitly adopt and then commit it. Never replace or reinterpret a recorded user answer silently. Use the user's language.",
 );
 

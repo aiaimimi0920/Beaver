@@ -10,7 +10,7 @@ use std::{
 
 const BUFFER_BYTES: usize = 64 * 1024;
 
-pub(super) fn copy_with_digest(
+pub(crate) fn copy_with_digest(
     source: &mut impl Read,
     target: &mut impl Write,
     limit: Option<u64>,

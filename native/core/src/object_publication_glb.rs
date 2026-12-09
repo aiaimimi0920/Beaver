@@ -27,13 +27,18 @@ fn chunk(file: &mut File, start: u64, total: u64) -> Result<([u8; 4], u64, u64)>
     Ok((kind, length, end))
 }
 
-fn manifest(file: &mut File, length: u64) -> Result<Option<Document>> {
+fn manifest(
+    file: &mut File,
+    length: u64,
+    check: impl FnOnce(&[u8]) -> Result<()>,
+) -> Result<Option<Document>> {
     // Still check the container layout for large manifests; don't allocate or parse them here.
     if length > JSON_LIMIT {
         return Ok(None);
     }
     let mut json = vec![0; length as usize];
     file.read_exact(&mut json).context("JSON 区块不完整")?;
+    check(&json)?;
     let document: Document = serde_json::from_slice(&json).context("JSON 区块无法解析")?;
     ensure!(
         document
@@ -47,7 +52,10 @@ fn manifest(file: &mut File, length: u64) -> Result<Option<Document>> {
     Ok(Some(document))
 }
 
-fn inspect(path: &Path) -> Result<Option<Document>> {
+pub(crate) fn inspect_checked(
+    path: &Path,
+    check: impl FnOnce(&[u8]) -> Result<()>,
+) -> Result<Option<Document>> {
     let metadata = fs::symlink_metadata(path).context("候选模型文件不可读")?;
     ensure!(
         metadata.is_file() && !linked(&metadata),
@@ -66,7 +74,7 @@ fn inspect(path: &Path) -> Result<Option<Document>> {
     );
     let (kind, json_len, mut cursor) = chunk(&mut file, 12, total)?;
     ensure!(&kind == b"JSON" && json_len > 0, "首个区块不是非空 JSON");
-    let document = manifest(&mut file, json_len)?;
+    let document = manifest(&mut file, json_len, check)?;
     let expected_bin = match &document {
         Some(document) => document.binary_buffer_length()?,
         None => None,
@@ -100,5 +108,5 @@ fn inspect(path: &Path) -> Result<Option<Document>> {
 }
 
 pub(super) fn read_model(runtime: &ProjectRuntime, hash: &str) -> Result<Option<Document>> {
-    inspect(&runtime.files().blob(hash)?)
+    inspect_checked(&runtime.files().blob(hash)?, |_| Ok(()))
 }

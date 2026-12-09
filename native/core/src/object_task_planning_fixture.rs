@@ -47,3 +47,27 @@ pub(crate) fn proposal() -> PlanProposal {
     }))
     .unwrap()
 }
+
+pub(crate) fn stage_order_proposal() -> PlanProposal {
+    let mut plan = proposal();
+    plan.tasks[0].baseline = Some(crate::object_framework::Baseline::Empty {});
+    plan.tasks.extend(
+        serde_json::from_value::<Vec<crate::object_task_types::TaskProposal>>(json!([
+            {
+                "id":"hero-mesh","granularity":"fine","objectId":"hero",
+                "parentTaskId":"make-hero","stageId":"mesh","position":10,
+                "title":"Base mesh","prompt":"Build the editable mesh",
+                "acceptance":"An editable mesh with complete surface"
+            },
+            {
+                "id":"hero-polish","granularity":"fine","objectId":"hero",
+                "parentTaskId":"make-hero","stageId":"polish","position":20,
+                "dependsOn":["hero-mesh"],"title":"Polish eye detail",
+                "prompt":"Refine the eye geometry after the base mesh",
+                "acceptance":"Two complete eyelid loops on the base mesh"
+            }
+        ]))
+        .unwrap(),
+    );
+    plan
+}

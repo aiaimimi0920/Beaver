@@ -4,23 +4,36 @@ import { LiveScenePreview } from "./LiveScenePreview";
 import { SavedPreviewFrames } from "./SavedPreviewFrames";
 import {
   ObjectScenePreview as Session,
+  scenePreviewKind,
   type SceneTarget,
   type PreviewResolution,
 } from "./object-scene-preview";
 
 export function ObjectScenePreview({ target }: { target: SceneTarget }) {
-  const blender = target.path.endsWith(".blend");
+  if (!scenePreviewKind(target.path)) return null;
+  return <FrozenPreview key={JSON.stringify(target)} target={target} />;
+}
+
+function FrozenPreview({ target }: { target: SceneTarget }) {
+  const [session] = useState(() => new Session(target, call));
+  return <ObjectScenePreviewContent session={session} />;
+}
+
+export function ObjectScenePreviewContent({ session }: { session: Session }) {
+  const { target, kind } = session;
+  const blender = kind === "blender";
+  const staticModel = kind === "static-model";
   const engine = blender ? "Blender" : "Godot";
   const [interactive, setInteractive] = useState(false);
   const [savedRevision, setSavedRevision] = useState(0);
-  const [session] = useState(() => new Session(target, call));
   const state = useSyncExternalStore(
     session.subscribe,
     session.getSnapshot,
     session.getSnapshot,
   );
-  const run = state.result?.run;
-  const active = !!run && ["queued", "running"].includes(run.status);
+  const activeRun = state.result?.run;
+  const active =
+    !!activeRun && ["queued", "running"].includes(activeRun.status);
   useEffect(() => {
     void session.refresh();
     const refresh = () => {
@@ -39,16 +52,28 @@ export function ObjectScenePreview({ target }: { target: SceneTarget }) {
     }, 1000);
     return () => clearInterval(timer);
   }, [active, session]);
+  // Avoid displaying an earlier image while the model's current evidence is unreadable.
+  const result = staticModel && state.error ? null : state.result;
+  const run = result?.run;
   const image = run?.evidence.find((item) => item.kind === "image");
+  const visibleImage =
+    (!staticModel || run?.status === "completed") && !result?.integrityError
+      ? image
+      : undefined;
+  if (!kind) return null;
   return (
-    <section aria-label={engine + " 冻结场景预览"}>
+    <section
+      aria-label={staticModel ? "静态模型预览" : engine + " 冻结场景预览"}
+    >
       <h4>
-        {engine} 场景：{target.path}
+        {staticModel ? "静态模型预览" : engine + " 场景"}：{target.path}
       </h4>
       <p>
-        {blender
-          ? "使用冻结 .blend 和依赖生成 Blender 实体预览（Workbench），显示几何与材质基础色；不呈现最终节点材质和灯光。保留场景相机，无相机时按网格边界生成观察相机。禁用脚本自动执行；缺失或快照外依赖会报错。完成后可打开交互相机并保存编号图像标注。"
-          : "运行冻结场景及快照内依赖，按所选分辨率采集图像。完成后可打开独立交互相机。可信脚本会执行，工作副本隔离不提供操作系统沙箱。"}
+        {staticModel
+          ? "从冻结的 GLB/glTF 和快照内的依赖生成一张图像，不读取当前项目、不执行项目脚本。不支持交互或编号存档，不作为视觉验收。"
+          : blender
+            ? "使用冻结 .blend 和依赖生成 Blender 实体预览（Workbench），显示几何与材质基础色；不呈现最终节点材质和灯光。保留场景相机，无相机时按网格边界生成观察相机。禁用脚本自动执行；缺失或快照外依赖会报错。完成后可打开交互相机并保存编号图像标注。"
+            : "运行冻结场景及快照内依赖，按所选分辨率采集图像。完成后可打开独立交互相机。可信脚本会执行，工作副本隔离不提供操作系统沙箱。"}
       </p>
       <label>
         下次渲染分辨率
@@ -70,7 +95,11 @@ export function ObjectScenePreview({ target }: { target: SceneTarget }) {
         disabled={state.busy || active}
         onClick={() => void session.render()}
       >
-        {state.error ? "重试渲染请求" : "渲染冻结场景"}
+        {state.error
+          ? "重试渲染请求"
+          : staticModel
+            ? "生成静态模型预览"
+            : "渲染冻结场景"}
       </button>
       {active && (
         <button
@@ -88,9 +117,13 @@ export function ObjectScenePreview({ target }: { target: SceneTarget }) {
       >
         刷新结果
       </button>
+      {staticModel && state.busy && !run && (
+        <p role="status">正在请求静态模型预览…</p>
+      )}
       {state.error && <p role="alert">{state.error}</p>}
-      {run?.status === "completed" &&
-        !state.result?.integrityError &&
+      {!staticModel &&
+        run?.status === "completed" &&
+        !result?.integrityError &&
         (interactive ? (
           <LiveScenePreview
             key={"live:" + run.id}
@@ -112,14 +145,18 @@ export function ObjectScenePreview({ target }: { target: SceneTarget }) {
             {run.status} · {run.phase}
           </p>
           {run.error && <p role="alert">{run.error}</p>}
-          {state.result?.integrityError && (
-            <p role="alert">{state.result.integrityError}</p>
+          {result?.integrityError && (
+            <p role="alert">{result.integrityError}</p>
           )}
-          {image && !state.result?.integrityError && (
+          {visibleImage && (
             <img
-              key={image.id}
-              src={assetUrl("validation", `${run.id}/${image.id}`)}
-              alt={`${engine} 冻结场景 ${target.path}`}
+              key={
+                staticModel
+                  ? `${run.id}:${visibleImage.id}:${visibleImage.sha256}`
+                  : visibleImage.id
+              }
+              src={assetUrl("validation", `${run.id}/${visibleImage.id}`)}
+              alt={`${staticModel ? "静态模型预览" : engine + " 冻结场景"} ${target.path}`}
               style={{ maxWidth: "100%" }}
             />
           )}
@@ -127,29 +164,37 @@ export function ObjectScenePreview({ target }: { target: SceneTarget }) {
             {"attemptId" in target
               ? `运行 ${target.runId} · 尝试 ${target.attemptId} · ${target.checkpoint === "input" ? "输入" : "输出"}`
               : `版本 ${target.versionId}`}{" "}
-            · 场景 SHA-256 {target.sha256}
+            · {staticModel ? "模型" : "场景"} SHA-256 {target.sha256}
             <br />
             已保存尺寸{" "}
-            {state.result?.resolution
-              ? `${state.result.resolution.width} × ${state.result.resolution.height}`
+            {result?.resolution
+              ? `${result.resolution.width} × ${result.resolution.height}`
               : "未知"}{" "}
-            · 快照 {run.snapshotId} · {engine} {run.engineVersion || "等待启动"}{" "}
-            · {run.runnerVersion}
+            · 快照 {run.snapshotId} · {staticModel ? "静态渲染器" : engine}{" "}
+            {run.engineVersion || "等待启动"} · {run.runnerVersion}
             <br />
             采集时间 {run.finishedAt || "尚未完成"} · 图像 SHA-256{" "}
-            {image?.sha256 || "尚未采集"}
+            {(staticModel ? visibleImage : image)?.sha256 || "尚未采集"}
+            {staticModel && result && (
+              <>
+                <br />
+                冻结来源 SHA-256 {result.sourceDigest}
+              </>
+            )}
           </p>
           <p>
-            {blender
-              ? "使用冻结 Blender 场景，仅接受快照内依赖的渲染结果。"
-              : state.result?.projectConfig === "frozen"
-                ? "使用冻结项目配置。"
-                : "快照未包含 project.godot，使用最小预览配置；不读取当前项目配置。"}
+            {staticModel
+              ? "自动构图和灯光只用于查看静态模型，不验证动画或材质还原。"
+              : blender
+                ? "使用冻结 Blender 场景，仅接受快照内依赖的渲染结果。"
+                : result?.projectConfig === "frozen"
+                  ? "使用冻结项目配置。"
+                  : "快照未包含 project.godot，使用最小预览配置；不读取当前项目配置。"}
             此图像仅用于预览，不计入验收。离开页面不会取消后台渲染；重新打开可恢复结果。
           </p>
         </>
       )}
-      {run?.status === "completed" && (
+      {!staticModel && run?.status === "completed" && (
         <SavedPreviewFrames
           key={"saved:" + run.id}
           target={target}

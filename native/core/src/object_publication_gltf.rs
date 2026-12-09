@@ -19,7 +19,7 @@ use std::{
 const JSON_LIMIT: u64 = 16 * 1024 * 1024;
 const UNSAFE_PATH: &str = "OBJECT_PUBLICATION_GLTF_UNSAFE_DEPENDENCY";
 
-fn local_path(model: &str, uri: &str) -> Result<Option<String>> {
+pub(crate) fn local_path(model: &str, uri: &str) -> Result<Option<String>> {
     let local_absolute = uri.starts_with('\\')
         || (uri.starts_with('/') && !uri.starts_with("//"))
         || uri.split_once(':').is_some_and(|(prefix, _)| {
@@ -163,7 +163,7 @@ pub(super) fn check(runtime: &ProjectRuntime, source: &Source, preview: &Preview
                     .with_context(|| format!("OBJECT_PUBLICATION_GLTF_INVALID: {}", model.path))
             }
         };
-        for (uri, required) in document.external_uris() {
+        for (uri, required, _) in document.external_uris() {
             let dependency = match local_path(&model.path, uri) {
                 Ok(Some(path)) => path,
                 Ok(None) => continue,

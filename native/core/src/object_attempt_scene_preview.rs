@@ -55,7 +55,10 @@ pub fn enqueue(runtime: &ProjectRuntime, input: &Value) -> Result<Value> {
                 .get(&target.path)
                 .context("OBJECT_ATTEMPT_FILE_NOT_IN_CHECKPOINT")?;
             ensure!(hash == &target.sha256, "OBJECT_ATTEMPT_FILE_STALE_HASH");
-            crate::object_attempt_checks::verify_snapshot(runtime, snapshot)?;
+            // Static model workers verify only the exact frozen source and sidecars they stage.
+            if !crate::validation::gltf_preview::is_model_path(&target.path) {
+                crate::object_attempt_checks::verify_snapshot(runtime, snapshot)?;
+            }
             Ok((snapshot.clone(), repository::digest(snapshot)?))
         },
     )

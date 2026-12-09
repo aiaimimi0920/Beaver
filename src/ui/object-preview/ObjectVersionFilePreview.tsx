@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { call } from "../api";
 import { FrozenMedia } from "../FrozenMedia";
 import { ObjectScenePreview } from "./ObjectScenePreview";
+import { scenePreviewLabel } from "./object-scene-preview";
 import {
   readFrozenObjectVersion,
   type ObjectCatalogRecord,
@@ -29,34 +30,35 @@ export function ObjectVersionFilePreview({
       <p>冻结版本：{version.versionId}；从版本存储读取，不读取当前项目文件。</p>
       {manifest.files.length ? (
         <ul>
-          {manifest.files.map((file) => (
-            <li key={file.path}>
-              <button
-                type="button"
-                onClick={() =>
-                  void session.open({
-                    projectId: object.projectId,
-                    objectId: object.id,
-                    versionId: version.versionId,
-                    path: file.path,
-                    sha256: file.sha256,
-                  })
-                }
-              >
-                {file.path}
-              </button>{" "}
-              <small>
-                {file.role} · {file.bytes} 字节
-              </small>
-              {/\.(tscn|scn|blend)$/.test(file.path) && (
-                <button type="button" onClick={() => setScene(file.path)}>
-                  {file.path.endsWith(".blend")
-                    ? "Blender 三维预览"
-                    : "Godot 场景预览"}
-                </button>
-              )}
-            </li>
-          ))}
+          {manifest.files.map((file) => {
+            const preview = scenePreviewLabel(file.path);
+            return (
+              <li key={file.path}>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void session.open({
+                      projectId: object.projectId,
+                      objectId: object.id,
+                      versionId: version.versionId,
+                      path: file.path,
+                      sha256: file.sha256,
+                    })
+                  }
+                >
+                  {file.path}
+                </button>{" "}
+                <small>
+                  {file.role} · {file.bytes} 字节
+                </small>
+                {preview && (
+                  <button type="button" onClick={() => setScene(file.path)}>
+                    {preview}
+                  </button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <p>该版本没有文件。</p>
@@ -116,8 +118,8 @@ function VersionFileContent({ response }: { response: VersionFileResponse }) {
   if (content.kind === "unsupported")
     return (
       <p>
-        内容摘要已校验；当前文件格式不支持内联预览。Godot 场景和 Blender
-        文件可使用上方场景预览入口。
+        内容摘要已校验；当前文件格式不支持内联预览。Godot 场景、Blender 和
+        GLB/glTF 文件可使用上方预览入口。
       </p>
     );
   if (content.kind === "text")

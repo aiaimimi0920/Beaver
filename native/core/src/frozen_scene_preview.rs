@@ -5,6 +5,7 @@ use crate::{
     store::Store,
     validation::{
         flow::Definition,
+        gltf_preview,
         model::{Flow, Run},
         operations, repository,
         requests::Request,
@@ -87,8 +88,12 @@ pub(crate) fn enqueue(
         "PROJECT_RUNTIME_MISMATCH"
     );
     let path = operations::string(target, "path")?;
+    let static_model = gltf_preview::is_model_path(path);
     ensure!(
-        path.ends_with(".tscn") || path.ends_with(".scn") || path.ends_with(".blend"),
+        path.ends_with(".tscn")
+            || path.ends_with(".scn")
+            || path.ends_with(".blend")
+            || static_model,
         "PREVIEW_REQUIRES_GODOT_OR_BLENDER_SCENE"
     );
     let resolution: Option<Resolution> =
@@ -123,14 +128,16 @@ pub(crate) fn enqueue(
         }
     }
     let (snapshot, source_digest) = resolve(&store)?;
-    let project_config = if path.ends_with(".blend") {
+    let project_config = if static_model {
+        gltf_preview::PROJECT_CONFIG
+    } else if path.ends_with(".blend") {
         "blender-frozen-v1"
     } else if snapshot.contains_key("project.godot") {
         "frozen"
     } else {
         "minimal-v1"
     };
-    let steps = if path.ends_with(".blend") {
+    let steps = if path.ends_with(".blend") || static_model {
         json!([{"id":"preview","kind":"capture"}])
     } else {
         json!([{"id":"settle","kind":"wait","frames":30},{"id":"preview","kind":"capture"}])

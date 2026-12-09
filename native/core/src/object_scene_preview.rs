@@ -86,7 +86,9 @@ pub fn enqueue(runtime: &ProjectRuntime, input: &Value) -> Result<Value> {
                 "PREVIEW_SCENE_NOT_IN_VERSION"
             );
             let snapshot = object_run_baseline::snapshot(&selection.versions)?;
-            object_import_content::verify(runtime.project_root(), &selection.versions)?;
+            if !crate::validation::gltf_preview::is_model_path(&target.path) {
+                object_import_content::verify(runtime.project_root(), &selection.versions)?;
+            }
             Ok((snapshot, selection.digest))
         },
     )

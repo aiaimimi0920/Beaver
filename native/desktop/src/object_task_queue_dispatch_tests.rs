@@ -3,6 +3,9 @@ use crate::object_task_test_fixture::{commit_input, draft_input, Fixture};
 use anyhow::Result;
 use serde_json::{json, Value};
 
+#[path = "object_task_queue_wake_tests.rs"]
+mod wake_tests;
+
 fn call(f: &Fixture, method: &str, input: &Value) -> Result<Value> {
     dispatch(&f.router, method, Some(input))
         .expect("object task method")

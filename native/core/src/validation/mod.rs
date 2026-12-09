@@ -11,6 +11,7 @@ pub mod evidence;
 pub mod feedback;
 mod feedback_context;
 pub mod flow;
+pub(crate) mod gltf_preview;
 mod jobs;
 mod judgment;
 mod live_preview;

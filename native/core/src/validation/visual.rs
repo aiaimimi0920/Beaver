@@ -4,10 +4,12 @@ use super::{
     repository,
     sandbox::{check_output, engine_path, Sandbox},
 };
-use crate::files::{file_hash, safe_path};
+use crate::files::file_hash;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::{fs, path::Path, sync::atomic::AtomicBool, thread, time::Duration};
+
+mod record;
 
 pub fn execute(
     engine: &Path,
@@ -94,9 +96,9 @@ pub fn execute(
     let output = result?;
     fs::write(sandbox.output.join("visual.log"), &output.text)?;
     run.log.push_str(&output.text);
-    collect(sandbox, run)?;
+    let record = record::finish(&sandbox.output, run)?;
     check_output(&output)?;
-    let record: Value = serde_json::from_slice(&fs::read(sandbox.output.join("record.json"))?)?;
+    let record = record.context("Final visual capture record missing")?;
     if record["complete"] != true
         || record["completedSteps"].as_u64() != Some(flow.definition.steps.len() as u64)
     {
@@ -126,42 +128,7 @@ pub fn execute(
 }
 
 pub fn collect(sandbox: &Sandbox, run: &mut Run) -> Result<()> {
-    let file = sandbox.output.join("record.json");
-    if !file.is_file() {
-        return Ok(());
-    }
-    let record: Value = serde_json::from_slice(&fs::read(file)?)?;
-    run.completed_steps = record["completedSteps"].as_u64().unwrap_or(0) as usize;
-    let items = record["evidence"]
-        .as_array()
-        .context("Missing capture records")?;
-    for item in items {
-        let file = item["file"].as_str().context("Missing capture filename")?;
-        if run.evidence.iter().any(|e| e.file == file) {
-            continue;
-        }
-        let path = safe_path(&sandbox.output, file)?;
-        let image = image::ImageReader::open(&path)?.decode()?;
-        let config = &run.flow.as_ref().context("Missing flow")?.definition.config;
-        if image.width() != config.width || image.height() != config.height {
-            bail!("Captured resolution differs from configured viewport");
-        }
-        run.evidence.push(Evidence {
-            id: repository::id(),
-            file: file.into(),
-            sha256: file_hash(&path)?.context("Capture missing")?,
-            kind: "image".into(),
-            point: item["point"]
-                .as_str()
-                .context("Missing capture point")?
-                .into(),
-            start: item["start"].as_f64().context("Missing capture time")?,
-            end: item["end"].as_f64().context("Missing capture time")?,
-            references: serde_json::from_value(item["references"].clone())?,
-            state: item["state"].clone(),
-        });
-    }
-    Ok(())
+    record::collect(&sandbox.output, run)
 }
 
 fn encode(

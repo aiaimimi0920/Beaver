@@ -21,6 +21,7 @@ mod diff;
 mod paths;
 #[path = "files_task_paths.rs"]
 mod task_paths;
+pub(crate) use blob_io::copy_with_digest;
 pub(crate) use paths::{excluded_snapshot_name, linked};
 pub use paths::{list_files, safe_path};
 

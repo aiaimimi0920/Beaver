@@ -1,6 +1,9 @@
 import { useState, useSyncExternalStore } from "react";
 import { ObjectScenePreview } from "../object-preview/ObjectScenePreview";
-import type { SceneTarget } from "../object-preview/object-scene-preview";
+import {
+  scenePreviewLabel,
+  type SceneTarget,
+} from "../object-preview/object-scene-preview";
 import { FrozenMedia } from "../FrozenMedia";
 import type { ObjectAttemptFile } from "./object-attempt-file";
 
@@ -16,6 +19,7 @@ export function ObjectAttemptFilePreview({
   );
   if (!state.request) return null;
   const content = state.response?.content;
+  const preview = scenePreviewLabel(state.request.path);
   return (
     <section aria-label="冻结文件正文">
       <h4>
@@ -26,10 +30,11 @@ export function ObjectAttemptFilePreview({
         SHA-256：{state.request.sha256}
       </p>
       <button onClick={session.cancel}>关闭预览</button>
-      {/\.(tscn|scn|blend)$/.test(state.request.path) && (
+      {preview && (
         <AttemptScene
           key={JSON.stringify(state.request)}
           target={state.request}
+          label={preview}
         />
       )}
       {state.loading && <p role="status">正在读取冻结文件…</p>}
@@ -64,13 +69,19 @@ export function ObjectAttemptFilePreview({
   );
 }
 
-function AttemptScene({ target }: { target: SceneTarget }) {
+function AttemptScene({
+  target,
+  label,
+}: {
+  target: SceneTarget;
+  label: string;
+}) {
   const [open, setOpen] = useState(false);
   return open ? (
     <ObjectScenePreview target={target} />
   ) : (
     <button type="button" onClick={() => setOpen(true)}>
-      {target.path.endsWith(".blend") ? "Blender 三维预览" : "Godot 场景预览"}
+      {label}
     </button>
   );
 }

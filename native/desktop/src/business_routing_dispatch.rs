@@ -360,9 +360,7 @@ pub(crate) async fn call(
         tauri::async_runtime::spawn_blocking(move || data_dispatch::call(&backend, method, input))
             .await
             .map_err(|e| e.to_string())?;
-    if effects.wake_scheduler && result.is_ok() {
-        state.scheduler.wake()?;
-    }
+    effects.wake_after_success(&result, || state.scheduler.wake())?;
     if effects.notify && result.is_ok() {
         // Callback receipts are already committed. Notification failure must not
         // turn a successful mutation into an apparent retryable failure.

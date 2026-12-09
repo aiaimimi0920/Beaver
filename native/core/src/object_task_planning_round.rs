@@ -12,6 +12,9 @@ use std::collections::BTreeMap;
 #[path = "object_task_planning_context_wire.rs"]
 mod wire;
 
+#[path = "object_task_planning_stage_order.rs"]
+mod stage_order;
+
 pub enum Questions {
     Answered(AnsweredQuestions),
     Waiting,
@@ -260,6 +263,7 @@ pub fn propose(runtime: &ProjectRuntime, key: &RoundKey, mut proposal: PlanPropo
         let conflict = repository::scope(db, &record.session.input).err();
         if conflict.is_none() {
             crate::object_task_validation::validate_plan(db, &key.project_id, &plan, false)?;
+            stage_order::validate(db, &plan, &proposal)?;
         }
         record.session.conflict = conflict.map(|error| error.to_string());
         record.session.proposal = Some(proposal);

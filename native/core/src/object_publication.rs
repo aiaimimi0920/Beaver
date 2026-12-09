@@ -31,8 +31,11 @@ pub mod relocation;
 #[path = "object_publication_store.rs"]
 mod storage;
 use super::super::transact;
+pub(crate) use glb::inspect_checked as inspect_preview_glb;
+pub(crate) use gltf::local_path as relative_model_resource;
 pub(crate) use history::published_task;
 pub(crate) use history::retained_attempt;
+pub(crate) use model_document::Document as GltfModelDocument;
 pub(crate) use storage::{blocked, require_task_idle, task_pending};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

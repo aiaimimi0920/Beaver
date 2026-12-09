@@ -21,18 +21,12 @@ pub fn execute(
         if super::blender_preview::engine(run) == "blender" {
             return super::blender_preview::execute(files, engine, run, cancelled, &progress);
         }
+        if super::gltf_preview::is_model_run(run) {
+            return super::gltf_preview::execute(files, engine, run, cancelled, &progress);
+        }
         let sandbox = Sandbox::prepare(files, run)?;
         let version = sandbox.execute(engine, &["--version"], 15, cancelled)?;
-        run.engine_version = version.text.trim().into();
-        let minor = run
-            .engine_version
-            .split('.')
-            .nth(1)
-            .and_then(|s| s.parse::<u32>().ok());
-        if version.code != 0 || !run.engine_version.starts_with("4.") || minor.is_none_or(|n| n < 4)
-        {
-            anyhow::bail!("Validation requires a Godot 4.4 or newer 4.x editor (GUT 9.4.0)");
-        }
+        run.engine_version = godot_version(version)?;
         if run.kind == "code" {
             code::execute(engine, &sandbox, run, cancelled, &progress)
         } else {
@@ -66,4 +60,16 @@ pub fn execute(
         }
     }
     progress(run);
+}
+
+pub(super) fn godot_version(output: crate::process::Output) -> Result<String> {
+    let version = output.text.trim();
+    let minor = version
+        .split('.')
+        .nth(1)
+        .and_then(|s| s.parse::<u32>().ok());
+    if output.code != 0 || !version.starts_with("4.") || minor.is_none_or(|n| n < 4) {
+        anyhow::bail!("Validation requires a Godot 4.4 or newer 4.x editor (GUT 9.4.0)");
+    }
+    Ok(version.into())
 }

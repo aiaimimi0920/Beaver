@@ -155,6 +155,10 @@ impl Sessions {
                     run.kind == "objectPreview" && run.status == "completed",
                     "PREVIEW_REQUIRES_COMPLETED_CAPTURE"
                 );
+                ensure!(
+                    !super::gltf_preview::is_model_run(&run),
+                    "PREVIEW_STATIC_MODEL_ONLY: glTF 仅提供静态预览"
+                );
                 super::evidence::validate_capture(&storage.files, &run)?;
                 let context = ToolContext {
                     engine: super::blender_preview::engine(&run),

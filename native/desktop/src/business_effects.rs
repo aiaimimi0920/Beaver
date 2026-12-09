@@ -1,6 +1,30 @@
 pub(crate) struct DataEffects {
     pub(crate) wake_scheduler: bool,
     pub(crate) notify: bool,
+    best_effort_wake: bool,
+}
+
+impl DataEffects {
+    pub(crate) fn wake_after_success<T>(
+        &self,
+        result: &Result<T, String>,
+        wake: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        if !self.wake_scheduler || result.is_err() {
+            return Ok(());
+        }
+        let result = wake();
+        if self.best_effort_wake {
+            // A cancellation receipt is already committed. Do not mask it if
+            // the scheduler stopped; its next startup reads the persisted queue.
+            if let Err(error) = result {
+                eprintln!("Beaver schedule after cancellation unavailable: {error}");
+            }
+            Ok(())
+        } else {
+            result
+        }
+    }
 }
 
 pub(crate) fn planning_notifies(method: &str) -> bool {
@@ -14,7 +38,12 @@ pub(crate) fn planning_notifies(method: &str) -> bool {
 }
 
 pub(crate) fn data_effects(method: &str) -> DataEffects {
-    let wake_scheduler = matches!(
+    // Both cancellations can unblock the next queued task for an object.
+    let best_effort_wake = matches!(
+        method,
+        "objectTask.cancelPlanned" | "objectTask.cancelClaim"
+    );
+    let normally_wakes = matches!(
         method,
         "document.save"
             | "project.import"
@@ -41,6 +70,7 @@ pub(crate) fn data_effects(method: &str) -> DataEffects {
             | "objectTask.setPaused"
             | "objectTask.setCoarsePaused"
     );
+    let wake_scheduler = normally_wakes || best_effort_wake;
     let notify = wake_scheduler
         || matches!(
             method,
@@ -53,16 +83,15 @@ pub(crate) fn data_effects(method: &str) -> DataEffects {
                 | "objectTask.saveDraft"
                 | "objectTask.unlockDraft"
                 | "objectTask.commit"
-                | "objectTask.cancelPlanned"
                 | "objectTask.revisePlanned"
                 | "objectTask.declarePlanningComplete"
                 | "objectTask.claim"
                 | "objectTask.finish"
-                | "objectTask.cancelClaim"
         );
     DataEffects {
         wake_scheduler,
         notify,
+        best_effort_wake,
     }
 }
 
@@ -89,12 +118,10 @@ mod tests {
             "objectTask.saveDraft",
             "objectTask.unlockDraft",
             "objectTask.commit",
-            "objectTask.cancelPlanned",
             "objectTask.revisePlanned",
             "objectTask.declarePlanningComplete",
             "objectTask.claim",
             "objectTask.finish",
-            "objectTask.cancelClaim",
         ] {
             let effects = data_effects(method);
             assert!(effects.notify, "{method}");
@@ -122,5 +149,16 @@ mod tests {
         assert!(pause.notify && pause.wake_scheduler);
         let coarse_pause = data_effects("objectTask.setCoarsePaused");
         assert!(coarse_pause.notify && coarse_pause.wake_scheduler);
+        for method in ["objectTask.cancelPlanned", "objectTask.cancelClaim"] {
+            let cancellation = data_effects(method);
+            assert!(cancellation.notify && cancellation.wake_scheduler);
+            assert!(cancellation
+                .wake_after_success(&Ok(()), || Err("stopped".into()))
+                .is_ok());
+        }
+        assert_eq!(
+            enqueue.wake_after_success(&Ok(()), || Err("stopped".into())),
+            Err("stopped".into())
+        );
     }
 }

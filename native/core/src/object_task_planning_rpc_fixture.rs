@@ -119,6 +119,18 @@ fn script(mode: &str) -> Vec<Value> {
             ),
             call(101, "beaver_propose_object_tasks", proposal),
         ],
+        "stage-order-correction" => {
+            let corrected = serde_json::to_value(fixture::stage_order_proposal()).unwrap();
+            let mut backwards = corrected.clone();
+            backwards["tasks"][1]["position"] = json!(30);
+            let mut own_medium = corrected.clone();
+            own_medium["tasks"][2]["dependsOn"] = json!(["make-hero"]);
+            vec![
+                call(100, "beaver_propose_object_tasks", backwards),
+                call(101, "beaver_propose_object_tasks", own_medium),
+                call(102, "beaver_propose_object_tasks", corrected),
+            ]
+        }
         "correction" => {
             let mut wrong = call(100, "beaver_propose_object_tasks", proposal.clone());
             wrong["params"]["turnId"] = json!("other-turn");

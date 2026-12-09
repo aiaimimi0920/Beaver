@@ -24,6 +24,32 @@ export const targetSchema = z.union([
 ]);
 export type PreviewResolution = "540p" | "720p" | "1080p";
 export type SceneTarget = z.infer<typeof targetSchema>;
+type PreviewKind = "godot" | "blender" | "static-model";
+const staticModelConfig = "gltf-static-v1";
+const isSha256 = (value: string) =>
+  value.length === 64 && /^[a-f0-9]+$/.test(value);
+
+export function scenePreviewKind(path: string): PreviewKind | null {
+  if (path.endsWith(".tscn") || path.endsWith(".scn")) return "godot";
+  if (path.endsWith(".blend")) return "blender";
+  const file = path.slice(path.lastIndexOf("/") + 1);
+  const dot = file.lastIndexOf(".");
+  const extension = dot > 0 ? file.slice(dot + 1).toLowerCase() : "";
+  return extension === "glb" || extension === "gltf" ? "static-model" : null;
+}
+
+export function scenePreviewLabel(path: string): string | null {
+  switch (scenePreviewKind(path)) {
+    case "static-model":
+      return "静态模型预览";
+    case "godot":
+      return "Godot 场景预览";
+    case "blender":
+      return "Blender 三维预览";
+    default:
+      return null;
+  }
+}
 const resultSchema = z.object({
   target: targetSchema,
   resolution: z
@@ -74,10 +100,15 @@ export class ObjectScenePreview {
   private refreshAgain = false;
   private closed = false;
   private requestId: string | null = null;
+  readonly target: SceneTarget;
+  readonly kind: PreviewKind | null;
   constructor(
-    readonly target: SceneTarget,
+    target: SceneTarget,
     private call: Call,
-  ) {}
+  ) {
+    this.target = Object.freeze({ ...target });
+    this.kind = scenePreviewKind(target.path);
+  }
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -95,31 +126,59 @@ export class ObjectScenePreview {
       ? "object.attemptScenePreview"
       : "object.scenePreview";
   }
+  private canRequest() {
+    if (!this.kind) {
+      this.update({ error: "该文件不支持冻结预览" });
+      return false;
+    }
+    if (this.kind === "static-model" && !isSha256(this.target.sha256)) {
+      this.update({ error: "冻结模型 SHA-256 无效" });
+      return false;
+    }
+    return true;
+  }
+  private validateResult(result: SceneResult) {
+    if (
+      Object.keys(result.target).length !== Object.keys(this.target).length ||
+      Object.entries(this.target).some(
+        ([key, value]) => Reflect.get(result.target, key) !== value,
+      )
+    )
+      throw new Error("预览结果属于其他版本或尝试");
+    if (result.run.projectId !== this.target.projectId)
+      throw new Error("预览结果属于其他项目");
+    const staticModel = this.kind === "static-model";
+    if ((result.projectConfig === staticModelConfig) !== staticModel)
+      throw new Error("冻结预览模式不匹配");
+    if (!staticModel) return;
+    if (!isSha256(result.sourceDigest)) throw new Error("冻结模型来源摘要无效");
+    if (result.run.status === "completed" && !result.integrityError) {
+      const image = result.run.evidence.find((item) => item.kind === "image");
+      if (!image || !isSha256(image.sha256))
+        throw new Error("静态模型预览图像摘要无效");
+    }
+  }
   refresh = async () => {
-    if (this.closed || this.state.busy) return;
+    if (this.closed || this.state.busy || !this.canRequest()) return;
     if (this.reading) {
       this.refreshAgain = true;
       return;
     }
     this.reading = true;
     const generation = this.generation;
+    let received = false;
     try {
       const raw = await this.call(this.method + ".get", this.target);
+      received = true;
       const result = raw === null ? null : resultSchema.parse(raw);
-      if (
-        result &&
-        (Object.keys(result.target).length !==
-          Object.keys(this.target).length ||
-          Object.entries(this.target).some(
-            ([key, value]) => Reflect.get(result.target, key) !== value,
-          ))
-      )
-        throw new Error("预览结果属于其他版本或尝试");
-      if (result && result.run.projectId !== this.target.projectId)
-        throw new Error("预览结果属于其他项目");
+      if (result) this.validateResult(result);
       if (generation === this.generation) this.update({ result, error: "" });
     } catch (error) {
-      if (generation === this.generation) this.update({ error: String(error) });
+      if (generation === this.generation)
+        this.update({
+          ...(received && this.kind === "static-model" ? { result: null } : {}),
+          error: String(error),
+        });
     } finally {
       this.reading = false;
       if (this.refreshAgain) {
@@ -139,10 +198,14 @@ export class ObjectScenePreview {
     this.update({ resolution });
   };
   render = async () => {
-    if (this.closed || this.state.busy) return;
+    if (this.closed || this.state.busy || !this.canRequest()) return;
     this.generation++;
     this.requestId ??= crypto.randomUUID();
-    this.update({ busy: true, error: "" });
+    this.update({
+      busy: true,
+      error: "",
+      ...(this.kind === "static-model" ? { result: null } : {}),
+    });
     try {
       await this.call(this.method + ".run", {
         projectId: this.target.projectId,

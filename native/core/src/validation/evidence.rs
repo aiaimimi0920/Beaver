@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
 };
 
-mod png_receipt;
+pub(super) mod png_receipt;
 
 pub fn media_path(files: &Files, run: &Run, evidence_id: &str) -> Result<std::path::PathBuf> {
     let evidence = run
