@@ -8,7 +8,7 @@ use anyhow::{ensure, Context, Result};
 use base64::Engine;
 use serde_json::{json, Value};
 
-pub(super) fn archived(data_url: &str) -> Result<Value> {
+pub(super) fn archived(data_url: String) -> Result<Value> {
     let encoded = data_url
         .strip_prefix("data:image/png;base64,")
         .context("PREVIEW_FRAME_PNG_REQUIRED")?;
@@ -19,10 +19,13 @@ pub(super) fn archived(data_url: &str) -> Result<Value> {
         ));
     }
     // The archive resolver has verified the digest, bounded PNG decode and frame identity.
-    Ok(json!({"success":true,"contentItems":[
+    drop(bytes);
+    let mut value = json!({"success":true,"contentItems":[
         {"type":"inputText","text":"Inspect this frozen historical Godot frame and its numbered regions. Optional engine receipts describe historical static mesh rays or through-frustum box node sets, including occluded geometry and explicit truncation. Image-only regions assert no geometry. Re-locate against current content before editing; do not reuse historical topology."},
-        {"type":"inputImage","imageUrl":data_url}
-    ]}))
+        {"type":"inputImage"}
+    ]});
+    value["contentItems"][1]["imageUrl"] = Value::String(data_url);
+    Ok(value)
 }
 
 pub(super) fn read(
@@ -110,6 +113,45 @@ fn render_png(
 mod tests {
     use super::*;
     use crate::object_attempt_file::Checkpoint;
+
+    #[test]
+    fn archived_image_moves_the_checked_url_and_keeps_the_inline_refusal() -> Result<()> {
+        use image::ImageEncoder;
+
+        const PREFIX: &str = "data:image/png;base64,";
+        let encoder = base64::engine::general_purpose::STANDARD;
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png).write_image(
+            &[12, 34, 56, 255],
+            1,
+            1,
+            image::ExtendedColorType::Rgba8,
+        )?;
+        let mut url = String::from(PREFIX);
+        encoder.encode_string(&png, &mut url);
+        let original_allocation = url.as_ptr();
+        let original_wire = url.clone();
+        let result = archived(url)?;
+        let image = &result["contentItems"][1];
+        assert_eq!(image["type"], "inputImage");
+        assert_eq!(image["imageUrl"], original_wire);
+        assert_eq!(
+            image["imageUrl"].as_str().unwrap().as_ptr(),
+            original_allocation
+        );
+        assert_eq!(
+            archived("not a data URL".into()).unwrap_err().to_string(),
+            "PREVIEW_FRAME_PNG_REQUIRED"
+        );
+        assert!(archived(format!("{PREFIX}!not-base64")).is_err());
+        let big = encoder.encode(vec![0; object_attempt_file::INLINE_LIMIT + 1]);
+        let refusal = archived(format!("{PREFIX}{big}"))?;
+        assert_eq!(
+            refusal,
+            crate::asset_tool::text_result(json!({"content":{"kind":"tooLarge"}}))
+        );
+        Ok(())
+    }
 
     #[test]
     fn frozen_png_delivery_rejects_invalid_png_and_keeps_size_refusal_textual() -> Result<()> {

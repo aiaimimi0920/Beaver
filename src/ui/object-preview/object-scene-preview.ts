@@ -85,6 +85,7 @@ export class ObjectScenePreview {
     result: SceneResult | null;
     busy: boolean;
     error: string;
+    renderError: string;
     resolution: PreviewResolution;
     retryPending: boolean;
   } = {
@@ -93,6 +94,7 @@ export class ObjectScenePreview {
     result: null,
     busy: false,
     error: "",
+    renderError: "",
   };
   private listeners = new Set<() => void>();
   private generation = 0;
@@ -209,6 +211,7 @@ export class ObjectScenePreview {
     this.update({
       busy: true,
       error: "",
+      renderError: "",
       ...(this.kind === "static-model" ? { result: null } : {}),
     });
     try {
@@ -219,13 +222,16 @@ export class ObjectScenePreview {
         resolution: this.state.resolution,
       });
       this.requestId = null;
-      this.update({ busy: false, retryPending: false });
+      this.update({ busy: false, retryPending: false, renderError: "" });
       await this.refresh();
     } catch (error) {
+      const reason = String(error);
       this.update({
         busy: false,
         retryPending: this.requestId !== null,
-        error: String(error),
+        error: reason,
+        // Refreshing an existing receipt cannot resolve an uncertain render write.
+        renderError: this.requestId === null ? "" : reason,
       });
     }
   };

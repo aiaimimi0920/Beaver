@@ -4,9 +4,30 @@ import { PreviewFrameRegions } from "./PreviewFrameRegions";
 import type { PreviewSelection } from "../../shared/preview-selection";
 import {
   LiveScenePreview as Session,
+  type CameraView,
   initialCamera,
   resolutions,
 } from "./live-scene-preview";
+
+export function submitLiveCameraIntent(
+  session: Pick<Session, "getSnapshot" | "setCamera">,
+  current: CameraView,
+  view: CameraView,
+  source: "gesture" | "reset" = "gesture",
+): CameraView {
+  if (
+    source === "gesture" &&
+    view.yaw === current.yaw &&
+    view.pitch === current.pitch &&
+    view.panX === current.panX &&
+    view.panY === current.panY &&
+    view.zoom === current.zoom
+  )
+    return current;
+  const revision = session.getSnapshot().revision;
+  session.setCamera(view);
+  return session.getSnapshot().revision === revision ? current : view;
+}
 
 export function LiveScenePreview({
   projectId,
@@ -60,6 +81,17 @@ export function LiveScenePreview({
   const closing = state.closeStatus !== "idle";
   const clamp = (value: number, limit: number) =>
     Math.max(-limit, Math.min(limit, value));
+  const applyCamera = (
+    view: CameraView,
+    source: "gesture" | "reset" = "gesture",
+  ) => {
+    camera.current = submitLiveCameraIntent(
+      session,
+      camera.current,
+      view,
+      source,
+    );
+  };
   return (
     <section aria-label={engine + " 交互预览"}>
       <p>
@@ -142,10 +174,7 @@ export function LiveScenePreview({
       <button
         type="button"
         disabled={closing || state.status !== "ready" || state.frozen}
-        onClick={() => {
-          camera.current = initialCamera();
-          session.setCamera(camera.current);
-        }}
+        onClick={() => applyCamera(initialCamera(), "reset")}
       >
         重置相机
       </button>
@@ -250,8 +279,7 @@ export function LiveScenePreview({
                 x: event.clientX,
                 y: event.clientY,
               };
-              camera.current = view;
-              session.setCamera(view);
+              applyCamera(view);
             }}
             onPointerUp={(event) => {
               drag.current = null;
@@ -265,11 +293,10 @@ export function LiveScenePreview({
             }}
             onWheel={(event) => {
               if (closing || state.status !== "ready" || state.frozen) return;
-              camera.current = {
+              applyCamera({
                 ...camera.current,
                 zoom: clamp(camera.current.zoom + event.deltaY * 0.001, 4),
-              };
-              session.setCamera(camera.current);
+              });
             }}
           />
         )

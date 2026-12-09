@@ -34,16 +34,18 @@ enum ImageSource {
 }
 
 impl Binding {
-    pub(crate) fn relocation(&self) -> Option<&super::relocation::Resolved> {
-        match &self.source {
-            ImageSource::Archive { relocation, .. } => relocation.as_ref(),
+    pub(crate) fn take_historical_data_url(&mut self) -> Option<String> {
+        match &mut self.source {
+            ImageSource::Archive { relocation, .. } => relocation
+                .as_mut()
+                .map(|proof| std::mem::take(&mut proof.data_url)),
             ImageSource::Checkpoint { .. } => None,
         }
     }
 
-    pub(crate) fn data_url(&self) -> Option<&str> {
-        match &self.source {
-            ImageSource::Archive { data_url, .. } => Some(data_url),
+    pub(crate) fn take_data_url(&mut self) -> Option<String> {
+        match &mut self.source {
+            ImageSource::Archive { data_url, .. } => Some(std::mem::take(data_url)),
             ImageSource::Checkpoint { .. } => None,
         }
     }

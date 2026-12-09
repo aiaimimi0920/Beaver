@@ -12,12 +12,14 @@ pub(crate) enum Binding {
 }
 
 impl Binding {
-    pub fn historical_data_url(&self) -> Option<&str> {
-        let relocation = match self {
-            Self::Rework(value) => value.relocation(),
-            Self::Publication(value) => value.relocation.as_ref(),
-        };
-        relocation.map(|value| value.data_url.as_str())
+    pub fn take_historical_data_url(&mut self) -> Option<String> {
+        match self {
+            Self::Rework(value) => value.take_historical_data_url(),
+            Self::Publication(value) => value
+                .relocation
+                .as_mut()
+                .map(|proof| std::mem::take(&mut proof.data_url)),
+        }
     }
     pub fn file(&self) -> Option<&object_attempt_file::Request> {
         match self {
@@ -33,10 +35,11 @@ impl Binding {
             Self::Publication(_) => None,
         }
     }
-    pub fn data_url(&self) -> Option<&str> {
+    // These owned image payloads are excluded from serialized binding metadata.
+    pub fn take_data_url(&mut self) -> Option<String> {
         match self {
-            Self::Rework(value) => value.data_url(),
-            Self::Publication(value) => value.data_url.as_deref(),
+            Self::Rework(value) => value.take_data_url(),
+            Self::Publication(value) => value.data_url.take(),
         }
     }
 }

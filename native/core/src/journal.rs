@@ -130,13 +130,11 @@ impl<'a> Journal<'a> {
                     }
                 }
             }
-            let mut completed = operation.clone();
-            completed.state = OperationState::Complete;
             put(
                 connection,
                 "operation",
                 &operation.id,
-                &serde_json::to_value(&completed)?,
+                &terminal_value(operation, OperationState::Complete)?,
             )?;
             Ok(())
         })?;
@@ -178,15 +176,13 @@ impl<'a> Journal<'a> {
         task["conflicts"] = json!(conflicts);
         let message = "上次文件操作未完成，已撤销可确认的写入；外部修改保持不变。请检查后重试或发起对话整合。";
         task["error"] = json!(message);
-        let mut aborted = operation.clone();
-        aborted.state = OperationState::Aborted;
         self.store.transaction(|connection| {
             put(connection, "task", &operation.task_id, &task)?;
             put(
                 connection,
                 "operation",
                 &operation.id,
-                &serde_json::to_value(&aborted)?,
+                &terminal_value(operation, OperationState::Aborted)?,
             )?;
             connection.execute(
                 "INSERT INTO events(task,time,kind,text) VALUES(?,?,'recovery',?)",
@@ -286,6 +282,13 @@ fn file_operations_blocked(connection: &Connection, project: &str) -> Result<boo
     Ok(blocked)
 }
 
+fn terminal_value(operation: &FileOperation, state: OperationState) -> Result<Value> {
+    // Keep the live operation state unchanged until its transaction commits.
+    let mut value = serde_json::to_value(operation)?;
+    value["state"] = serde_json::to_value(state)?;
+    Ok(value)
+}
+
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -307,6 +310,10 @@ fn put(connection: &Connection, kind: &str, id: &str, value: &Value) -> Result<(
 #[cfg(test)]
 #[path = "journal_blocked_tests.rs"]
 mod blocked_tests;
+
+#[cfg(test)]
+#[path = "journal_terminal_tests.rs"]
+mod terminal_tests;
 
 #[cfg(test)]
 mod tests {

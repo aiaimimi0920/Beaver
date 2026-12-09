@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { submitLiveCameraIntent } from "../src/ui/object-preview/LiveScenePreview";
 import { parseSavedFrames } from "../src/ui/object-preview/saved-preview-frames";
 import {
   LiveScenePreview,
@@ -431,5 +432,82 @@ test("condensed preview replies cannot supply an image when the exact cached ide
   await session.refresh();
   assert.equal(session.getSnapshot().error, "");
   assert.equal(session.getSnapshot().frame?.dataUrl, verified?.dataUrl);
+  session.close();
+});
+
+test("camera gesture duplicates do not revise a queued pose or lose a real direction change", async () => {
+  const firstWrite = deferred<unknown>();
+  const writes: {
+    revision: number;
+    camera: ReturnType<typeof initialCamera>;
+  }[] = [];
+  const session = new LiveScenePreview(
+    "p",
+    "r",
+    "snapshot",
+    async (method, input) => {
+      if (!method.endsWith("view")) return response();
+      writes.push(input as (typeof writes)[number]);
+      return writes.length === 1 ? firstWrite.promise : {};
+    },
+  );
+  await session.refresh();
+  const initial = initialCamera();
+  const limit = { ...initial, yaw: 360, pitch: 85 };
+  submitLiveCameraIntent(session, initial, limit);
+  assert.equal(submitLiveCameraIntent(session, limit, { ...limit }), limit);
+  const returning = { ...limit, pitch: 84 };
+  submitLiveCameraIntent(session, limit, returning);
+  submitLiveCameraIntent(session, returning, { ...returning });
+  assert.equal(session.getSnapshot().revision, 2);
+  assert.equal(writes.length, 1);
+  firstWrite.resolve({});
+  await settle();
+  assert.deepEqual(
+    writes.map(({ revision, camera }) => [revision, camera]),
+    [
+      [1, limit],
+      [2, returning],
+    ],
+  );
+  session.close();
+});
+
+test("saving rejects local camera changes and a failed explicit same-pose reset still retries", async () => {
+  const saveReply = deferred<unknown>();
+  const writes: unknown[] = [];
+  const session = new LiveScenePreview(
+    "p",
+    "r",
+    "snapshot",
+    async (method, input) => {
+      if (method.endsWith("capture")) return saveReply.promise;
+      if (!method.endsWith("view")) return response();
+      writes.push(input);
+      if (writes.length === 1) throw new Error("synthetic view failure");
+      return {};
+    },
+  );
+  await session.refresh();
+  const still = initialCamera();
+  const saving = session.capture();
+  assert.equal(
+    submitLiveCameraIntent(session, still, { ...still, zoom: 0.4 }),
+    still,
+  );
+  assert.equal(session.getSnapshot().revision, 0);
+  saveReply.resolve({ saved: true });
+  await saving;
+
+  const explicit = { ...still };
+  submitLiveCameraIntent(session, still, explicit, "reset");
+  await settle();
+  assert.match(session.getSnapshot().error, /synthetic view failure/);
+  submitLiveCameraIntent(session, explicit, { ...explicit });
+  assert.equal(session.getSnapshot().revision, 1);
+  assert.equal(writes.length, 1);
+  await session.refresh();
+  await settle();
+  assert.deepEqual(writes, [writes[0], writes[0]]);
   session.close();
 });

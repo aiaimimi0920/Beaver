@@ -118,8 +118,8 @@ export function ObjectScenePreviewContent({
         disabled={state.busy || active}
         onClick={() => void session.render()}
       >
-        {state.error
-          ? "重试渲染请求"
+        {state.retryPending
+          ? "重试原渲染请求"
           : staticModel
             ? "生成静态模型预览"
             : "渲染冻结场景"}
@@ -143,7 +143,14 @@ export function ObjectScenePreviewContent({
       {staticModel && state.busy && !run && (
         <p role="status">正在请求静态模型预览…</p>
       )}
-      {state.error && <p role="alert">{state.error}</p>}
+      {(state.renderError || state.error) && (
+        <div role="alert">
+          {state.renderError && <p>原渲染请求：{state.renderError}</p>}
+          {state.error && state.error !== state.renderError && (
+            <p>{state.error}</p>
+          )}
+        </div>
+      )}
       {!staticModel &&
         run?.status === "completed" &&
         !result?.integrityError &&

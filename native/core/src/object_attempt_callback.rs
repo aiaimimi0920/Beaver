@@ -154,30 +154,29 @@ pub(crate) fn call(runtime: &ProjectRuntime, lease: &Lease, params: &Value) -> R
         }
         Request::Context {} => crate::asset_tool::text_result(context(runtime, lease)?),
         Request::FeedbackImage {} => {
-            let binding = feedback_image::resolve(runtime, record)?
+            let mut binding = feedback_image::resolve(runtime, record)?
                 .context("OBJECT_FEEDBACK_IMAGE_UNAVAILABLE")?;
             let mut result = if let Some(file) = binding.file() {
                 image::read(runtime, file, binding.required_png_size())?
             } else {
                 image::archived(
                     binding
-                        .data_url()
+                        .take_data_url()
                         .context("OBJECT_FEEDBACK_IMAGE_UNAVAILABLE")?,
                 )?
             };
             result["contentItems"].as_array_mut().unwrap().push(json!({
                 "type":"inputText", "text":serde_json::to_string(&binding)?
             }));
-            if let Some(historical) = binding.historical_data_url() {
+            if let Some(historical) = binding.take_historical_data_url() {
                 let items = result["contentItems"].as_array_mut().unwrap();
                 items.insert(0, json!({"type":"inputText", "text":"Relocation target frame follows. Its numbered regions belong to the reviewed feedback checkpoint. The historical source frame follows the mapping metadata; region indices in the confirmation are zero-based."}));
                 items.push(json!({"type":"inputText", "text":"Historical source frame follows. Use only the explicit matched/absent correspondence; old coordinates and topology remain historical."}));
-                items.extend(
-                    image::archived(historical)?["contentItems"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .cloned(),
+                let mut archived = image::archived(historical)?;
+                items.append(
+                    archived["contentItems"]
+                        .as_array_mut()
+                        .context("OBJECT_FEEDBACK_IMAGE_RESPONSE_INVALID")?,
                 );
             }
             result

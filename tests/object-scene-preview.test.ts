@@ -146,3 +146,49 @@ test("attempt capture uses its own API and rejects another checkpoint result", a
   assert.equal(session.getSnapshot().result, null);
   session.close();
 });
+
+test("status reads cannot erase or replace the unresolved original render reason", async () => {
+  const renderRequests: unknown[] = [];
+  let readFailure = true;
+  const session = new ObjectScenePreview(target, async (method, input) => {
+    if (method.endsWith(".run")) {
+      renderRequests.push(input);
+      if (renderRequests.length === 1) throw Error("response lost");
+      return { runId: "original-exact-render" };
+    }
+    if (readFailure) throw Error("status unavailable");
+    return null;
+  });
+
+  await session.refresh();
+  assert.match(session.getSnapshot().error, /status unavailable/);
+  assert.equal(session.getSnapshot().renderError, "");
+  assert.equal(session.getSnapshot().retryPending, false);
+  assert.equal(renderRequests.length, 0);
+
+  session.setResolution("720p");
+  await session.render();
+  assert.match(session.getSnapshot().renderError, /response lost/);
+  readFailure = false;
+  await session.refreshIfIdle();
+  assert.equal(session.getSnapshot().error, "");
+  assert.match(session.getSnapshot().renderError, /response lost/);
+  assert(session.getSnapshot().retryPending);
+
+  readFailure = true;
+  await session.refresh();
+  assert.match(session.getSnapshot().error, /status unavailable/);
+  assert.match(session.getSnapshot().renderError, /response lost/);
+  session.setResolution("1080p");
+  assert.equal(session.getSnapshot().resolution, "720p");
+  assert.equal(renderRequests.length, 1);
+
+  readFailure = false;
+  await session.render();
+  assert.equal(renderRequests.length, 2);
+  assert.deepEqual(renderRequests[1], renderRequests[0]);
+  assert.equal(session.getSnapshot().error, "");
+  assert.equal(session.getSnapshot().renderError, "");
+  assert.equal(session.getSnapshot().retryPending, false);
+  session.close();
+});

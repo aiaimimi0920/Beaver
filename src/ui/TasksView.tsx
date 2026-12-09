@@ -7,8 +7,17 @@ import { TaskConversation } from "./TaskConversation";
 import { Field } from "./components";
 import { PagedEditor } from "./PagedEditor";
 import { ObjectTasksPanel } from "./object-tasks/ObjectTasksPanel";
+import {
+  applyTaskCreationPreset,
+  taskExecutionForMode,
+  type TaskCreationMode,
+  type TaskCreationPreset,
+} from "./task-creation-mode";
 
-const presets = [
+const presets: readonly (TaskCreationPreset & {
+  label: string;
+  direction: TaskDirection;
+})[] = [
   {
     label: "原创对话游戏",
     direction: "story",
@@ -32,6 +41,7 @@ const presets = [
   {
     label: "独立审查",
     direction: "review",
+    readOnly: true,
     text: "只审查项目，不修改文件。报告运行错误、存读档、素材引用和缺失测试，注明位置、复现步骤与验证结果。",
   },
   {
@@ -39,7 +49,7 @@ const presets = [
     direction: "release",
     text: "准备当前桌面系统的可运行导出预设，检查 Godot 及匹配导出模板，不覆盖已有设置，验证交付资源并如实报告。",
   },
-] as const;
+];
 
 export function TasksView({
   projectId,
@@ -67,8 +77,9 @@ export function TasksView({
   const [direction, setDirection] = useState<TaskDirection>("general");
   const [limits, setLimits] = useState("");
   const [minutes, setMinutes] = useState(0);
-  const [review, setReview] = useState(false);
-  const [assetTask, setAssetTask] = useState(false);
+  const [mode, setMode] = useState<TaskCreationMode>("code");
+  const review = mode === "review";
+  const assetTask = mode === "asset";
   const [decompose, setDecompose] = useState(true);
   const [autoAccept, setAutoAccept] = useState(true);
   const [askRatio, setAskRatio] = useState<AskRatio | null>(null);
@@ -151,9 +162,15 @@ export function TasksView({
               onChange={(e) => {
                 const preset = presets[Number(e.target.value)];
                 if (preset) {
-                  setPrompt(preset.text);
+                  const next = applyTaskCreationPreset(
+                    mode,
+                    prompt,
+                    preset,
+                    presets,
+                  );
+                  setPrompt(next.prompt);
                   setDirection(preset.direction);
-                  setReview(!assetTask && preset.direction === "review");
+                  setMode(next.mode);
                 }
               }}
             >
@@ -199,10 +216,9 @@ export function TasksView({
             <input
               type="checkbox"
               checked={assetTask}
-              onChange={(event) => {
-                setAssetTask(event.target.checked);
-                if (event.target.checked) setReview(false);
-              }}
+              onChange={(event) =>
+                setMode(event.target.checked ? "asset" : "code")
+              }
             />
             资产制作任务 · 独立 Blender 观察窗口与修改队列
           </label>
@@ -231,10 +247,15 @@ export function TasksView({
             type="checkbox"
             checked={review}
             disabled={assetTask}
-            onChange={(e) => setReview(e.target.checked)}
+            onChange={(e) => setMode(e.target.checked ? "review" : "code")}
           />
           仅审查
         </label>
+        {review && (
+          <p role="status">
+            当前为仅审查，不进入资产制作，也不会将文件修改合入项目。
+          </p>
+        )}
         <footer>
           <span>{refs.length ? `${refs.length} 份参考` : ""}</span>
           <button
@@ -251,9 +272,7 @@ export function TasksView({
                   references: refs,
                   stopConditions: limits,
                   maxMinutes: minutes,
-                  capability: review && !assetTask ? "review" : "code",
-                  decompose: decompose && !review && !assetTask,
-                  ...(assetTask ? { assetTask: true } : {}),
+                  ...taskExecutionForMode(mode, decompose),
                   autoAccept,
                 });
                 setSelected(next.id);
