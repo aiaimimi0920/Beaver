@@ -11,7 +11,42 @@ use std::{collections::BTreeSet, fs, io::ErrorKind};
 
 const FILE_LIMIT: u64 = 512 * 1024 * 1024;
 
+#[derive(Clone, Copy)]
+enum CheckpointRead {
+    IndependentForRecoveryAction,
+    ReuseVerifiedBaselineForReadOnlyReport,
+}
+
 pub(super) fn verify(runtime: &ProjectRuntime, records: &Records, live: bool) -> Report {
+    verify_with(
+        runtime,
+        records,
+        live,
+        CheckpointRead::IndependentForRecoveryAction,
+    )
+}
+
+/// Collect evidence only. Recovery actions must use the independent baseline
+/// and checkpoint checks in `verify`, not reuse this report's observations.
+pub(super) fn verify_for_read_only_report(
+    runtime: &ProjectRuntime,
+    records: &Records,
+    live: bool,
+) -> Report {
+    verify_with(
+        runtime,
+        records,
+        live,
+        CheckpointRead::ReuseVerifiedBaselineForReadOnlyReport,
+    )
+}
+
+fn verify_with(
+    runtime: &ProjectRuntime,
+    records: &Records,
+    live: bool,
+    read: CheckpointRead,
+) -> Report {
     let mut report = Report {
         records_current: true,
         writer_status: if live {
@@ -39,7 +74,7 @@ pub(super) fn verify(runtime: &ProjectRuntime, records: &Records, live: bool) ->
             .issues
             .push("OBJECT_RECOVERY_STOP_UNCONFIRMED".into());
     }
-    let checkpoint = match content(runtime, records) {
+    let checkpoint = match content(runtime, records, read) {
         Ok(snapshot) => {
             report.content_status = ContentStatus::Verified;
             snapshot
@@ -115,7 +150,7 @@ pub(super) fn baseline_input(project: &str, records: &Records) -> Result<Snapsho
     Ok(input)
 }
 
-fn content(runtime: &ProjectRuntime, records: &Records) -> Result<Snapshot> {
+fn content(runtime: &ProjectRuntime, records: &Records, read: CheckpointRead) -> Result<Snapshot> {
     let input = baseline_input(runtime.project_id(), records)?;
     let baseline = records
         .preparation
@@ -134,7 +169,7 @@ fn content(runtime: &ProjectRuntime, records: &Records) -> Result<Snapshot> {
             )
         });
     let storage = runtime.files();
-    let final_checkpoint = verify_checkpoint_chain(&input, checkpoints, |hash| {
+    let final_checkpoint = verify_checkpoint_chain(&input, checkpoints, read, |hash| {
         verify_checkpoint_blob(&storage, hash)
     })?;
     Ok(final_checkpoint.clone())
@@ -143,11 +178,16 @@ fn content(runtime: &ProjectRuntime, records: &Records) -> Result<Snapshot> {
 fn verify_checkpoint_chain<'a>(
     mut expected: &'a Snapshot,
     checkpoints: impl IntoIterator<Item = (&'a Snapshot, &'a Snapshot)>,
+    read: CheckpointRead,
     mut verify_blob: impl FnMut(&str) -> Result<()>,
 ) -> Result<&'a Snapshot> {
-    // Only deduplicate proven content within this call. A new verification or
-    // resume must re-open and hash the blobs, even with an unchanged receipt.
-    let mut verified = BTreeSet::new();
+    // The report already hashed this exact baseline in the same project CAS
+    // and with the same byte limit. An action still checks both phases.
+    // No verification or report receipt can seed a subsequent call.
+    let mut verified = match read {
+        CheckpointRead::IndependentForRecoveryAction => BTreeSet::new(),
+        CheckpointRead::ReuseVerifiedBaselineForReadOnlyReport => expected.values().collect(),
+    };
     for (input, checkpoint) in checkpoints {
         ensure!(input == expected, "OBJECT_RECOVERY_INPUT_MISMATCH");
         valid_snapshot(checkpoint)?;

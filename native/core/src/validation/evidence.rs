@@ -3,7 +3,10 @@ use super::{
     model::{Evidence, Run},
     repository,
 };
-use crate::files::{file_hash, safe_path, Files};
+use crate::{
+    assets::{read_verified_asset, AssetResponse},
+    files::{file_hash, safe_path, Files},
+};
 use anyhow::{ensure, Context, Result};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -13,18 +16,38 @@ use std::{
 
 pub(super) mod png_receipt;
 
-pub fn media_path(files: &Files, run: &Run, evidence_id: &str) -> Result<std::path::PathBuf> {
+fn registered_media<'a>(
+    files: &Files,
+    run: &'a Run,
+    evidence_id: &str,
+) -> Result<(PathBuf, &'a str)> {
     let evidence = run
         .evidence
         .iter()
         .find(|e| e.id == evidence_id)
         .context("Evidence not registered")?;
     let path = safe_path(&repository::run_dir(files, &run.id)?, &evidence.file)?;
+    Ok((path, &evidence.sha256))
+}
+
+pub fn media_path(files: &Files, run: &Run, evidence_id: &str) -> Result<PathBuf> {
+    let (path, expected) = registered_media(files, run, evidence_id)?;
     ensure!(
-        file_hash(&path)?.as_ref() == Some(&evidence.sha256),
+        file_hash(&path)?.as_deref() == Some(expected),
         "Evidence is missing or changed"
     );
     Ok(path)
+}
+
+pub fn read_media(
+    files: &Files,
+    run: &Run,
+    evidence_id: &str,
+    range: Option<&str>,
+    head: bool,
+) -> Result<AssetResponse> {
+    let (path, expected) = registered_media(files, run, evidence_id)?;
+    read_verified_asset(&path, expected, range, head)
 }
 
 pub fn validate(files: &Files, run: &Run) -> Result<()> {

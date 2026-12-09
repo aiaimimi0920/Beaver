@@ -95,11 +95,10 @@ async fn read(
         .and_then(|s| s.to_str().ok())
         .map(str::to_owned);
     tauri::async_runtime::spawn_blocking(move || {
-        let path = if uri.starts_with("/validation/") {
-            crate::validation_runtime::media(&backend, &uri)?
-        } else {
-            resolve_asset_path(&backend, &uri)?
-        };
+        if uri.starts_with("/validation/") {
+            return crate::validation_runtime::media(&backend, &uri, range.as_deref(), head);
+        }
+        let path = resolve_asset_path(&backend, &uri)?;
         beaver_core::assets::read_asset(&path, range.as_deref(), head)
     })
     .await?

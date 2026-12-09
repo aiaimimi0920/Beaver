@@ -27,6 +27,7 @@ pub(crate) struct Claimed {
 pub(crate) struct Batch {
     pub claimed: Vec<Claimed>,
     pub failure: Option<String>,
+    pub resume_slot: bool,
 }
 
 pub(crate) enum Finished {
@@ -55,10 +56,17 @@ pub(crate) fn claim(
     parallel_limit: &ParallelLimit,
     objects_enabled: bool,
     owner: &str,
+    reserve_resume: bool,
 ) -> Result<Batch, String> {
-    let (legacy, mut remaining) =
-        scheduler_runtime_ops::claim_batch(runtimes, active, parallel_limit)?;
-    let mut claimed: Vec<_> = legacy
+    let admission = scheduler_runtime_ops::claim_batch(
+        runtimes,
+        active,
+        parallel_limit,
+        objects_enabled && reserve_resume,
+    )?;
+    let mut remaining = admission.remaining;
+    let mut claimed: Vec<_> = admission
+        .legacy
         .into_iter()
         .map(|task| Claimed {
             work: Work::Legacy(task.task),
@@ -69,6 +77,7 @@ pub(crate) fn claim(
         return Ok(Batch {
             claimed,
             failure: None,
+            resume_slot: false,
         });
     }
     // A later project error must not discard capabilities already claimed.
@@ -111,6 +120,7 @@ pub(crate) fn claim(
     Ok(Batch {
         claimed,
         failure: result.err(),
+        resume_slot: admission.resume_slot,
     })
 }
 

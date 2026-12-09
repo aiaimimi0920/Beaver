@@ -20,7 +20,8 @@ use std::sync::Arc;
 
 fn claim(runtimes: &[TaskRuntime], active: &[ActiveSlot<'_>], limit: usize) -> Result<Batch> {
     let limit: ParallelLimit = Arc::new(move || Ok(limit));
-    scheduler_work::claim(runtimes, active, &limit, true, "scheduler").map_err(anyhow::Error::msg)
+    scheduler_work::claim(runtimes, active, &limit, true, "scheduler", false)
+        .map_err(anyhow::Error::msg)
 }
 
 #[test]

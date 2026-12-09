@@ -6,9 +6,15 @@ import {
 } from "../../shared/object-attempt-checks";
 import type { ObjectExecution } from "../../shared/object-attempts";
 
+type History =
+  { status: "unread" | "ready" } | { status: "unavailable"; error: string };
+
 interface State {
   busy: boolean;
+  operation: "history" | "check" | null;
+  history: History;
   error: string;
+  checkError: string;
   retry: boolean;
   reports: ObjectAttemptCheckReport[];
 }
@@ -17,7 +23,15 @@ export class ObjectAttemptChecks {
   private generation = 0;
   private request: ObjectAttemptCheckRequest | null = null;
   private listeners = new Set<() => void>();
-  private state: State = { busy: false, error: "", retry: false, reports: [] };
+  private state: State = {
+    busy: false,
+    operation: null,
+    history: { status: "unread" },
+    error: "",
+    checkError: "",
+    retry: false,
+    reports: [],
+  };
   private readonly target: ObjectAttemptCheckRequest["target"];
   constructor(
     private readonly projectId: string,
@@ -42,13 +56,14 @@ export class ObjectAttemptChecks {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
-  private set(patch: Partial<State>) {
-    this.state = { ...this.state, ...patch };
+  private set(patch: Partial<Omit<State, "busy">>) {
+    const state = { ...this.state, ...patch };
+    this.state = { ...state, busy: state.operation !== null };
     for (const listener of this.listeners) listener();
   }
   cancel = () => {
     this.generation++;
-    this.set({ busy: false, retry: !!this.request });
+    this.set({ operation: null, retry: !!this.request });
   };
   private matches(report: ObjectAttemptCheckReport) {
     if (
@@ -60,7 +75,7 @@ export class ObjectAttemptChecks {
   refresh = async () => {
     if (this.state.busy) return;
     const generation = ++this.generation;
-    this.set({ busy: true, error: "" });
+    this.set({ operation: "history", error: "" });
     if (generation !== this.generation) return;
     try {
       const response = await this.api("objectTask.attemptChecks", {
@@ -84,10 +99,22 @@ export class ObjectAttemptChecks {
         )
       )
         this.request = null;
-      this.set({ reports, busy: false, retry: !!this.request });
+      this.set({
+        reports,
+        operation: null,
+        history: { status: "ready" },
+        retry: !!this.request,
+        checkError: this.request ? this.state.checkError : "",
+      });
     } catch (error: unknown) {
-      if (generation === this.generation)
-        this.set({ busy: false, error: String(error) });
+      if (generation === this.generation) {
+        const message = String(error);
+        this.set({
+          operation: null,
+          error: message,
+          history: { status: "unavailable", error: message },
+        });
+      }
     }
   };
   run = async () => {
@@ -98,7 +125,7 @@ export class ObjectAttemptChecks {
       requestId: this.requestId(),
     });
     const generation = ++this.generation;
-    this.set({ busy: true, error: "", retry: false });
+    this.set({ operation: "check", error: "", checkError: "", retry: false });
     if (generation !== this.generation) return;
     try {
       const response = await this.api(
@@ -112,7 +139,7 @@ export class ObjectAttemptChecks {
         throw new Error("技术报告与检查请求不一致");
       this.request = null;
       this.set({
-        busy: false,
+        operation: null,
         retry: false,
         reports: [
           ...this.state.reports.filter(
@@ -123,7 +150,12 @@ export class ObjectAttemptChecks {
       });
     } catch (error: unknown) {
       if (generation === this.generation)
-        this.set({ busy: false, retry: true, error: String(error) });
+        this.set({
+          operation: null,
+          retry: true,
+          error: String(error),
+          checkError: String(error),
+        });
     }
   };
 }

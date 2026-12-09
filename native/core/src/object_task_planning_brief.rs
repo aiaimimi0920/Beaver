@@ -9,13 +9,13 @@ use std::collections::BTreeSet;
 // Keep in sync with the task definition's persisted prompt limit.
 const MAX_PROMPT_BYTES: usize = 20_000;
 
-pub(super) fn owner_text(input: &StartRequest, decisions: &[Decision]) -> Result<String> {
-    let mut text = String::from(
-        "\n\n## Owner planning brief / 用户原始规划要求\n\
+pub(crate) const OWNER_BRIEF_HEADER: &str = "\n\n## Owner planning brief / 用户原始规划要求\n\
          Apply relevant owner constraints within this task's scope. Overall acceptance is context, \
          not a replacement for task-specific acceptance. Owner answers for this specific work \
-         take precedence over planner assumptions and broader defaults.\n\nOwner goal:\n",
-    );
+         take precedence over planner assumptions and broader defaults.\n\nOwner goal:\n";
+
+pub(super) fn owner_text(input: &StartRequest, decisions: &[Decision]) -> Result<String> {
+    let mut text = String::from(OWNER_BRIEF_HEADER);
     text.push_str(&input.goal);
     if !input.acceptance.trim().is_empty() {
         text.push_str("\n\nOverall acceptance:\n");

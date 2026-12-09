@@ -9,22 +9,16 @@ use crate::{files::Files, process};
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
-    fs,
-    io::{Cursor, Read},
-    path::Path,
-    sync::atomic::AtomicBool,
-    time::Duration,
+    collections::BTreeMap, fs, io::Read, path::Path, sync::atomic::AtomicBool, time::Duration,
 };
 
 mod dependencies;
+mod stage;
 
 pub(crate) const PROJECT_CONFIG: &str = "gltf-static-v1";
-const RUNNER: &str = "beaver-gltf-static-v2";
+const RUNNER: &str = "beaver-gltf-static-v3";
 const CAMERA: &str = "projected-bounds-v2";
-const MAX_PNG_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_RECEIPT_BYTES: u64 = 16 * 1024;
 
 pub(crate) fn is_model_path(path: &str) -> bool {
@@ -48,6 +42,7 @@ struct Receipt {
     source_sha256: Option<String>,
     mesh_count: Option<u64>,
     camera: Option<String>,
+    frame_format: Option<String>,
 }
 
 pub(super) fn execute(
@@ -75,6 +70,8 @@ pub(super) fn execute(
         run.snapshot_id == repository::digest(&run.snapshot)?,
         "PREVIEW_GLTF_SNAPSHOT_CHANGED"
     );
+    let size = (definition.config.width, definition.config.height);
+    stage::byte_count(size)?;
     let output = repository::run_dir(files, &run.id)?;
     fs::create_dir_all(&output)?;
     let temporary = tempfile::Builder::new()
@@ -86,7 +83,6 @@ pub(super) fn execute(
     fs::create_dir_all(&input)?;
     fs::create_dir(&user)?;
     let source = dependencies::stage(files, &run.snapshot, &definition.entry, &input, cancelled)?;
-    let size = (definition.config.width, definition.config.height);
     fs::write(project.join("project.godot"), concat!(
         "config_version=5\n[application]\nconfig/name=\"Beaver Static Model Preview\"\n",
         "config/use_custom_user_dir=true\nconfig/custom_user_dir_name=\"BeaverStaticModelPreview\"\n",
@@ -171,49 +167,30 @@ pub(super) fn execute(
         result.code == 0
             && receipt.source_sha256.as_deref() == Some(source.sha256.as_str())
             && receipt.mesh_count.is_some_and(|count| count > 0)
-            && receipt.camera.as_deref() == Some(CAMERA),
+            && receipt.camera.as_deref() == Some(CAMERA)
+            && receipt.frame_format.as_deref() == Some(stage::FORMAT),
         "PREVIEW_GLTF_RECEIPT_INVALID"
     );
     super::sandbox::check_output(&result)?;
-    let path = output.join("model-render.png");
-    let sha256 = validate_frame(&path, size)?;
+    let frame = stage::write(
+        &project.join(stage::RAW_FRAME),
+        &output.join("model-render.png"),
+        size,
+    )?;
     run.evidence.push(Evidence {
         id: repository::id(),
         file: "model-render.png".into(),
-        sha256,
+        sha256: frame.sha256,
         kind: "image".into(),
         point: "preview:capture".into(),
         start: 0.0,
         end: 0.0,
         references: vec![],
         state: json!({"renderer":PROJECT_CONFIG,"sourceSha256":source.sha256,
-            "meshCount":receipt.mesh_count,"cameraSource":receipt.camera}),
+            "meshCount":receipt.mesh_count,"cameraSource":receipt.camera,"backdropSource":frame.backdrop}),
     });
     run.completed_steps = definition.steps.len();
     Ok(())
-}
-
-fn validate_frame(path: &Path, size: (u32, u32)) -> Result<String> {
-    let mut bytes = vec![];
-    fs::File::open(path)?
-        .take(MAX_PNG_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= MAX_PNG_BYTES,
-        "PREVIEW_GLTF_FRAME_SIZE_LIMIT"
-    );
-    let mut reader = image::ImageReader::with_format(Cursor::new(&bytes), image::ImageFormat::Png);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(size.0);
-    limits.max_image_height = Some(size.1);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let frame = reader.decode()?;
-    ensure!(
-        (frame.width(), frame.height()) == size,
-        "PREVIEW_GLTF_FRAME_SIZE_MISMATCH"
-    );
-    Ok(format!("{:x}", Sha256::digest(&bytes)))
 }
 
 #[cfg(test)]
@@ -223,3 +200,7 @@ mod tests;
 #[cfg(test)]
 #[path = "gltf_preview/framing_tests.rs"]
 mod framing_tests;
+
+#[cfg(test)]
+#[path = "gltf_preview/contrast_tests.rs"]
+mod contrast_tests;

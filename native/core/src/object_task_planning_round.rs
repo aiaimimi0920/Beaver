@@ -12,6 +12,9 @@ use std::collections::BTreeMap;
 #[path = "object_task_planning_context_wire.rs"]
 mod wire;
 
+#[path = "object_task_planning_brief_wire.rs"]
+mod brief_wire;
+
 #[path = "object_task_planning_stage_order.rs"]
 mod stage_order;
 
@@ -73,7 +76,7 @@ pub fn context(runtime: &ProjectRuntime, key: &RoundKey) -> Result<Value> {
             "project":record.context,"decisions":record.session.decisions
         }))
     })?;
-    wire::compact(prompt)
+    brief_wire::compact(wire::compact(prompt)?)
 }
 
 /// A pending launch needs both the durable round owner and a draft that could

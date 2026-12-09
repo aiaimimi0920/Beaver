@@ -24,6 +24,8 @@ use std::{
 
 #[path = "object_attempt_scheduler_query_tests.rs"]
 mod query_tests;
+#[path = "object_attempt_resume_capacity_tests.rs"]
+mod resume_capacity_tests;
 
 #[tokio::test]
 async fn resumed_writer_is_visible_interruptible_and_not_launched_twice() -> Result<()> {
@@ -373,5 +375,98 @@ async fn a_new_scheduler_does_not_replay_ready_or_running_records() -> Result<()
         );
         assert_eq!(task_record(&fixture, "next")?.status, "planned");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_resume_counts_unmatched_durable_writer_before_issuing_a_lease() -> Result<()> {
+    use std::{sync::Mutex, time::Duration};
+
+    let fixture = fixture()?;
+    let head = start(&fixture)?;
+    let run_id = head.record().preparation.run.id.clone();
+    fs::write(
+        workspace(&fixture, head.record())?.join("partial.txt"),
+        "kept output",
+    )?;
+    let stop = AtomicBool::new(false);
+    object_attempt::finish(&fixture.runtime, head, State::Interrupted, None, &stop)?;
+    let verification = super::object_recovery_verification::request(&fixture, "verify-capacity")?;
+    recovery::verify(&fixture.runtime, &verification, false)?;
+    let request = resume::Request {
+        project_id: "project-1".into(),
+        request_id: "resume-capacity".into(),
+        target: recovery::get(&fixture.runtime, "project-1", "head")?
+            .unwrap()
+            .target,
+        verification_request_id: verification.request_id,
+        advance: None,
+        rework: None,
+    };
+    queue_fixture::enqueue(&fixture, &["independent"])?;
+    let independent =
+        object_run_preparation::claim_next(&fixture.runtime, "project-1", "other-owner")?.unwrap();
+    assert_eq!(independent.record().medium.id, "independent");
+    let durable = object_attempt::start(&fixture.runtime, independent)?.unwrap();
+    assert_eq!(task_record(&fixture, "independent")?.status, "running");
+
+    let (launched, mut launch) = tokio::sync::mpsc::unbounded_channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let factory: Factory = Arc::new(move |attempt, _| {
+        let _ = launched.send(attempt.id.clone());
+        let _ = released
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5));
+        Err("fixture starts no model process".into())
+    });
+    let scheduler = scheduler(&fixture, factory, 1, Arc::default());
+    let denied = scheduler
+        .resume_object_recovery(fixture.runtime.clone(), request.clone())
+        .await;
+    assert_eq!(denied.unwrap_err(), "OBJECT_RECOVERY_CAPACITY_UNAVAILABLE");
+    assert!(resume::replay(&fixture.runtime, &request)?.is_none());
+    assert_eq!(attempts(&fixture, "head")?.len(), 1);
+    assert!(launch.try_recv().is_err());
+
+    object_attempt::finish(&fixture.runtime, durable, State::Interrupted, None, &stop)?;
+    scheduler.wake().map_err(anyhow::Error::msg)?;
+    let accepted = scheduler
+        .resume_object_recovery(fixture.runtime.clone(), request.clone())
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let Some(resume::Outcome::Started { attempt_id, .. }) = &accepted.result else {
+        anyhow::bail!("freeing the durable slot must allow the same retry: {accepted:?}");
+    };
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), launch.recv())
+            .await?
+            .as_deref(),
+        Some(attempt_id.as_str())
+    );
+    assert_eq!(
+        scheduler
+            .object_attempts(fixture.runtime.clone(), run_id)
+            .await
+            .map_err(anyhow::Error::msg)?[0]
+            .availability,
+        ObjectAvailability::Active
+    );
+    assert_eq!(
+        scheduler
+            .resume_object_recovery(fixture.runtime.clone(), request)
+            .await
+            .map_err(anyhow::Error::msg)?,
+        accepted
+    );
+    release.send(())?;
+    scheduler
+        .synchronize(scheduler_work::object_key("project-1", "head"))
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert!(launch.try_recv().is_err());
+    assert_eq!(attempts(&fixture, "head")?.len(), 2);
+    scheduler.shutdown().await.map_err(anyhow::Error::msg)?;
     Ok(())
 }

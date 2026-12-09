@@ -10,6 +10,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod verified;
+pub(crate) use verified::read as read_verified_asset;
+
+const MAX_ASSET_BODY: u64 = 256 * 1024 * 1024;
+
 pub fn resolve_asset(store: &Store, files: &Files, uri_path: &str) -> Result<PathBuf> {
     let (id, encoded) = uri_path
         .strip_prefix('/')
@@ -146,35 +151,46 @@ pub fn read_asset(path: &Path, range: Option<&str>, head: bool) -> Result<AssetR
     if !metadata.is_file() {
         bail!("不是文件");
     }
-    let length = metadata.len();
+    let (mut response, start) = describe(path, metadata.len(), range);
+    if !head && response.status != 416 {
+        let size = response.length;
+        if size > MAX_ASSET_BODY {
+            return body_too_large();
+        }
+        file.seek(SeekFrom::Start(start))?;
+        file.take(size).read_to_end(&mut response.bytes)?;
+        if response.bytes.len() as u64 != size {
+            bail!("读取时资源大小发生变化");
+        }
+    }
+    Ok(response)
+}
+
+fn body_too_large<T>() -> Result<T> {
+    bail!("单次预览读取超过 256 MiB，请使用范围读取或外部工具")
+}
+
+fn describe(path: &Path, length: u64, range: Option<&str>) -> (AssetResponse, u64) {
     let (status, start, end) = if let Some(range) = range {
         match byte_range(range, length) {
             Ok((start, end)) => (206, start, end),
             Err(_) => {
-                return Ok(AssetResponse {
-                    status: 416,
-                    content_type: "text/plain".into(),
-                    content_range: Some(format!("bytes */{length}")),
-                    length: 0,
-                    bytes: Vec::new(),
-                })
+                return (
+                    AssetResponse {
+                        status: 416,
+                        content_type: "text/plain".into(),
+                        content_range: Some(format!("bytes */{length}")),
+                        length: 0,
+                        bytes: Vec::new(),
+                    },
+                    0,
+                );
             }
         }
     } else {
         (200, 0, length.saturating_sub(1))
     };
     let size = if length == 0 { 0 } else { end - start + 1 };
-    if size > 256 * 1024 * 1024 && !head {
-        bail!("单次预览读取超过 256 MiB，请使用范围读取或外部工具");
-    }
-    let mut bytes = Vec::new();
-    if !head {
-        file.seek(SeekFrom::Start(start))?;
-        file.take(size).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != size {
-            bail!("读取时资源大小发生变化");
-        }
-    }
     let extension = path
         .extension()
         .and_then(|s| s.to_str())
@@ -199,17 +215,20 @@ pub fn read_asset(path: &Path, range: Option<&str>, head: bool) -> Result<AssetR
         "obj" | "md" | "txt" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     };
-    Ok(AssetResponse {
-        status,
-        content_type: mime.into(),
-        content_range: if status == 206 {
-            Some(format!("bytes {start}-{end}/{length}"))
-        } else {
-            None
+    (
+        AssetResponse {
+            status,
+            content_type: mime.into(),
+            content_range: if status == 206 {
+                Some(format!("bytes {start}-{end}/{length}"))
+            } else {
+                None
+            },
+            length: size,
+            bytes: Vec::new(),
         },
-        length: size,
-        bytes,
-    })
+        start,
+    )
 }
 
 #[cfg(test)]

@@ -161,7 +161,7 @@ pub(crate) fn verify_with(
     if saved.operation.result.is_some() {
         return Ok(saved.operation);
     }
-    let report = files::verify(runtime, &saved.records, live);
+    let report = files::verify_for_read_only_report(runtime, &saved.records, live);
     after_files()?;
     transact(runtime, |connection| {
         storage::finish(connection, saved, report)

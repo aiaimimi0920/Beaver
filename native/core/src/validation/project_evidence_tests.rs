@@ -67,6 +67,22 @@ fn evidence_reads_are_isolated_non_creating_and_never_fall_back_to_legacy() -> R
     let flow = first.flow()?;
     let run = first.visual(&flow)?;
     evidence::validate(&first.files, &run)?;
+    let first_id = &run.evidence[0].id;
+    let mut interrupted = run.clone();
+    interrupted.status = "interrupted".into();
+    let header = evidence::read_media(
+        &first.files,
+        &interrupted,
+        first_id,
+        Some("bytes=0-7"),
+        false,
+    )?;
+    assert_eq!(header.status, 206);
+    assert_eq!(header.bytes, b"\x89PNG\r\n\x1a\n");
+    assert!(evidence::read_media(&first.files, &run, "unregistered", None, false).is_err());
+    let mut wrong_path = run.clone();
+    wrong_path.evidence[0].file = "../outside.png".into();
+    assert!(evidence::read_media(&first.files, &wrong_path, first_id, None, false).is_err());
     let absent = repository::run_dir(&second.files, &run.id)?;
     assert!(!absent.exists());
     let legacy = second.project.join(".beaver/validation").join(&run.id);
@@ -79,6 +95,7 @@ fn evidence_reads_are_isolated_non_creating_and_never_fall_back_to_legacy() -> R
     }
     assert!(evidence::validate(&second.files, &run).is_err());
     assert!(evidence::media_path(&second.files, &run, &run.evidence[0].id).is_err());
+    assert!(evidence::read_media(&second.files, &run, first_id, None, false).is_err());
     assert!(!absent.exists());
     for id in ["bad", "../outside", "/absolute", "..\\outside"] {
         assert!(repository::run_dir(&second.files, id).is_err());

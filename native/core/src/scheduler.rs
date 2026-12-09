@@ -217,6 +217,7 @@ async fn run(
     let mut shutdown: Vec<Reply> = Vec::new();
     let mut failure: Option<String> = None;
     let mut drained = false;
+    let mut pending_resume: Option<object_resume::Request> = None;
     let owner = uuid::Uuid::new_v4().to_string();
     let mut should_claim = true;
     loop {
@@ -224,7 +225,11 @@ async fn run(
             closing.store(true, Ordering::SeqCst);
         }
         if should_claim && !closing.load(Ordering::SeqCst) {
+            let mut selected_resume = None;
             let claimed = runtimes().and_then(|visible| {
+                selected_resume = pending_resume
+                    .take()
+                    .and_then(|request| object_resume::select(request, &visible));
                 let slots: Vec<_> = active
                     .iter()
                     .map(|(id, entry)| match &entry.object {
@@ -232,10 +237,36 @@ async fn run(
                         None => ActiveSlot::legacy(&entry.runtime, id),
                     })
                     .collect();
-                scheduler_work::claim(&visible, &slots, &parallel_limit, objects.is_some(), &owner)
+                scheduler_work::claim(
+                    &visible,
+                    &slots,
+                    &parallel_limit,
+                    objects.is_some(),
+                    &owner,
+                    selected_resume.is_some(),
+                )
             });
             match claimed {
                 Ok(batch) => {
+                    if let Some(selected) = selected_resume {
+                        if batch.failure.is_some() {
+                            selected.reject("OBJECT_RECOVERY_SCHEDULER_STOPPED");
+                        } else if !batch.resume_slot {
+                            selected.reject("OBJECT_RECOVERY_CAPACITY_UNAVAILABLE");
+                        } else if let Some(factory) = &objects {
+                            object_resume::start(
+                                selected,
+                                object_resume::Context {
+                                    active: &mut active,
+                                    jobs: &mut jobs,
+                                    factory,
+                                    changed: &changed,
+                                },
+                            );
+                        } else {
+                            selected.reject("OBJECT_ATTEMPT_EXECUTOR_UNAVAILABLE");
+                        }
+                    }
                     for claimed in batch.claimed {
                         let runtime = claimed.runtime.clone();
                         let id = claimed.work.id();
@@ -277,12 +308,21 @@ async fn run(
                     }
                 }
                 Err(error) => {
+                    if let Some(selected) = selected_resume {
+                        selected.reject(error.clone());
+                    }
+                    if let Some(request) = pending_resume.take() {
+                        request.reject(error.clone());
+                    }
                     failure = Some(error);
                     closing.store(true, Ordering::SeqCst);
                 }
             }
         }
         if closing.load(Ordering::SeqCst) {
+            if let Some(request) = pending_resume.take() {
+                request.reject("OBJECT_RECOVERY_SCHEDULER_STOPPED");
+            }
             if !drained {
                 drained = true;
                 if let Err(error) = runtimes().and_then(|visible| interrupt_all(&visible)) {
@@ -350,10 +390,13 @@ async fn run(
                         should_claim = !matches!(&message, object_control::ObjectMessage::Query(..));
                         object_control::handle(message, &mut active);
                     },
-                    Some(Message::Resume(message)) => object_resume::handle(message, object_resume::Context {
-                        active: &mut active, jobs: &mut jobs, runtimes: &runtimes, objects: &objects,
-                        limit: &parallel_limit, closing: &closing, changed: &changed,
-                    }),
+                    Some(Message::Resume(message)) => {
+                        // A committed replay needs no slot. A new lease must
+                        // share the next fresh occupancy pass with queued work.
+                        pending_resume = object_resume::precheck(
+                            message, &active, closing.load(Ordering::SeqCst), objects.is_some(),
+                        );
+                    },
                     Some(Message::Synchronize(id, reply)) => {
                         if let Some(entry) = active.get_mut(&id) { entry.waiters.push(reply); }
                         else { let _ = reply.send(Ok(())); }

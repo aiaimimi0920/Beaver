@@ -1,6 +1,7 @@
 use crate::{project_runtime_lifecycle, Backend};
 use anyhow::{bail, ensure, Context, Result};
 use beaver_core::{
+    assets::AssetResponse,
     files::Files,
     preferences,
     store::Store,
@@ -364,7 +365,12 @@ fn query(backend: &Backend, method: &str, input: &Value) -> Result<Value> {
     }
 }
 
-pub fn media(backend: &Backend, uri: &str) -> Result<PathBuf> {
+pub(crate) fn media(
+    backend: &Backend,
+    uri: &str,
+    range: Option<&str>,
+    head: bool,
+) -> Result<AssetResponse> {
     let path = uri
         .strip_prefix("/validation/")
         .context("Invalid evidence URL")?;
@@ -398,7 +404,7 @@ pub fn media(backend: &Backend, uri: &str) -> Result<PathBuf> {
         ensure_host_media_fallback_allowed(&backend.project_storage, &run.project_id)?;
         (run, Arc::new(Files::new(backend.root.clone())))
     };
-    validation::evidence::media_path(&files, &run, evidence_id)
+    validation::evidence::read_media(&files, &run, evidence_id, range, head)
 }
 
 #[cfg(test)]

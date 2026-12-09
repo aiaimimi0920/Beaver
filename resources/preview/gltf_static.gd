@@ -4,6 +4,7 @@ const MAX_NODES := 16000
 const MIN_SIZE := 0.00005
 const MAX_COORDINATE := 1000000.0
 const CAMERA_ALGORITHM := "projected-bounds-v2"
+const FRAME_FORMAT := "rgba8-premultiplied-v1"
 var config: Dictionary
 
 
@@ -21,6 +22,7 @@ func receipt(status: String, mesh_count := 0) -> void:
 		"sourceSha256": config.sourceSha256,
 		"meshCount": mesh_count,
 		"camera": CAMERA_ALGORITHM,
+		"frameFormat": FRAME_FORMAT,
 	}))
 	file.close()
 	quit(0 if status == "complete" else 2)
@@ -59,8 +61,7 @@ func bounds_for(scene: Node) -> Dictionary:
 
 func make_camera(view: SubViewport, bounds: AABB) -> Camera3D:
 	var environment := Environment.new()
-	environment.background_mode = Environment.BG_COLOR
-	environment.background_color = Color(0.12, 0.14, 0.17)
+	environment.background_mode = Environment.BG_CLEAR_COLOR
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	environment.ambient_light_color = Color.WHITE
 	environment.ambient_light_energy = 0.95
@@ -90,17 +91,6 @@ func make_camera(view: SubViewport, bounds: AABB) -> Camera3D:
 	return camera
 
 
-func has_foreground(image: Image) -> bool:
-	# A small regular sample is enough to detect an all-background capture.
-	var back := image.get_pixel(0, 0)
-	for y in range(1, 64):
-		for x in range(1, 64):
-			var color := image.get_pixel(x * image.get_width() / 64, y * image.get_height() / 64)
-			if absf(color.r - back.r) + absf(color.g - back.g) + absf(color.b - back.b) > 0.04:
-				return true
-	return false
-
-
 func capture() -> void:
 	config = JSON.parse_string(FileAccess.get_file_as_string("res://preview.json"))
 	if DisplayServer.get_name() == "headless":
@@ -118,7 +108,8 @@ func capture() -> void:
 	var view := SubViewport.new()
 	view.size = Vector2i(int(config.width), int(config.height))
 	view.own_world_3d = true
-	view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	view.transparent_bg = true
+	view.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	root.add_child(view)
 	view.add_child(model)
 	var summary := bounds_for(model)
@@ -126,15 +117,25 @@ func capture() -> void:
 		receipt(summary.error)
 		return
 	make_camera(view, summary.bounds)
-	await process_frame
-	await RenderingServer.frame_post_draw
+	view.render_target_update_mode = SubViewport.UPDATE_ONCE
 	await process_frame
 	await RenderingServer.frame_post_draw
 	var frame := view.get_texture().get_image()
-	if frame == null or frame.is_empty() or not has_foreground(frame):
+	if frame == null or frame.is_empty() or frame.is_invisible():
 		receipt("PREVIEW_GLTF_EMPTY_FRAME")
 		return
-	if frame.save_png(str(config.output) + "/model-render.png") != OK:
+	if frame.get_size() != view.size:
+		receipt("PREVIEW_GLTF_FRAME_SIZE_MISMATCH")
+		return
+	frame.convert(Image.FORMAT_RGBA8)
+	var raw := FileAccess.open("res://capture.rgba", FileAccess.WRITE)
+	if raw == null:
+		receipt("PREVIEW_GLTF_CAPTURE_WRITE_FAILED")
+		return
+	raw.store_buffer(frame.get_data())
+	var written := raw.get_error() == OK
+	raw.close()
+	if not written:
 		receipt("PREVIEW_GLTF_CAPTURE_WRITE_FAILED")
 		return
 	receipt("complete", summary.meshCount)

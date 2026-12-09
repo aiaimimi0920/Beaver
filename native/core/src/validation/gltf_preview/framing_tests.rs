@@ -125,7 +125,12 @@ fn gltf_static_preview_real_projected_framing_keeps_authored_extremes() -> Resul
 }
 
 #[test]
-fn gltf_static_preview_v1_receipt_remains_viewable_without_acceptance() -> Result<()> {
+fn gltf_static_preview_legacy_receipts_remain_viewable_without_acceptance() -> Result<()> {
+    check_legacy_receipt("beaver-gltf-static-v1", "automatic-bounds-v1")?;
+    check_legacy_receipt("beaver-gltf-static-v2", CAMERA)
+}
+
+fn check_legacy_receipt(runner_version: &str, camera: &str) -> Result<()> {
     let f = Fixture::new()?;
     fs::write(f.temp.path().join(MODEL), fixture::glb(&fixture::COMPACT)?)?;
     let (mut run, target) = queue_version(&f, MODEL, &[MODEL])?;
@@ -134,7 +139,7 @@ fn gltf_static_preview_v1_receipt_remains_viewable_without_acceptance() -> Resul
     let path = directory.join("model-render.png");
     image::RgbImage::from_pixel(960, 540, image::Rgb([32, 128, 48])).save(&path)?;
     let hash = file_hash(&path)?.context("fixture image missing")?;
-    run.runner_version = "beaver-gltf-static-v1".into();
+    run.runner_version = runner_version.into();
     run.engine_version = "4.6.stable".into();
     run.status = "completed".into();
     run.phase = "completed".into();
@@ -143,7 +148,7 @@ fn gltf_static_preview_v1_receipt_remains_viewable_without_acceptance() -> Resul
     run.evidence.push(Evidence {
         id: "old-frame".into(), file: "model-render.png".into(), sha256: hash, kind: "image".into(),
         point: "preview:capture".into(), start: 0.0, end: 0.0, references: vec![],
-        state: json!({"renderer":PROJECT_CONFIG,"sourceSha256":target.sha256,"cameraSource":"automatic-bounds-v1","meshCount":4}),
+        state: json!({"renderer":PROJECT_CONFIG,"sourceSha256":target.sha256,"cameraSource":camera,"meshCount":4}),
     });
     let handle = f.runtime.store();
     handle.lock().unwrap().put("validationRun", &run.id, &run)?;
@@ -151,10 +156,10 @@ fn gltf_static_preview_v1_receipt_remains_viewable_without_acceptance() -> Resul
     let latest = object_scene_preview::latest(&f.runtime, &target)?;
     assert!(latest["integrityError"].is_null());
     assert_eq!(latest["projectConfig"], PROJECT_CONFIG);
-    assert_eq!(latest["run"]["runnerVersion"], "beaver-gltf-static-v1");
+    assert_eq!(latest["run"]["runnerVersion"], runner_version);
     assert_eq!(
         latest["run"]["evidence"][0]["state"]["cameraSource"],
-        "automatic-bounds-v1"
+        camera
     );
     let viewed = evidence::media_path(&f.runtime.files(), &run, "old-frame")?;
     assert_eq!(fs::read(viewed)?, fs::read(path)?);

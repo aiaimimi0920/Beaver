@@ -1,4 +1,4 @@
-use super::{verify_checkpoint_blob, verify_checkpoint_chain, Snapshot};
+use super::{verify_checkpoint_blob, verify_checkpoint_chain, CheckpointRead, Snapshot};
 use crate::files::Files;
 use anyhow::Result;
 use sha2::{Digest, Sha256};
@@ -38,12 +38,17 @@ fn shared_historical_checkpoints_hash_each_real_file_once_per_pass() -> Result<(
         .zip(checkpoints.iter());
     let mut hashed = BTreeSet::new();
     let mut bytes_hashed = 0;
-    let current = verify_checkpoint_chain(&baseline, chain, |hash| {
-        assert!(hashed.insert(hash.to_owned()), "hashed {hash} twice");
-        verify_checkpoint_blob(&files, hash)?;
-        bytes_hashed += fs::metadata(files.blob(hash)?)?.len();
-        Ok(())
-    })?;
+    let current = verify_checkpoint_chain(
+        &baseline,
+        chain,
+        CheckpointRead::IndependentForRecoveryAction,
+        |hash| {
+            assert!(hashed.insert(hash.to_owned()), "hashed {hash} twice");
+            verify_checkpoint_blob(&files, hash)?;
+            bytes_hashed += fs::metadata(files.blob(hash)?)?.len();
+            Ok(())
+        },
+    )?;
     assert_eq!(current, checkpoints.last().unwrap());
     let old_hashes: usize = checkpoints
         .iter()
@@ -63,6 +68,7 @@ fn shared_historical_checkpoints_hash_each_real_file_once_per_pass() -> Result<(
     let invalid_path = verify_checkpoint_chain(
         &baseline,
         [(&baseline, current), (current, &invalid)],
+        CheckpointRead::ReuseVerifiedBaselineForReadOnlyReport,
         |hash| verify_checkpoint_blob(&files, hash),
     );
     assert_eq!(
@@ -72,11 +78,47 @@ fn shared_historical_checkpoints_hash_each_real_file_once_per_pass() -> Result<(
     let broken_chain = verify_checkpoint_chain(
         &baseline,
         [(&baseline, current), (&baseline, current)],
+        CheckpointRead::ReuseVerifiedBaselineForReadOnlyReport,
         |hash| verify_checkpoint_blob(&files, hash),
     );
     assert_eq!(
         broken_chain.unwrap_err().to_string(),
         "OBJECT_RECOVERY_INPUT_MISMATCH"
     );
+    Ok(())
+}
+
+#[test]
+fn report_shares_a_verified_baseline_but_recovery_actions_recheck_it() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let files = Files::new(temp.path().into());
+    let mesh = blob(&files, &vec![0x3f; 4 * 1024 * 1024])?;
+    let change = blob(&files, b"new delta")?;
+    let baseline = Snapshot::from([("model.glb".into(), mesh.clone())]);
+    let mut output = baseline.clone();
+    output.insert("change.txt".into(), change.clone());
+
+    for (read, expected) in [
+        (
+            CheckpointRead::IndependentForRecoveryAction,
+            BTreeSet::from([change.as_str(), mesh.as_str()]),
+        ),
+        (
+            CheckpointRead::ReuseVerifiedBaselineForReadOnlyReport,
+            BTreeSet::from([change.as_str()]),
+        ),
+    ] {
+        verify_checkpoint_blob(&files, &mesh)?;
+        let mut reread = BTreeSet::new();
+        let result = verify_checkpoint_chain(&baseline, [(&baseline, &output)], read, |hash| {
+            reread.insert(hash.to_owned());
+            verify_checkpoint_blob(&files, hash)
+        })?;
+        assert_eq!(result, &output);
+        assert_eq!(
+            reread.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+            expected
+        );
+    }
     Ok(())
 }

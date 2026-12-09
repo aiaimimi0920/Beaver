@@ -12,6 +12,9 @@ use crate::{
 use anyhow::Result;
 use std::{fs, sync::atomic::AtomicBool};
 
+#[path = "object_recovery_read_only_report_tests.rs"]
+mod read_only_report;
+
 pub(super) fn frozen() -> Result<Fixture> {
     let f = fixture()?;
     let lease = start(&f)?;

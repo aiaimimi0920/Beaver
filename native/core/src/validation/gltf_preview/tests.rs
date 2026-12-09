@@ -173,6 +173,15 @@ pub(super) fn queue_version(
     model: &str,
     paths: &[&str],
 ) -> Result<(Run, object_scene_preview::Target)> {
+    queue_version_at(f, model, paths, "540p")
+}
+
+pub(super) fn queue_version_at(
+    f: &Fixture,
+    model: &str,
+    paths: &[&str],
+    resolution: &str,
+) -> Result<(Run, object_scene_preview::Target)> {
     let mut registration = f.request("register-model");
     registration.files = paths
         .iter()
@@ -203,7 +212,7 @@ pub(super) fn queue_version(
     let receipt = object_scene_preview::enqueue(
         &f.runtime,
         &json!({"projectId":target.project_id,
-        "requestId":"render-static","target":target}),
+        "requestId":"render-static","target":target,"resolution":resolution}),
     )?;
     let latest = object_scene_preview::latest(&f.runtime, &target)?;
     assert_eq!(latest["projectConfig"], PROJECT_CONFIG);

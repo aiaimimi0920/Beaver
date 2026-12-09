@@ -64,14 +64,21 @@ pub(crate) fn claim_next_runtimes(
     runtimes: &[TaskRuntime],
     parallel_limit: &ParallelLimit,
 ) -> Result<Vec<ClaimedTask>, String> {
-    claim_batch(runtimes, &[], parallel_limit).map(|(claimed, _)| claimed)
+    claim_batch(runtimes, &[], parallel_limit, false).map(|batch| batch.legacy)
+}
+
+pub(crate) struct ClaimBatch {
+    pub(crate) legacy: Vec<ClaimedTask>,
+    pub(crate) remaining: usize,
+    pub(crate) resume_slot: bool,
 }
 
 pub(crate) fn claim_batch(
     runtimes: &[TaskRuntime],
     active: &[ActiveSlot<'_>],
     parallel_limit: &ParallelLimit,
-) -> Result<(Vec<ClaimedTask>, usize), String> {
+    reserve_resume: bool,
+) -> Result<ClaimBatch, String> {
     let limit = parallel_limit()?.clamp(1, 6);
     let mut snapshots = Vec::new();
     let mut slots = occupancy::Usage::new(active);
@@ -144,7 +151,11 @@ pub(crate) fn claim_batch(
             }
         }
     }
-    let mut remaining = limit.saturating_sub(slots.used());
+    let free = limit.saturating_sub(slots.used());
+    // The next pending explicit resume arrived before this claim pass. Give
+    // it one genuinely free slot before offering the rest to the queued work.
+    let resume_slot = reserve_resume && free != 0;
+    let mut remaining = free - usize::from(resume_slot);
     let mut claimed = Vec::new();
     let mut claimed_ids = HashSet::new();
     for (runtime, tasks) in snapshots {
@@ -204,7 +215,11 @@ pub(crate) fn claim_batch(
             });
         }
     }
-    Ok((claimed, remaining))
+    Ok(ClaimBatch {
+        legacy: claimed,
+        remaining,
+        resume_slot,
+    })
 }
 
 fn reconcile_owned_snapshot(
