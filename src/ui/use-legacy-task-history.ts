@@ -1,0 +1,61 @@
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import type { Task, TaskEvent } from "../shared/types";
+import { call } from "./api";
+import {
+  LegacyTaskHistory,
+  taskHistoryIntervalMs,
+} from "./legacy-task-history";
+
+export function useLegacyTaskHistory(
+  task: Pick<Task, "id" | "status" | "updatedAt">,
+  showHistory: boolean,
+) {
+  const { id, status, updatedAt } = task;
+  const history = useMemo(
+    () => new LegacyTaskHistory(() => call<TaskEvent[]>("task.events", { id })),
+    [id],
+  );
+  const [visible, setVisible] = useState(
+    () => typeof document === "undefined" || !document.hidden,
+  );
+  const state = useSyncExternalStore(
+    history.subscribe,
+    history.getSnapshot,
+    history.getSnapshot,
+  );
+
+  useEffect(() => {
+    const visibilityChanged = () => setVisible(!document.hidden);
+    const reconnect = () => {
+      if (!document.hidden) void history.reconnect();
+    };
+    document.addEventListener("visibilitychange", visibilityChanged);
+    window.addEventListener("online", reconnect);
+    window.addEventListener("focus", reconnect);
+    return () => {
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      window.removeEventListener("online", reconnect);
+      window.removeEventListener("focus", reconnect);
+      history.close();
+    };
+  }, [history]);
+
+  const running = status === "running";
+  useEffect(() => {
+    void history.observe({
+      visible: visible && !document.hidden,
+      running,
+      showHistory,
+      revision: `${status}:${updatedAt}`,
+    });
+  }, [history, visible, running, status, updatedAt, showHistory]);
+  useEffect(() => {
+    if (!visible || !running) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void history.poll();
+    }, taskHistoryIntervalMs);
+    return () => window.clearInterval(timer);
+  }, [history, visible, running]);
+
+  return { ...state, visible, retry: history.retry };
+}

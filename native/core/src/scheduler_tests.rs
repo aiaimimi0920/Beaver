@@ -241,11 +241,9 @@ fn interrupt_queued_project_task_before_matching_host_duplicate() -> Result<()> 
 fn missing_task_does_not_select_a_runtime_for_session_cleanup() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let host = host_runtime(&temp.path().join("host"))?;
-    assert!(
-        crate::scheduler_runtime_ops::runtime_for_existing_task(&[host], "missing")
-            .map_err(anyhow::Error::msg)?
-            .is_none()
-    );
+    assert!(interrupt_task(&[host], "missing")
+        .map_err(anyhow::Error::msg)?
+        .is_none());
     Ok(())
 }
 

@@ -117,6 +117,16 @@ pub fn start(store: &mut Store, files: &Files, input: &Value) -> Result<Value> {
 }
 
 pub fn inspect(store: &Store, release: &Release) -> Result<Value> {
+    inspect_receipts(store, release, |_, _, _| {})
+}
+
+/// Share checked record identities with the read-only display path. This does
+/// not inspect, cache or approve any mutable on-disk artifact.
+pub(super) fn inspect_receipts(
+    store: &Store,
+    release: &Release,
+    mut passed_receipt: impl FnMut(&str, Run, Option<Run>),
+) -> Result<Value> {
     ensure!(
         release.scope_id == scope(release)?
             && release.snapshot_id == repository::digest(&release.snapshot)?,
@@ -127,20 +137,25 @@ pub fn inspect(store: &Store, release: &Release) -> Result<Value> {
     let mut code_count = 0;
     let mut seen_flows = BTreeSet::new();
     let mut green = !release.visual_required || release.missing.is_empty();
+    let mut engine_version = None::<String>;
+    let mut same_engine = true;
     for id in &release.run_ids {
         ensure!(unique.insert(id), "Duplicate release run");
         let run: Run = repository::get(store, "validationRun", id)?;
         ensure!(
-            run.project_id == release.project_id
+            run.id == *id
+                && run.project_id == release.project_id
                 && run.release_id.as_deref() == Some(&release.id)
                 && run.snapshot_id == release.snapshot_id
                 && run.snapshot == release.snapshot
                 && run.runner_version == super::RUNNER_VERSION,
             "Run does not belong to the frozen release candidate"
         );
-        let passed = if run.kind == "code" {
+        let version = engine_version.get_or_insert_with(|| run.engine_version.clone());
+        same_engine &= !version.is_empty() && *version == run.engine_version;
+        let (passed, baseline) = if run.kind == "code" {
             code_count += 1;
-            super::code::green(&run)
+            (super::code::green(&run), None)
         } else {
             let flow = run.flow.as_ref().context("Visual run has no flow")?;
             ensure!(
@@ -151,10 +166,13 @@ pub fn inspect(store: &Store, release: &Release) -> Result<Value> {
                         && f.definition == flow.definition),
                 "Unexpected visual scope"
             );
-            super::judgment::green(store, &run)?
+            super::judgment::green_and_baseline(store, &run)?
         };
         green &= passed;
         items.push(json!({"runId":id,"kind":run.kind,"flowId":run.flow.as_ref().map(|f| &f.id),"status":run.status,"phase":run.phase,"verdict":run.verdict,"passed":passed,"error":run.error}));
+        if passed {
+            passed_receipt(id, run, baseline);
+        }
     }
     ensure!(
         code_count == 1 && (!release.visual_required || seen_flows.len() == release.flows.len()),
@@ -163,15 +181,16 @@ pub fn inspect(store: &Store, release: &Release) -> Result<Value> {
     let mut result = serde_json::to_value(release)?;
     result.as_object_mut().unwrap().remove("snapshot");
     result["items"] = json!(items);
-    result["ready"] = json!(green);
-    if green {
-        result["ready"] = json!(engine_version(store, release).is_ok());
-    }
+    result["ready"] = json!(green && same_engine);
     Ok(result)
 }
 
 pub fn display(store: &Store, release: &Release) -> Result<Value> {
-    match inspect(store, release) {
+    display_result(release, inspect(store, release))
+}
+
+pub(super) fn display_result(release: &Release, inspected: Result<Value>) -> Result<Value> {
+    match inspected {
         Ok(value) => Ok(value),
         Err(error) => {
             let mut value = serde_json::to_value(release)?;

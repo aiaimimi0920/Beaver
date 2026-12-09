@@ -1,7 +1,7 @@
 use super::{
-    confirmation,
+    comparison, confirmation,
     model::{Release, Run},
-    release, repository, settings,
+    release, release_display, repository, settings,
     test_support::Fixture,
 };
 use anyhow::Result;
@@ -189,5 +189,65 @@ fn absent_flows_and_foreign_receipts_cannot_silently_reduce_release_scope() -> R
     wrong_engine.engine_version = "4.5.stable".into();
     fixture.save(&wrong_engine)?;
     assert_eq!(release::inspect(&fixture.store, &complete)?["ready"], false);
+    let key = &complete.run_ids[0];
+    let mut misbound: Run = repository::get(&fixture.store, "validationRun", key)?;
+    misbound.id = repository::id();
+    fixture.store.put("validationRun", key, &misbound)?;
+    assert!(release::inspect(&fixture.store, &complete).is_err());
+    assert_eq!(
+        release_display::prepare(&fixture.store, &complete)?.finish(&fixture.files)["ready"],
+        false
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_baseline_is_verified_again_between_prepared_release_results() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    let flow = fixture.flow()?;
+    let baseline = fixture.visual(&flow)?;
+    let ids = baseline
+        .evidence
+        .iter()
+        .map(|evidence| evidence.id.clone())
+        .collect::<Vec<_>>();
+    confirmation::confirm(
+        &fixture.files,
+        &mut fixture.store,
+        &baseline.id,
+        &baseline.snapshot_id,
+        &ids,
+        "approve-shared-baseline",
+        "ui",
+    )?;
+    for key in ["candidate-a", "candidate-b"] {
+        let release = start(&mut fixture, key)?;
+        let mut code: Run = repository::get(&fixture.store, "validationRun", &release.run_ids[0])?;
+        fixture.passing_code(&mut code)?;
+        let mut visual: Run =
+            repository::get(&fixture.store, "validationRun", &release.run_ids[1])?;
+        fixture.complete_visual(&mut visual)?;
+        comparison::compare(&fixture.files, &fixture.store, &mut visual)?;
+        assert_eq!(visual.verdict, "autoPassed");
+        fixture.save(&visual)?;
+    }
+
+    let mut listed = release_display::list(&fixture.store, "p")?.into_iter();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed.next().unwrap().finish(&fixture.files)["ready"], true);
+    let path = repository::run_dir(&fixture.files, &baseline.id)?.join(&baseline.evidence[0].file);
+    fs::remove_file(path)?;
+
+    // Both releases were already prepared and use the exact same baseline
+    // record. The second release must still see that the file has gone away.
+    let next = listed.next().unwrap().finish(&fixture.files);
+    assert_eq!(next["ready"], false);
+    assert!(next["integrityError"]
+        .as_str()
+        .unwrap()
+        .contains("Evidence is missing or has changed"));
+    assert!(release_display::list(&fixture.store, "p")?
+        .into_iter()
+        .all(|prepared| prepared.finish(&fixture.files)["ready"] == false));
     Ok(())
 }

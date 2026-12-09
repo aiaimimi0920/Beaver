@@ -2,7 +2,7 @@
 use crate::{
     asset_tool::{error_result, text_result},
     object_task_planning::RoundKey,
-    object_task_planning_launch::{restrictions, Launch, INSTRUCTIONS},
+    object_task_planning_launch::{restrictions, ContextText, Launch, INSTRUCTIONS},
     object_task_planning_round::{self as round, Questions},
     project_runtime::ProjectRuntime,
     rpc::{Event, Rpc},
@@ -87,7 +87,7 @@ async fn conversation(
     rpc: &Rpc,
     events: &mut broadcast::Receiver<Event>,
     params: Value,
-    context: Value,
+    context: ContextText,
     notify: &Notify,
 ) -> Result<(), String> {
     handshake(rpc.initialize(), rpc, events).await?;
@@ -95,9 +95,9 @@ async fn conversation(
     let thread = identifier(&thread, "thread")?;
     round::bind(runtime, key, &thread, None).map_err(|error| error.to_string())?;
     notify(&key.project_id);
-    let turn = handshake(rpc.request("turn/start", json!({
-        "threadId":thread,"input":[{"type":"text","text":context.to_string(),"text_elements":[]}]
-    })), rpc, events).await?;
+    let mut params = json!({"threadId":thread,"input":[{"type":"text","text_elements":[]}]});
+    params["input"][0]["text"] = Value::String(context.into_text());
+    let turn = handshake(rpc.request("turn/start", params), rpc, events).await?;
     let turn = identifier(&turn, "turn")?;
     round::bind(runtime, key, &thread, Some(&turn)).map_err(|error| error.to_string())?;
     notify(&key.project_id);

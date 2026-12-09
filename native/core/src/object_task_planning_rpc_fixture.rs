@@ -1,4 +1,7 @@
-use crate::{object_task_planning_fixture as fixture, object_task_planning_launch::Launch};
+use crate::{
+    object_task_planning_fixture as fixture,
+    object_task_planning_launch::{ContextText, Launch},
+};
 use anyhow::Result;
 use fs2::FileExt;
 use serde_json::{json, Value};
@@ -30,7 +33,7 @@ pub(crate) fn launch(root: &Path, mode: &str, context: Value) -> Result<Launch> 
         command,
         cwd: scratch.path().into(),
         model: "test-model".into(),
-        context,
+        context: ContextText::from_json(context)?,
         ask_tool: json!({"name":"beaver_ask_user"}),
         proposal_tool: json!({"name":"beaver_propose_object_tasks"}),
         secrets: vec!["test-provider-secret".into()],

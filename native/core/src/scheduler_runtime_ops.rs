@@ -309,18 +309,14 @@ fn prepare_claims(
     })
 }
 
-fn interrupt_queued(
-    store: &mut Store,
-    id: Option<&str>,
-    blocked_projects: &HashSet<String>,
-) -> Result<(), String> {
+fn interrupt_queued(store: &Store, blocked_projects: &HashSet<String>) -> Result<(), String> {
     let tasks: Vec<Value> = store.list("task").map_err(|error| error.to_string())?;
     for mut task in tasks {
         let task_id = task["id"].as_str().ok_or("任务标识无效")?.to_string();
         let blocked = task["projectId"]
             .as_str()
             .is_some_and(|project_id| blocked_projects.contains(project_id));
-        if !blocked && task["status"] == "queued" && id.is_none_or(|expected| expected == task_id) {
+        if !blocked && task["status"] == "queued" {
             task["status"] = json!("interrupted");
             store
                 .put("task", &task_id, &task)
@@ -330,7 +326,7 @@ fn interrupt_queued(
     Ok(())
 }
 
-pub(crate) fn runtime_for_existing_task(
+pub(crate) fn interrupt_task(
     runtimes: &[TaskRuntime],
     id: &str,
 ) -> Result<Option<TaskRuntime>, String> {
@@ -341,55 +337,42 @@ pub(crate) fn runtime_for_existing_task(
             RuntimeOwner::Host => None,
         })
         .collect::<HashSet<_>>();
-    for runtime in runtimes
+    // Keep project runtimes authoritative over any matching host copy. Read
+    // and interrupt the same keyed record under one lock, without scanning history.
+    let projects = runtimes
         .iter()
-        .filter(|runtime| matches!(runtime.owner(), RuntimeOwner::Project(_)))
-    {
-        let store = runtime.store();
-        let found = store
-            .lock()
-            .map_err(|_| "数据库锁不可用".to_string())?
+        .filter(|runtime| matches!(runtime.owner(), RuntimeOwner::Project(_)));
+    let hosts = runtimes
+        .iter()
+        .filter(|runtime| matches!(runtime.owner(), RuntimeOwner::Host));
+    for runtime in projects.chain(hosts) {
+        let handle = runtime.store();
+        let store = handle.lock().map_err(|_| "数据库锁不可用".to_string())?;
+        let Some(mut task) = store
             .get::<Value>("task", id)
             .map_err(|error| error.to_string())?
-            .is_some();
-        if found {
-            return Ok(Some(runtime.clone()));
-        }
-    }
-    for runtime in runtimes
-        .iter()
-        .filter(|runtime| matches!(runtime.owner(), RuntimeOwner::Host))
-    {
-        let store = runtime.store();
-        let task = store
-            .lock()
-            .map_err(|_| "数据库锁不可用".to_string())?
-            .get::<Value>("task", id)
-            .map_err(|error| error.to_string())?;
-        if let Some(task) = task {
-            if task["projectId"]
+        else {
+            continue;
+        };
+        if matches!(runtime.owner(), RuntimeOwner::Host)
+            && task["projectId"]
                 .as_str()
                 .is_some_and(|project_id| project_ids.contains(project_id))
-            {
-                continue;
-            }
-            return Ok(Some(runtime.clone()));
+        {
+            continue;
         }
+        if task["id"].as_str() != Some(id) {
+            return Err("任务标识不匹配".into());
+        }
+        if task["status"] == "queued" {
+            task["status"] = json!("interrupted");
+            store
+                .put("task", id, &task)
+                .map_err(|error| error.to_string())?;
+        }
+        return Ok(Some(runtime.clone()));
     }
     Ok(None)
-}
-
-pub(crate) fn interrupt_task(
-    runtimes: &[TaskRuntime],
-    id: &str,
-) -> Result<Option<TaskRuntime>, String> {
-    let Some(runtime) = runtime_for_existing_task(runtimes, id)? else {
-        return Ok(None);
-    };
-    let store = runtime.store();
-    let mut store = store.lock().map_err(|_| "数据库锁不可用".to_string())?;
-    interrupt_queued(&mut store, Some(id), &HashSet::new())?;
-    Ok(Some(runtime))
 }
 
 pub(crate) fn interrupt_all(runtimes: &[TaskRuntime]) -> Result<(), String> {
@@ -403,13 +386,13 @@ pub(crate) fn interrupt_all(runtimes: &[TaskRuntime]) -> Result<(), String> {
     let empty_projects = HashSet::new();
     for runtime in runtimes {
         let store = runtime.store();
-        let mut store = store.lock().map_err(|_| "数据库锁不可用".to_string())?;
+        let store = store.lock().map_err(|_| "数据库锁不可用".to_string())?;
         let blocked_projects = if matches!(runtime.owner(), RuntimeOwner::Host) {
             &project_ids
         } else {
             &empty_projects
         };
-        interrupt_queued(&mut store, None, blocked_projects)?;
+        interrupt_queued(&store, blocked_projects)?;
     }
     Ok(())
 }
@@ -431,3 +414,7 @@ mod claim_revalidation_tests;
 #[cfg(test)]
 #[path = "scheduler_registration_gate_tests.rs"]
 mod registration_gate_tests;
+
+#[cfg(test)]
+#[path = "scheduler_interrupt_tests.rs"]
+mod interrupt_tests;

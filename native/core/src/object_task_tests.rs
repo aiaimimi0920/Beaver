@@ -66,6 +66,8 @@ mod object_publication;
 mod object_publication_deferred;
 #[path = "object_publication_followup_tests.rs"]
 mod object_publication_followup;
+#[path = "object_publication_glb_tests.rs"]
+mod object_publication_glb;
 #[path = "object_publication_gltf_tests.rs"]
 mod object_publication_gltf;
 #[path = "object_publication_policy_tests.rs"]

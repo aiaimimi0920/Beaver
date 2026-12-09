@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
-import type { Task, TaskEvent } from "../shared/types";
+import type { Task } from "../shared/types";
 import { directions, taskDirection, taskAttention } from "../shared/task-board";
 import { TaskResources } from "./TaskResources";
 import { call, statusNames, type Run } from "./api";
@@ -8,9 +8,11 @@ import { PagedText } from "./PagedText";
 import { PagedEditor } from "./PagedEditor";
 import {
   conversationText,
-  executionStatus,
   submitContinuation,
 } from "../shared/task-conversation";
+import { TaskConversationHealth } from "./TaskConversationHealth";
+import { tabReadsTaskHistory } from "./legacy-task-history";
+import { useLegacyTaskHistory } from "./use-legacy-task-history";
 import { formatTaskBrief } from "../shared/task-brief";
 import "./task-conversation.css";
 import {
@@ -54,8 +56,7 @@ export function TaskConversation({
   });
   const lastPending = useRef(draft.pendingId);
   const [tab, setTab] = useState("对话");
-  const [events, setEvents] = useState<TaskEvent[]>([]);
-  const [error, setError] = useState("");
+  const [draftError, setDraftError] = useState("");
   const [text, setText] = useState(draft.text);
   const [busy, setBusy] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>(draft.answers);
@@ -70,34 +71,9 @@ export function TaskConversation({
   const pending = task.clarifications?.find((item) => !item.answers);
   const question =
     pending?.questions[Math.min(questionIndex, pending.questions.length - 1)];
-  useEffect(() => {
-    let live = true;
-    let fetching = false;
-    const refreshEvents = () => {
-      if (fetching) return;
-      fetching = true;
-      void call<TaskEvent[]>("task.events", { id: task.id })
-        .then((value) => {
-          if (live) {
-            setEvents(value);
-            setError("");
-          }
-        })
-        .catch(() => {
-          if (live) setError("对话记录读取失败，请重新进入任务。");
-        })
-        .finally(() => {
-          fetching = false;
-        });
-    };
-    refreshEvents();
-    const timer =
-      task.status === "running" ? setInterval(refreshEvents, 1500) : undefined;
-    return () => {
-      live = false;
-      clearInterval(timer);
-    };
-  }, [task.id, task.updatedAt, task.status]);
+  const showHistory = tabReadsTaskHistory(tab, !!pending);
+  const history = useLegacyTaskHistory(task, showHistory);
+  const { events } = history;
   useEffect(() => {
     if (lastPending.current !== pending?.id) {
       setAnswers({});
@@ -117,14 +93,23 @@ export function TaskConversation({
           pendingId: pending?.id,
         }),
       );
+      setDraftError("");
     } catch {
-      setError("草稿缓存失败，请先提交或复制内容再离开。");
+      setDraftError("草稿缓存失败，请先提交或复制内容再离开。");
     }
   }, [draftKey, text, answers, autoIds, pending?.id]);
   const terminal = ["completed", "rolledBack", "conflict"].includes(
     task.status,
   );
-  const conversation = conversationText(events, task.report);
+  const historyText = useMemo(() => {
+    if (!showHistory) return "";
+    if (tab === "执行记录")
+      return events
+        .filter((e) => !["user", "assistant"].includes(e.kind))
+        .map((e) => `${e.time} · ${e.kind}\n${e.text}`)
+        .join("\n\n");
+    return conversationText(events, task.report);
+  }, [showHistory, tab, events, task.report]);
   const content =
     tab === "决策记录"
       ? (task.clarifications ?? [])
@@ -136,13 +121,10 @@ export function TaskConversation({
           )
           .join("\n\n") || "暂无自动决策记录"
       : tab === "执行记录"
-        ? events
-            .filter((e) => !["user", "assistant"].includes(e.kind))
-            .map((e) => `${e.time} · ${e.kind}\n${e.text}`)
-            .join("\n\n")
+        ? historyText
         : tab === "要求"
           ? `${task.prompt}\n\n${formatTaskBrief(task)}\n\n${task.references.map((r) => `${r.path} · ${r.note}`).join("\n")}`
-          : `${error || task.error || ""}\n${conversation || task.prompt}`;
+          : `${draftError || task.error || ""}\n${historyText || task.prompt}`;
   const label = delegating
     ? "委派子任务"
     : pending
@@ -257,10 +239,15 @@ export function TaskConversation({
         <span role="status">
           {task.status === "waitingChildren" &&
             `${children.filter((t) => t.accepted).length} / ${children.length} 个子任务已审批；打开子任务查看进度。`}
-          {task.status === "running"
-            ? executionStatus(events, Date.now(), Date.parse(task.updatedAt)) ||
-              "正在准备执行 · 等待期间不会自动重放操作"
-            : "AI 任务完成与用户认可不代表导出验收通过"}
+          {task.status === "running" ? (
+            <TaskConversationHealth
+              events={events}
+              updatedAt={task.updatedAt}
+              visible={history.visible}
+            />
+          ) : (
+            "AI 任务完成与用户认可不代表导出验收通过"
+          )}
           {task.delivery
             ? `；最近导出快照：${task.delivery.status === "verified" ? "包完整性通过，运行/玩法未验收" : "验证失败"}（${task.delivery.checkedAt}，当前工程改动需重新导出）`
             : "；尚无标准导出验证记录"}
@@ -281,6 +268,12 @@ export function TaskConversation({
           {autonomyLabel(task.effectiveAskRatio ?? task.askRatio ?? 100)}
         </span>
       </div>
+      {showHistory && history.failed && (
+        <p role="alert">
+          无法读取最新任务记录。{" "}
+          <button onClick={() => void history.retry()}>重试读取记录</button>
+        </p>
+      )}
       <TaskConversationTabs
         task={task}
         run={run}

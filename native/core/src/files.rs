@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::{self, File, Metadata},
+    fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
     sync::Arc,
@@ -15,8 +15,12 @@ mod blob_io;
 mod capture;
 #[path = "files_diff.rs"]
 mod diff;
+#[path = "files_paths.rs"]
+mod paths;
 #[path = "files_task_paths.rs"]
 mod task_paths;
+pub(crate) use paths::{excluded_snapshot_name, linked};
+pub use paths::{list_files, safe_path};
 
 pub type Snapshot = BTreeMap<String, String>;
 
@@ -27,94 +31,6 @@ pub struct Change {
     pub before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
-}
-
-pub(crate) fn linked(metadata: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
-
-pub fn safe_path(root: &Path, relative: &str) -> Result<PathBuf> {
-    if relative.is_empty()
-        || relative.contains(['\\', ':', '\0'])
-        || relative
-            .split('/')
-            .any(|s| s.is_empty() || s == "." || s == "..")
-    {
-        bail!("非法项目相对路径");
-    }
-    let mut current = fs::canonicalize(root)?;
-    for component in relative.split('/') {
-        current.push(component);
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) if linked(&metadata) => bail!("不允许通过符号链接或目录联接访问项目文件"),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(current)
-}
-
-pub(crate) fn excluded_snapshot_name(name: &str) -> bool {
-    [
-        ".git",
-        ".godot",
-        ".beaver",
-        ".beaver-context",
-        "node_modules",
-        "target",
-        "release",
-        "exports",
-    ]
-    .contains(&name)
-        || name.starts_with(".beaver-write-")
-}
-
-pub fn list_files(root: &Path) -> Result<Vec<String>> {
-    fn visit(root: &Path, relative: &str, output: &mut Vec<String>) -> Result<()> {
-        let directory = if relative.is_empty() {
-            fs::canonicalize(root)?
-        } else {
-            safe_path(root, relative)?
-        };
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| anyhow::anyhow!("文件名不是有效 UTF-8"))?;
-            if excluded_snapshot_name(&name) {
-                continue;
-            }
-            let file = if relative.is_empty() {
-                name
-            } else {
-                format!("{relative}/{name}")
-            };
-            let metadata = fs::symlink_metadata(safe_path(root, &file)?)?;
-            if linked(&metadata) {
-                bail!("项目含符号链接，无法创建任务副本：{file}");
-            }
-            if metadata.is_dir() {
-                visit(root, &file, output)?;
-            } else if metadata.is_file() {
-                output.push(file);
-            }
-        }
-        Ok(())
-    }
-    let mut files = Vec::new();
-    visit(root, "", &mut files)?;
-    files.sort();
-    Ok(files)
 }
 
 pub fn file_hash(path: &Path) -> Result<Option<String>> {

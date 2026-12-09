@@ -180,3 +180,43 @@ async fn prepared_prompt_cannot_spawn_after_its_round_is_replaced() -> Result<()
     assert_eq!(prompt["decisions"][0]["answer"], "Owner's newest decision");
     Ok(())
 }
+
+#[tokio::test]
+async fn turn_start_sends_the_exact_checked_prompt_with_multilingual_evidence() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut input = fixture::input();
+    input.goal = "保持角色轮廓，不改 \"发型\"。\nOnly adjust the face.".into();
+    input.acceptance = "对比五个角度；参考贴图保持不变。".into();
+    let started = planning::start(&f.runtime, &input)?.session;
+    let key = RoundKey::from(&started);
+    let mut prompt = round::context(&f.runtime, &key)?;
+    prompt["project"]["objects"] = json!([{
+        "id": "face",
+        "versions": [{"versionId":"v1","manifest":{
+            "status":"accepted","files":[{"path":"角色/面部.blend",
+            "sha256":"a".repeat(64),"role":"source","bytes":1234}]
+        }}]
+    }]);
+    prompt["decisions"] = json!([{"id":"owner1","source":"user",
+        "question":{"id":"side","question":"Which side?"},
+        "answer":"只修左眼，保留原始材质。"
+    }]);
+    let expected = prompt.to_string();
+    let output = tempfile::tempdir()?;
+    let launch = fake::launch(output.path(), "proposal", prompt)?;
+    let (_stop, receiver) = watch::channel(false);
+    run(&f.runtime, &key, launch, receiver, &fake::notify())
+        .await
+        .map_err(anyhow::Error::msg)?;
+    fake::assert_closed(output.path())?;
+    let transcript = fake::transcript(output.path())?;
+    let turn = transcript
+        .iter()
+        .find(|frame| frame["method"] == "turn/start")
+        .unwrap();
+    assert_eq!(
+        turn["params"]["input"],
+        json!([{"type":"text","text":expected,"text_elements":[]}])
+    );
+    Ok(())
+}

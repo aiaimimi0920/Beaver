@@ -25,11 +25,31 @@ pub const INSTRUCTIONS: &str = concat!(
     "Do not claim that a proposal is committed or executed. The user must explicitly adopt and then commit it. Never replace or reinterpret a recorded user answer silently. Use the user's language.",
 );
 
+const MAX_CONTEXT_BYTES: usize = 512 * 1024;
+
+/// The exact UTF-8 prompt checked at launch admission and sent to the model.
+pub struct ContextText(String);
+
+impl ContextText {
+    pub fn from_json(context: Value) -> Result<Self> {
+        let text = serde_json::to_string(&context)?;
+        ensure!(
+            text.len() <= MAX_CONTEXT_BYTES,
+            "OBJECT_PLANNING_CONTEXT_LIMIT"
+        );
+        Ok(Self(text))
+    }
+
+    pub(crate) fn into_text(self) -> String {
+        self.0
+    }
+}
+
 pub struct Launch {
     pub command: Command,
     pub cwd: PathBuf,
     pub model: String,
-    pub context: Value,
+    pub context: ContextText,
     pub ask_tool: Value,
     pub proposal_tool: Value,
     pub secrets: Vec<String>,
@@ -46,10 +66,7 @@ pub fn prepare(
     proposal_tool: Value,
     inherited: BTreeMap<OsString, OsString>,
 ) -> Result<Launch> {
-    ensure!(
-        serde_json::to_vec(&context)?.len() <= 512 * 1024,
-        "OBJECT_PLANNING_CONTEXT_LIMIT"
-    );
+    let context = ContextText::from_json(context)?;
     let prepared = codex_read_only::prepare(settings, codex, INSTRUCTIONS, inherited)?;
     Ok(Launch {
         command: prepared.command,
@@ -62,4 +79,27 @@ pub fn prepare(
         timeout: Duration::from_secs(300),
         scratch: Some(prepared.scratch),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn checked_text_enforces_the_exact_utf8_json_byte_boundary() -> Result<()> {
+        let mut context = json!({"goal":"","evidence":{"notes":"Some \"quoted\" evidence\n中文"}});
+        let room = MAX_CONTEXT_BYTES - serde_json::to_vec(&context)?.len();
+        let goal = "界".repeat(room / "界".len()) + &"x".repeat(room % "界".len());
+        context["goal"] = json!(goal);
+        let exact = ContextText::from_json(context.clone())?.into_text();
+        assert_eq!(exact.len(), MAX_CONTEXT_BYTES);
+        assert_eq!(exact.as_bytes(), serde_json::to_vec(&context)?);
+        context["goal"] = json!(goal + "x");
+        assert_eq!(
+            ContextText::from_json(context).err().unwrap().to_string(),
+            "OBJECT_PLANNING_CONTEXT_LIMIT"
+        );
+        Ok(())
+    }
 }

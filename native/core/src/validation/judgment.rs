@@ -43,22 +43,29 @@ pub fn baseline_valid(baseline: &Baseline, previous: &Run) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn green(store: &Store, run: &Run) -> Result<bool> {
+    Ok(green_and_baseline(store, run)?.0)
+}
+
+/// Return the exact baseline record used for the stored judgment, not a second
+/// lookup. Its files still require verification outside the database lock.
+pub(super) fn green_and_baseline(store: &Store, run: &Run) -> Result<(bool, Option<Run>)> {
     if run.kind != "visual"
         || run.status != "completed"
         || run.error.is_some()
         || run.evidence.is_empty()
     {
-        return Ok(false);
+        return Ok((false, None));
     }
     if run.verdict == "userPassed" {
-        return Ok(human_complete(run));
+        return Ok((human_complete(run), None));
     }
     if run.verdict != "autoPassed" {
-        return Ok(false);
+        return Ok((false, None));
     }
     let Some(id) = run.baseline_id.as_deref() else {
-        return Ok(false);
+        return Ok((false, None));
     };
     let baseline: Baseline = repository::get(store, "validationBaseline", id)?;
     let previous: Run = repository::get(store, "validationRun", &baseline.run_id)?;
@@ -70,11 +77,11 @@ pub fn green(store: &Store, run: &Run) -> Result<bool> {
         || previous.engine_version != run.engine_version
         || previous.runner_version != run.runner_version
     {
-        return Ok(false);
+        return Ok((false, None));
     }
     let digest = repository::digest(&run.evidence)?;
     let previous_digest = repository::digest(&previous.evidence)?;
-    Ok(run.judgments.last().is_some_and(|j| {
+    let passed = run.judgments.last().is_some_and(|j| {
         j["source"] == "automatic"
             && j["method"] == METHOD
             && j["verdict"] == "autoPassed"
@@ -88,5 +95,6 @@ pub fn green(store: &Store, run: &Run) -> Result<bool> {
             && j["findings"].as_array().is_some_and(|items| {
                 items.len() == run.evidence.len() && items.iter().all(|f| f["passed"] == true)
             })
-    }))
+    });
+    Ok((passed, passed.then_some(previous)))
 }

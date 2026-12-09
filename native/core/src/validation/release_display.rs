@@ -1,42 +1,29 @@
 use super::{
     model::{Release, Run},
-    repository,
+    release,
 };
 use crate::{files::Files, store::Store};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::{json, Value};
 
-/// Clone durable records under the store lock, then hash their files outside it.
+/// Move the checked records out of the store lock. Every finish still reads
+/// the actual artifact files, including baselines shared by several releases.
 pub struct Prepared {
     value: Value,
-    checks: Vec<(String, Result<(Run, Option<Run>)>)>,
+    checks: Vec<(String, Run, Option<Run>)>,
 }
 
 pub fn prepare(store: &Store, release: &Release) -> Result<Prepared> {
-    let value = super::release::display(store, release)?;
-    let checks = value["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|item| item["passed"] == true)
-        .filter_map(|item| item["runId"].as_str())
-        .map(|id| {
-            let check = (|| {
-                let run: Run = repository::get(store, "validationRun", id)?;
-                let baseline = if run.kind == "visual" && run.verdict == "autoPassed" {
-                    Some(
-                        super::comparison::baseline_run(store, &run)?
-                            .context("Comparison baseline missing")?
-                            .1,
-                    )
-                } else {
-                    None
-                };
-                Ok((run, baseline))
-            })();
-            (id.into(), check)
-        })
-        .collect();
+    let mut checks = vec![];
+    let inspected = release::inspect_receipts(store, release, |id, run, baseline| {
+        checks.push((id.into(), run, baseline));
+    });
+    if inspected.is_err() {
+        // A later mismatched record invalidates the whole release, not just
+        // the failing item. Do not retain earlier partially checked records.
+        checks.clear();
+    }
+    let value = release::display_result(release, inspected)?;
     Ok(Prepared { value, checks })
 }
 
@@ -53,17 +40,15 @@ pub fn list(store: &Store, project: &str) -> Result<Vec<Prepared>> {
 
 impl Prepared {
     pub fn finish(mut self, files: &Files) -> Value {
-        for (id, check) in self.checks {
-            let integrity = check.and_then(|(run, baseline)| {
-                if run.kind == "code" {
-                    super::code::validate(files, &run)?;
-                } else {
-                    super::evidence::validate(files, &run)?;
-                }
-                if let Some(previous) = baseline {
-                    super::evidence::validate(files, &previous)?;
-                }
-                Ok(())
+        for (id, run, baseline) in self.checks {
+            let current = if run.kind == "code" {
+                super::code::validate(files, &run)
+            } else {
+                super::evidence::validate(files, &run)
+            };
+            let integrity = current.and_then(|()| match &baseline {
+                Some(previous) => super::evidence::validate(files, previous),
+                None => Ok(()),
             });
             if let Err(error) = integrity {
                 self.value["ready"] = json!(false);
