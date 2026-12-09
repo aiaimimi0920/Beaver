@@ -2,6 +2,7 @@ use super::{
     super::{
         live_preview::{Camera, View},
         live_preview_monitor::verified_540p_sequence,
+        runner,
         service::{Service, Tools},
         test_support::Fixture,
     },
@@ -13,7 +14,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    sync::{Arc, Mutex},
+    path::Path,
+    sync::{atomic::AtomicBool, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -136,10 +138,23 @@ fn live_preview_real_deduplicates_verified_540p_frames_only() -> Result<()> {
     flow.definition.entry = SCENE.into();
     flow.definition.config.width = 960;
     flow.definition.config.height = 540;
-    // Keep the source envelope synthetic. Rendering, monitor ACKs, camera
-    // changes, and the save below all go through the real live route.
-    let mut run = fixture.visual(&flow)?;
+    flow.definition.steps = serde_json::from_value(json!([{"id":"preview","kind":"capture"}]))?;
+    let mut run = fixture.run(Some(flow))?;
     run.kind = "objectPreview".into();
+    // Opening the live route authenticates the source capture dimensions too.
+    runner::execute(
+        &fixture.files,
+        Path::new(&engine),
+        None,
+        &mut run,
+        &AtomicBool::new(false),
+        |_| {},
+    );
+    ensure!(
+        run.status == "completed",
+        "Source capture failed: {:?}",
+        run.error
+    );
     fixture.save(&run)?;
     fixture.store.put(
         "objectScenePreviewSource",
