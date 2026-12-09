@@ -9,17 +9,41 @@ import {
   type PreviewResolution,
 } from "./object-scene-preview";
 
-export function ObjectScenePreview({ target }: { target: SceneTarget }) {
+export function ObjectScenePreview({
+  target,
+  visible = true,
+}: {
+  target: SceneTarget;
+  visible?: boolean;
+}) {
   if (!scenePreviewKind(target.path)) return null;
-  return <FrozenPreview key={JSON.stringify(target)} target={target} />;
+  return (
+    <FrozenPreview
+      key={JSON.stringify(target)}
+      target={target}
+      visible={visible}
+    />
+  );
 }
 
-function FrozenPreview({ target }: { target: SceneTarget }) {
+function FrozenPreview({
+  target,
+  visible,
+}: {
+  target: SceneTarget;
+  visible: boolean;
+}) {
   const [session] = useState(() => new Session(target, call));
-  return <ObjectScenePreviewContent session={session} />;
+  return <ObjectScenePreviewContent session={session} visible={visible} />;
 }
 
-export function ObjectScenePreviewContent({ session }: { session: Session }) {
+export function ObjectScenePreviewContent({
+  session,
+  visible = true,
+}: {
+  session: Session;
+  visible?: boolean;
+}) {
   const { target, kind } = session;
   const blender = kind === "blender";
   const staticModel = kind === "static-model";
@@ -34,24 +58,23 @@ export function ObjectScenePreviewContent({ session }: { session: Session }) {
   const activeRun = state.result?.run;
   const active =
     !!activeRun && ["queued", "running"].includes(activeRun.status);
+  useEffect(() => () => session.close(), [session]);
   useEffect(() => {
-    void session.refresh();
+    if (!visible) return;
+    void session.refreshIfIdle();
     const refresh = () => {
-      if (!document.hidden) void session.refresh();
+      if (!document.hidden) void session.refreshIfIdle();
     };
     document.addEventListener("visibilitychange", refresh);
-    return () => {
-      document.removeEventListener("visibilitychange", refresh);
-      session.close();
-    };
-  }, [session]);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, [session, visible]);
   useEffect(() => {
-    if (!active) return;
+    if (!active || !visible) return;
     const timer = setInterval(() => {
-      if (!document.hidden) void session.refresh();
+      if (!document.hidden) void session.refreshIfIdle();
     }, 1000);
     return () => clearInterval(timer);
-  }, [active, session]);
+  }, [active, session, visible]);
   // Avoid displaying an earlier image while the model's current evidence is unreadable.
   const result = staticModel && state.error ? null : state.result;
   const run = result?.run;
@@ -131,6 +154,7 @@ export function ObjectScenePreviewContent({ session }: { session: Session }) {
             runId={run.id}
             snapshotId={run.snapshotId}
             engine={engine}
+            visible={visible}
             onSaved={() => setSavedRevision((value) => value + 1)}
             onClose={() => setInteractive(false)}
           />

@@ -80,6 +80,29 @@ test("successful render refreshes after an older in-flight read", async () => {
   assert.match(session.getSnapshot().error, /fresh read reached/);
   session.close();
 });
+
+test("passive status checks do not queue a read after the pane is hidden", async () => {
+  let finish: (value: unknown) => void = () => {};
+  let reads = 0;
+  const session = new ObjectScenePreview(target, async (method) => {
+    assert.equal(method, "object.scenePreview.get");
+    if (++reads > 1) return null;
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  });
+  const pending = session.refreshIfIdle();
+  await session.refreshIfIdle();
+  await session.refreshIfIdle();
+  finish(null);
+  await pending;
+  assert.equal(reads, 1);
+
+  await session.refreshIfIdle();
+  assert.equal(reads, 2, "opening the pane again can refresh its status");
+  session.close();
+});
+
 test("attempt capture uses its own API and rejects another checkpoint result", async () => {
   const attempt: SceneTarget = {
     projectId: "p",

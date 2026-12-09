@@ -158,10 +158,15 @@ export class ObjectScenePreview {
         throw new Error("静态模型预览图像摘要无效");
     }
   }
-  refresh = async () => {
+  refresh = () => this.read(true);
+
+  // A passive poll must not leave a queued read after its view is hidden.
+  refreshIfIdle = () => this.read(false);
+
+  private async read(queueIfReading: boolean) {
     if (this.closed || this.state.busy || !this.canRequest()) return;
     if (this.reading) {
-      this.refreshAgain = true;
+      if (queueIfReading) this.refreshAgain = true;
       return;
     }
     this.reading = true;
@@ -186,7 +191,7 @@ export class ObjectScenePreview {
         void this.refresh();
       }
     }
-  };
+  }
   setResolution = (resolution: PreviewResolution) => {
     if (
       this.closed ||

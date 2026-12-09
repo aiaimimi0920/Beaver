@@ -1,18 +1,62 @@
-import { useId } from "react";
+import { memo, useId } from "react";
 import type { AssetAnnotation, AssetPick } from "../../shared/asset-task";
+
+interface Coordinates {
+  width: number;
+  height: number;
+  arrowId: string;
+}
+
+const AnnotationShape = memo(function AnnotationShape({
+  mark,
+  width,
+  height,
+  arrowId,
+}: Coordinates & { mark: AssetAnnotation }) {
+  const [a, b] = mark.points;
+  if (!a || !b) return null;
+  return mark.kind === "box" ? (
+    <rect
+      x={Math.min(a[0], b[0]) * width}
+      y={Math.min(a[1], b[1]) * height}
+      width={Math.abs(a[0] - b[0]) * width}
+      height={Math.abs(a[1] - b[1]) * height}
+    />
+  ) : (
+    <polyline
+      points={mark.points
+        .map(([x, y]) => `${x * width},${y * height}`)
+        .join(" ")}
+      markerEnd={mark.kind === "arrow" ? `url(#${arrowId})` : undefined}
+    />
+  );
+});
+
+// The editor replaces committed arrays and marks instead of mutating them.
+const CommittedAnnotations = memo(function CommittedAnnotations({
+  annotations,
+  ...coordinates
+}: Coordinates & { annotations: readonly AssetAnnotation[] }) {
+  return annotations.map((mark, index) => (
+    <AnnotationShape key={index} mark={mark} {...coordinates} />
+  ));
+});
 
 export function AnnotationOverlay({
   width,
   height,
   annotations,
+  drawing,
   pick,
 }: {
   width: number;
   height: number;
-  annotations: AssetAnnotation[];
+  annotations: readonly AssetAnnotation[];
+  drawing?: AssetAnnotation | null;
   pick?: AssetPick | null;
 }) {
   const arrowId = useId().replace(/:/g, "");
+  const coordinates = { width, height, arrowId };
   return (
     <svg
       className="asset-annotation-overlay"
@@ -38,27 +82,8 @@ export function AnnotationOverlay({
         strokeLinejoin="round"
         strokeLinecap="round"
       >
-        {annotations.map((mark, i) => {
-          const [a, b] = mark.points;
-          if (!a || !b) return null;
-          return mark.kind === "box" ? (
-            <rect
-              key={i}
-              x={Math.min(a[0], b[0]) * width}
-              y={Math.min(a[1], b[1]) * height}
-              width={Math.abs(a[0] - b[0]) * width}
-              height={Math.abs(a[1] - b[1]) * height}
-            />
-          ) : (
-            <polyline
-              key={i}
-              points={mark.points
-                .map(([x, y]) => `${x * width},${y * height}`)
-                .join(" ")}
-              markerEnd={mark.kind === "arrow" ? `url(#${arrowId})` : undefined}
-            />
-          );
-        })}
+        <CommittedAnnotations annotations={annotations} {...coordinates} />
+        {drawing && <AnnotationShape mark={drawing} {...coordinates} />}
         {pick && (
           <g
             transform={`translate(${pick.point[0] * width},${pick.point[1] * height})`}

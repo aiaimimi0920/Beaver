@@ -21,15 +21,19 @@ pub fn snapshot_baseline(files: &Files, snapshot: &Snapshot) -> Result<Baseline>
 
 /// Finalization and merge retry both inspect the captured bytes, not live workspace files.
 pub fn check_changes(files: &Files, baseline: &Snapshot, changes: &[Change]) -> Result<Report> {
-    let mut after = baseline.clone();
+    // Only affected paths need an overlay. Keep the last change, including
+    // deletions, and look up every other path in the original snapshot.
+    let mut overlay = BTreeMap::new();
     for change in changes {
-        if let Some(hash) = &change.after {
-            after.insert(change.path.clone(), hash.clone());
-        } else {
-            after.remove(&change.path);
-        }
+        overlay.insert(change.path.as_str(), change.after.as_ref());
     }
-    let exceptions = match after.get(EXCEPTIONS_FILE) {
+    let after = |path: &str| {
+        overlay
+            .get(path)
+            .copied()
+            .unwrap_or_else(|| baseline.get(path))
+    };
+    let exceptions = match after(EXCEPTIONS_FILE) {
         Some(hash) => Exceptions::parse(&read(&files.blob(hash)?, 64 * 1024)?)
             .with_context(|| format!("Invalid {EXCEPTIONS_FILE}"))?,
         None => Exceptions::default(),
@@ -43,7 +47,7 @@ pub fn check_changes(files: &Files, baseline: &Snapshot, changes: &[Change]) -> 
         .chain(exceptions.files.keys().map(String::as_str))
         .collect();
     for path in paths {
-        let Some(hash) = after.get(path) else {
+        let Some(hash) = after(path) else {
             continue;
         };
         if !is_source(path) {
@@ -66,3 +70,7 @@ pub fn check_changes(files: &Files, baseline: &Snapshot, changes: &[Change]) -> 
     }
     Ok(check(sources, &debt, &exceptions, false))
 }
+
+#[cfg(test)]
+#[path = "task_overlay_tests.rs"]
+mod overlay_tests;

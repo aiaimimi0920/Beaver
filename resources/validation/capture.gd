@@ -44,14 +44,7 @@ func references(step: Dictionary) -> Array:
 		cursor += 1
 		var script: Script = node.get_script()
 		if script != null and not script.resource_path.is_empty():
-			result.append(
-				{
-					"path": script.resource_path,
-					"node": str(node.get_path()),
-					"symbol": "",
-					"source": "runtime"
-				}
-			)
+			result.append(runtime_script_reference(node, script))
 		# Keep just the reachable prefix of the old breadth-first order. The
 		# remaining children could not be visited before the same node limit.
 		var slots := MAX_RUNTIME_REFERENCE_NODES - queue.size()
@@ -60,6 +53,36 @@ func references(step: Dictionary) -> Array:
 				queue.append(node.get_child(child_index, false))
 	return result
 
+
+static func runtime_script_reference(node: Node, script: Script) -> Dictionary:
+	var path := script.resource_path
+	var symbol := ""
+	if script is GDScript and script.is_built_in():
+		var id := script.resource_scene_unique_id
+		var suffix := "::" + id
+		if not id.is_empty() and ("_" + id).is_valid_ascii_identifier() and path.ends_with(suffix):
+			var scene_path := path.trim_suffix(suffix)
+			if is_text_scene_owner(node, scene_path):
+				# The frozen source viewer opens text files, not engine subresource URIs.
+				path = scene_path
+				symbol = id
+	return {"path": path, "node": str(node.get_path()), "symbol": symbol, "source": "runtime"}
+
+
+static func is_text_scene_owner(node: Node, path: String) -> bool:
+	if not path.begins_with("res://") or not path.ends_with(".tscn"):
+		return false
+	# An instanced scene root identifies itself; its authored children identify
+	# their scene via owner. Do not infer a file from an arbitrary subresource URI.
+	if node.scene_file_path != path and (node.owner == null or node.owner.scene_file_path != path):
+		return false
+	var relative := path.trim_prefix("res://")
+	if "\\" in relative or ":" in relative or relative.to_utf8_buffer().has(0):
+		return false
+	for part in relative.split("/", true):
+		if part in ["", ".", ".."]:
+			return false
+	return true
 
 static func compose_window(image: Image, content: Rect2i, window_size: Vector2i) -> Image:
 	if (

@@ -52,6 +52,7 @@ pub(crate) async fn conversation(
     let turn = identifier(&turn, "turn")?;
     object_attempt::bind(runtime, lease, &thread, Some(&turn))
         .map_err(|error| error.to_string())?;
+    let mut trace = object_attempt::TraceRecorder::new(runtime, lease);
     loop {
         let event = match pending.pop_front() {
             Some(event) => event,
@@ -65,8 +66,7 @@ pub(crate) async fn conversation(
                 if let Some(entry) =
                     crate::object_attempt_trace::notification(lease, &method, &params)
                 {
-                    object_attempt::record_event(runtime, lease, entry)
-                        .map_err(|error| error.to_string())?;
+                    trace.append(entry).map_err(|error| error.to_string())?;
                 }
                 if method == "turn/completed" && params["turn"]["id"] == turn {
                     object_attempt::validate(runtime, lease).map_err(|error| error.to_string())?;

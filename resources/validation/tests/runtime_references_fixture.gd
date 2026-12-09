@@ -28,6 +28,7 @@ func run() -> void:
 	test_internal_and_unscripted_nodes()
 	test_breadth_first_limit_and_mutation()
 	test_wide_layer()
+	test_embedded_source_links()
 	if failures == 0:
 		print("runtime_references_fixture_ok")
 	quit(0 if failures == 0 else 1)
@@ -96,6 +97,91 @@ func test_wide_layer() -> void:
 			add_node(node, "BeyondCutoff")
 	check(capture.references(step) == expected, "wrong bounded prefix in wide layer")
 
+
+func test_embedded_source_links() -> void:
+	const DIRECTORY := "res://beaver-runtime-source-fixture"
+	const SCENE_PATH := DIRECTORY + "/nested source.tscn"
+	check(
+		not DirAccess.dir_exists_absolute(DIRECTORY)
+		and DirAccess.make_dir_absolute(DIRECTORY) == OK,
+		"embedded source fixture requires fresh project"
+	)
+	if failures != 0:
+		return
+	var file := FileAccess.open(SCENE_PATH, FileAccess.WRITE)
+	if file == null:
+		check(false, "could not create actual nested scene")
+		return
+	var written := file.store_string(r"""
+[gd_scene load_steps=3 format=3]
+
+[sub_resource type="GDScript" id="GDScript_Inline"]
+script/source = "extends Node\n"
+
+[sub_resource type="GDScript" id="17"]
+script/source = "extends Node\n"
+
+[node name="Embedded" type="Node"]
+script = SubResource("GDScript_Inline")
+
+[node name="NestedScript" type="Node" parent="."]
+script = SubResource("17")
+""")
+	file.close()
+	if not written:
+		check(false, "could not write actual nested scene")
+		return
+
+	var outer := reset_scene("Outer", "res://root.tscn")
+	var packed := load(SCENE_PATH) as PackedScene
+	if packed == null:
+		check(false, "could not load real PackedScene")
+		return
+	var nested := packed.instantiate()
+	outer.add_child(nested)
+	var child := nested.get_node("NestedScript")
+	var first: Script = nested.get_script()
+	var second: Script = child.get_script()
+	check(
+		first.resource_path == SCENE_PATH + "::GDScript_Inline"
+		and second.resource_path == SCENE_PATH + "::17"
+		and child.owner == nested,
+		"expected actual nested Godot script handles"
+	)
+	var observed: Array = capture.references(step)
+	check(
+		observed.has({
+			"path": SCENE_PATH,
+			"node": str(nested.get_path()),
+			"symbol": "GDScript_Inline",
+			"source": "runtime",
+		})
+		and observed.has({
+			"path": SCENE_PATH,
+			"node": str(child.get_path()),
+			"symbol": "17",
+			"source": "runtime",
+		})
+		and observed.has(runtime_reference("/root/Outer"))
+		and observed.size() == declarations().size() + 4,
+		"embedded scene links lost authentic identifiers or changed the other references"
+	)
+
+	var unrelated := "res://unrelated.tscn::GDScript_Other"
+	var fake := make_script(unrelated)
+	fake.resource_scene_unique_id = "GDScript_Other"
+	var ref: Dictionary = Capture.runtime_script_reference(child, fake)
+	check(ref.path == unrelated and ref.symbol == "", "unrelated owning scene was guessed")
+
+	var mismatched := SCENE_PATH + "::GDScript_Unmatched"
+	fake = make_script(mismatched)
+	fake.resource_scene_unique_id = "GDScript_Different"
+	ref = Capture.runtime_script_reference(child, fake)
+	check(ref.path == mismatched and ref.symbol == "", "unmatched subresource ID was guessed")
+	for invalid in ["https://invalid.example/scene.tscn", "res://../scene.tscn", "res://asset.tres", ""]:
+		var node := add_node(outer, "Guard", false)
+		node.scene_file_path = invalid
+		check(not Capture.is_text_scene_owner(node, invalid), "non-scene path was normalized")
 
 func reset_scene(label: String, path: String) -> Node:
 	if current_scene != null:

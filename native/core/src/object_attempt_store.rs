@@ -108,11 +108,59 @@ pub(crate) fn select_fine(
 }
 
 pub(super) fn current(connection: &Connection, lease: &Lease) -> Result<()> {
+    current_with(connection, lease, |record| {
+        Ok(store::read::<Attempt>(connection, KIND, &record.id)?.as_ref() == Some(record))
+    })
+}
+
+/// Return raw bytes only after the ordinary typed comparison has succeeded.
+/// Every event still reads SQLite, checks the remaining live claim and passes
+/// the unchanged trace checks, including events beyond the trace entry limit.
+pub(super) fn current_for_trace(
+    connection: &Connection,
+    lease: &Lease,
+    mut checked: Option<Box<str>>,
+) -> Result<Option<Box<str>>> {
+    const MAX_CHECKED_BYTES: usize = 128 * 1024;
+    current_with(connection, lease, |record| {
+        let mut query =
+            connection.prepare_cached("SELECT value FROM entities WHERE kind=? AND id=?")?;
+        let mut rows = query.query(rusqlite::params![KIND, &record.id])?;
+        let Some(row) = rows.next()? else {
+            return Ok(false);
+        };
+        let owned;
+        let text = match row.get_ref(0)?.as_str() {
+            Ok(text) => text,
+            // Preserve the original rusqlite type/UTF-8 conversion error.
+            Err(_) => {
+                owned = row.get::<_, String>(0)?;
+                &owned
+            }
+        };
+        if checked.as_deref() == Some(text) {
+            return Ok(true);
+        }
+        // Drop stale bytes before allocating a replacement, never holding two.
+        checked = None;
+        let matches = serde_json::from_str::<Attempt>(text)? == *record;
+        if matches && text.len() <= MAX_CHECKED_BYTES {
+            checked = Some(text.into());
+        }
+        Ok(matches)
+    })?;
+    Ok(checked)
+}
+
+fn current_with(
+    connection: &Connection,
+    lease: &Lease,
+    attempt_matches: impl FnOnce(&Attempt) -> Result<bool>,
+) -> Result<()> {
     let record = &lease.record;
     let preparation = &record.preparation;
     ensure!(
-        record.state == State::Running
-            && store::read::<Attempt>(connection, KIND, &record.id)?.as_ref() == Some(record),
+        record.state == State::Running && attempt_matches(record)?,
         "OBJECT_ATTEMPT_STALE_CALLBACK"
     );
     ensure!(

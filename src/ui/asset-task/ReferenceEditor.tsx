@@ -217,7 +217,8 @@ export function ReferenceEditor({
           width={frame.width}
           height={frame.height}
           pick={pick}
-          annotations={drawing ? [...annotations, drawing] : annotations}
+          annotations={annotations}
+          drawing={drawing}
         />
       </div>
       {error && <p role="alert">{error}</p>}

@@ -142,6 +142,44 @@ pub(crate) fn validate_callback(runtime: &ProjectRuntime, lease: &Lease) -> Resu
     })
 }
 
+/// One RPC conversation's trace writes. Matching bytes can only be reused for
+/// this immutable, bound lease and the same live project runtime.
+pub(crate) struct TraceRecorder<'a> {
+    runtime: &'a ProjectRuntime,
+    lease: &'a Lease,
+    checked: Option<Box<str>>,
+}
+
+impl<'a> TraceRecorder<'a> {
+    pub(crate) fn new(runtime: &'a ProjectRuntime, lease: &'a Lease) -> Self {
+        Self {
+            runtime,
+            lease,
+            checked: None,
+        }
+    }
+
+    pub(crate) fn append(&mut self, entry: crate::object_attempt_trace::Entry) -> Result<()> {
+        let checked = self.checked.take();
+        ensure!(
+            self.runtime.project_id() == self.lease.record.preparation.project_id,
+            "PROJECT_RUNTIME_MISMATCH"
+        );
+        self.checked = transact(self.runtime, |connection| {
+            let checked = storage::current_for_trace(connection, self.lease, checked)?;
+            crate::object_attempt_trace::append(connection, self.lease, entry)?;
+            Ok(checked)
+        })?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn checked_bytes(&self) -> usize {
+        self.checked.as_deref().map_or(0, str::len)
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn record_event(
     runtime: &ProjectRuntime,
     lease: &Lease,

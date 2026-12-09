@@ -15,6 +15,7 @@ export function ObjectTaskCheckpointFiles({
   viewer: ObjectAttemptFile;
 }) {
   const [page, setPage] = useState(0);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const pane = useId();
   const opener = useRef<HTMLButtonElement>(null);
   const getRequest = () => viewer.getSnapshot().request;
@@ -55,7 +56,13 @@ export function ObjectTaskCheckpointFiles({
   const pages = Math.max(1, Math.ceil(paths.length / pageSize));
   const currentPage = Math.min(page, pages - 1);
   return (
-    <details>
+    <details
+      onToggle={(event) => {
+        // Native details hides descendants without unmounting their sessions.
+        if (event.target === event.currentTarget)
+          setDetailsOpen(event.currentTarget.open);
+      }}
+    >
       <summary>查看冻结输入/输出文件清单</summary>
       <p>
         输入 {Object.keys(input).length} 个文件；
@@ -156,6 +163,7 @@ export function ObjectTaskCheckpointFiles({
                           <ObjectAttemptFilePreview
                             session={viewer}
                             onClose={close}
+                            visible={detailsOpen}
                           />
                         </td>
                       </tr>

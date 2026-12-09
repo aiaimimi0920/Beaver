@@ -10,9 +10,11 @@ import type { ObjectAttemptFile } from "./object-attempt-file";
 export function ObjectAttemptFilePreview({
   session,
   onClose = session.cancel,
+  visible = true,
 }: {
   session: ObjectAttemptFile;
   onClose?: () => void;
+  visible?: boolean;
 }) {
   const state = useSyncExternalStore(
     session.subscribe,
@@ -39,6 +41,7 @@ export function ObjectAttemptFilePreview({
           key={JSON.stringify(state.request)}
           target={state.request}
           label={preview}
+          visible={visible}
         />
       )}
       {state.loading && <p role="status">正在读取冻结文件…</p>}
@@ -76,13 +79,15 @@ export function ObjectAttemptFilePreview({
 function AttemptScene({
   target,
   label,
+  visible,
 }: {
   target: SceneTarget;
   label: string;
+  visible: boolean;
 }) {
   const [open, setOpen] = useState(false);
   return open ? (
-    <ObjectScenePreview target={target} />
+    <ObjectScenePreview target={target} visible={visible} />
   ) : (
     <button type="button" onClick={() => setOpen(true)}>
       {label}

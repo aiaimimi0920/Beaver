@@ -13,6 +13,7 @@ export function LiveScenePreview({
   runId,
   snapshotId,
   engine = "Godot",
+  visible = true,
   onClose,
   onSaved,
 }: {
@@ -20,6 +21,7 @@ export function LiveScenePreview({
   runId: string;
   snapshotId: string;
   engine?: "Godot" | "Blender";
+  visible?: boolean;
   onClose: () => void;
   onSaved?: () => void;
 }) {
@@ -40,7 +42,9 @@ export function LiveScenePreview({
   useEffect(() => {
     setSelection(undefined);
   }, [state.revision]);
+  useEffect(() => () => session.close(), [session]);
   useEffect(() => {
+    if (!visible) return;
     const refresh = () => {
       if (!document.hidden) void session.refresh();
     };
@@ -50,9 +54,8 @@ export function LiveScenePreview({
     return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
-      session.close();
     };
-  }, [session]);
+  }, [session, visible]);
   const frame = state.frame;
   const closing = state.closeStatus !== "idle";
   const clamp = (value: number, limit: number) =>
