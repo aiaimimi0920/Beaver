@@ -52,6 +52,14 @@ struct FixedReference<'a> {
     input_state: ReferenceInput,
 }
 
+fn reference_input(record: &Attempt, path: &str, sha256: &str) -> ReferenceInput {
+    match record.input.get(path) {
+        None => ReferenceInput::Missing,
+        Some(hash) if hash == sha256 => ReferenceInput::Unchanged,
+        Some(_) => ReferenceInput::Changed,
+    }
+}
+
 fn fixed_references(record: &Attempt) -> Result<Vec<FixedReference<'_>>> {
     let baseline = record
         .preparation
@@ -63,14 +71,9 @@ fn fixed_references(record: &Attempt) -> Result<Vec<FixedReference<'_>>> {
         .flat_map(|version| &version.files);
     let mut references = Vec::new();
     for file in files {
-        let input_state = match record.input.get(&file.path) {
-            None => ReferenceInput::Missing,
-            Some(hash) if hash == &file.sha256 => ReferenceInput::Unchanged,
-            Some(_) => ReferenceInput::Changed,
-        };
         references.push(FixedReference {
             path: &file.path,
-            input_state,
+            input_state: reference_input(record, &file.path, &file.sha256),
         });
     }
     if !references.is_empty() {
@@ -79,6 +82,26 @@ fn fixed_references(record: &Attempt) -> Result<Vec<FixedReference<'_>>> {
         object_run_baseline::snapshot(&baseline.versions)?;
     }
     Ok(references)
+}
+
+pub(crate) fn inherited_reference_conflict(record: &Attempt) -> Option<String> {
+    let baseline = record.preparation.baseline.as_ref()?;
+    let (path, state) = baseline
+        .reference_versions(&record.preparation.run.object_id)
+        .flat_map(|version| &version.files)
+        .find_map(
+            |file| match reference_input(record, &file.path, &file.sha256) {
+                ReferenceInput::Missing => Some((&file.path, "missing")),
+                ReferenceInput::Changed => Some((&file.path, "changed")),
+                ReferenceInput::Unchanged => None,
+            },
+        )?;
+    // Apply the same closure check as the model context. Leave an uncertain
+    // baseline's existing diagnostic intact rather than assigning this error.
+    object_run_baseline::snapshot(&baseline.versions).ok()?;
+    Some(format!(
+        "OBJECT_ATTEMPT_FIXED_REFERENCE_INPUT_CONFLICT: {path} ({state}) in the retained checkpoint. No model turn was started. Keep this checkpoint and start a new run from the correct accepted reference."
+    ))
 }
 
 pub(crate) fn context(runtime: &ProjectRuntime, lease: &Lease) -> Result<Value> {

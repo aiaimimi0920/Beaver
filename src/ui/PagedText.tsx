@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { paginateText } from "../shared/pagination";
+import { useEffect, useRef, useState } from "react";
+import { layoutPagedText } from "./paged-text-layout";
 
 export function PagedText({
   text,
@@ -18,24 +18,30 @@ export function PagedText({
       const el = ref.current;
       if (!el) return;
       const css = getComputedStyle(el);
-      setSize({
-        columns: Math.max(
-          1,
-          Math.floor((el.clientWidth - 4) / (parseFloat(css.fontSize) * 1.2)),
-        ),
-        rows: Math.max(
-          1,
-          Math.floor((el.clientHeight - 4) / parseFloat(css.lineHeight)),
-        ),
-      });
+      const columns = Math.max(
+        1,
+        Math.floor((el.clientWidth - 4) / (parseFloat(css.fontSize) * 1.2)),
+      );
+      const rows = Math.max(
+        1,
+        Math.floor((el.clientHeight - 4) / parseFloat(css.lineHeight)),
+      );
+      setSize((previous) =>
+        Object.is(previous.columns, columns) && Object.is(previous.rows, rows)
+          ? previous
+          : { columns, rows },
+      );
     });
     if (ref.current) observer.observe(ref.current);
     return () => observer.disconnect();
   }, []);
-  const pages = useMemo(
-    () => paginateText(text, size.columns, Math.max(1, size.rows - 1)),
-    [text, size],
+  const rows = Math.max(1, size.rows - 1);
+  const [previousLayout, setPreviousLayout] = useState(() =>
+    layoutPagedText(text, size.columns, rows),
   );
+  const layout = layoutPagedText(text, size.columns, rows, previousLayout);
+  if (layout !== previousLayout) setPreviousLayout(layout);
+  const { pages } = layout;
   const current = Math.min(page, pages.length - 1);
   return (
     <div className="paged-text">

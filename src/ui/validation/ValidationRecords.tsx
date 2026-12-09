@@ -1,5 +1,6 @@
 import type { Task } from "../../shared/types";
 import { Icon } from "../Icon";
+import { ReleaseExportHistory } from "./ReleaseExportHistory";
 import { ReleaseStatus } from "./ReleaseStatus";
 import { label, shortId, time, type ValidationData } from "./types";
 
@@ -44,6 +45,7 @@ export function ValidationRecords({
                 </span>
               </summary>
               <ReleaseStatus check={check} openRun={openRun} />
+              <ReleaseExportHistory check={check} />
               <button onClick={() => exportGame(check.id)}>
                 使用此固定候选导出
               </button>

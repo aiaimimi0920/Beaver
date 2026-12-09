@@ -25,7 +25,7 @@ pub fn normalize(root: &Path, baseline: &Snapshot) -> Result<Vec<String>> {
             continue;
         }
         let bytes = fs::read(&path)?;
-        let text = crate::task_resources::decode_text(&bytes)
+        let text = crate::task_resources::decoded_text(&bytes)
             .with_context(|| format!("源文件编码无效：{relative}"))?;
         if text.as_bytes() != bytes {
             fs::write(&path, text.as_bytes())?;
@@ -61,6 +61,42 @@ mod tests {
         fs::write(dir.path().join("bad.gd"), [0xff])?;
         assert!(normalize(dir.path(), &Snapshot::new()).is_err());
         assert_eq!(fs::read(dir.path().join("bad.gd"))?, vec![0xff]);
+        Ok(())
+    }
+
+    #[test]
+    fn normalization_keeps_utf8_line_endings_and_only_rewrites_required_files() -> Result<()> {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let utf8 = root.join("01-scene.tscn");
+        let content = "[gd_scene format=3]\r\n\r\n; 世界 🎨\r\n";
+        fs::write(&utf8, content)?;
+        fs::File::options().write(true).open(&utf8)?.set_times(
+            fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(1600000000)),
+        )?;
+        let modified = fs::metadata(&utf8)?.modified()?;
+        let unchanged = root.join("02-historical.gd");
+        let invalid = [0xff, 0x81];
+        fs::write(&unchanged, invalid)?;
+        let baseline =
+            Snapshot::from([("02-historical.gd".into(), file_hash(&unchanged)?.unwrap())]);
+
+        // UTF-16LE has a file BOM, an extra decoded BOM, and surrogate pairs.
+        let utf16 = root.join("03-material.tres");
+        let material = "[gd_resource type=\"Resource\"]\r\n; 🦫";
+        let mut raw = [0xff, 0xfe].to_vec();
+        for ch in format!("\u{feff}{material}").encode_utf16() {
+            raw.extend_from_slice(&ch.to_le_bytes());
+        }
+        fs::write(&utf16, raw)?;
+        assert_eq!(normalize(root, &baseline)?, vec!["03-material.tres"]);
+        assert_eq!(fs::read_to_string(utf16)?, material);
+        assert_eq!(fs::read(&utf8)?, content.as_bytes());
+        assert_eq!(fs::metadata(utf8)?.modified()?, modified);
+        assert_eq!(fs::read(unchanged)?, invalid);
+        assert!(normalize(root, &baseline)?.is_empty());
         Ok(())
     }
 }

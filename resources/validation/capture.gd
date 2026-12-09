@@ -4,6 +4,7 @@ var owner_node: Node
 var spec: Dictionary
 var record: Dictionary
 var last_record_committed := false
+var _hdr_readback_is_linear := true
 
 const MAX_REPEAT_WIDTH := 960
 const MAX_REPEAT_HEIGHT := 540
@@ -15,6 +16,12 @@ func _init(node: Node, config: Dictionary, result: Dictionary) -> void:
 	owner_node = node
 	spec = config
 	record = result
+	# Compatibility can return display-encoded pixels even with HDR 2D enabled.
+	# The renderer is fixed for this process; preserve the old path if unavailable.
+	if RenderingServer.has_method(&"get_current_rendering_method"):
+		_hdr_readback_is_linear = (
+			RenderingServer.call(&"get_current_rendering_method") != "gl_compatibility"
+		)
 
 
 func seconds() -> float:
@@ -256,7 +263,7 @@ func capture(step: Dictionary, suffix: String) -> String:
 		return record.error
 	record.presentation = layout
 	image.convert(Image.FORMAT_RGBA8)
-	if window.use_hdr_2d:
+	if window.use_hdr_2d and _hdr_readback_is_linear:
 		image.linear_to_srgb()
 	if image.get_size() != content.size:
 		image.resize(content.size.x, content.size.y, Image.INTERPOLATE_BILINEAR)

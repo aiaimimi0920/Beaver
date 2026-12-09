@@ -154,12 +154,11 @@ func execute_step(step: Dictionary) -> String:
 			event.action = step.name
 			event.pressed = step.pressed
 			event.strength = 1.0 if step.pressed else 0.0
+			# Let the event change held state and its input edge in the same dispatch.
 			Input.parse_input_event(event)
 			if step.pressed:
-				Input.action_press(step.name)
 				held_actions.append(step.name)
 			else:
-				Input.action_release(step.name)
 				held_actions.erase(step.name)
 			await get_tree().process_frame
 		"key":

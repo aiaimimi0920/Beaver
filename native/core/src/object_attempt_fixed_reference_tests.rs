@@ -243,3 +243,124 @@ fn retry_context_reports_inherited_missing_or_edited_reference_from_the_frozen_c
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn retry_skips_the_model_only_for_an_inherited_fixed_reference_conflict() -> Result<()> {
+    for state in ["changed", "missing", "unchanged"] {
+        let (f, _, _) = reference_fixture()?;
+        let first = start(&f)?;
+        let run_id = first.record().preparation.run.id.clone();
+        let previous_id = first.record().id.clone();
+        let path = workspace(&f, first.record())?;
+        // All three retries inherit a real edit to their own asset.
+        fs::write(path.join("hero.tscn"), "unfinished owned edit")?;
+        match state {
+            "changed" => fs::write(path.join("rival.tscn"), "foreign edit from earlier attempt")?,
+            "missing" => fs::remove_file(path.join("rival.tscn"))?,
+            _ => {}
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        object_attempt::finish(
+            &f.runtime,
+            first,
+            State::Failed,
+            Some("fixture known-stopped writer".into()),
+            &stop,
+        )?;
+        let previous = object_attempt::list(&f.runtime, &run_id)?.remove(0);
+        let verify = verify_request(&f, "verify-inherited-reference")?;
+        let verified = recovery::verify(&f.runtime, &verify, false)?;
+        assert!(verified.result.as_ref().unwrap().can_dispose());
+        let request = resume::Request {
+            project_id: "project-1".into(),
+            request_id: "retry-inherited-reference".into(),
+            target: recovery::get(&f.runtime, "project-1", "head")?
+                .unwrap()
+                .target,
+            verification_request_id: verify.request_id.clone(),
+            advance: None,
+            rework: None,
+        };
+        let (receipt, lease) = resume::execute(&f.runtime, &request, &stop)?;
+        let lease = lease.unwrap();
+        let retry_id = lease.record().id.clone();
+        assert_eq!(
+            Some(&lease.record().input),
+            previous.output.as_ref(),
+            "the retry consumes the exact captured checkpoint"
+        );
+
+        let root = f.temp.path().join("inherited-reference-rpc");
+        let fixture_root = root.clone();
+        let (_keep, controls) = mpsc::channel(16);
+        object_attempt_worker::execute_lease(
+            f.runtime.clone(),
+            lease,
+            Arc::new(move |_, _| {
+                rpc::launch(&fixture_root, &path, "preserve-references")
+                    .map_err(|error| error.to_string())
+            }),
+            stop.clone(),
+            controls,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        let history = object_attempt::list(&f.runtime, &run_id)?;
+        assert_eq!(history.len(), 2);
+        assert_eq!(
+            history.iter().find(|attempt| attempt.id == previous_id),
+            Some(&previous)
+        );
+        let retry = history
+            .iter()
+            .find(|attempt| attempt.id == retry_id)
+            .unwrap();
+        if state == "unchanged" {
+            assert_eq!(retry.state, State::AwaitingGate, "{:?}", retry.error);
+            assert_ne!(retry.output.as_ref().unwrap(), &retry.input);
+            assert_eq!(
+                retry.output.as_ref().unwrap()["rival.tscn"],
+                retry.input["rival.tscn"]
+            );
+            rpc::assert_closed(&root)?;
+            assert_eq!(
+                rpc::transcript(&root)?
+                    .iter()
+                    .filter(|event| event["method"] == "turn/start")
+                    .count(),
+                1
+            );
+        } else {
+            assert_eq!(retry.state, State::Failed);
+            assert!(retry.thread_id.is_none() && retry.turn_id.is_none());
+            assert_eq!(retry.output.as_ref(), Some(&retry.input));
+            let error = retry.error.as_deref().unwrap();
+            assert!(error.contains(&format!(
+                "OBJECT_ATTEMPT_FIXED_REFERENCE_INPUT_CONFLICT: rival.tscn ({state})"
+            )));
+            assert!(error.contains("No model turn was started"));
+            assert!(!root.join("lease").exists());
+            assert!(!root.join("rpc.jsonl").exists());
+            assert!(
+                recovery::verify(&f.runtime, &verify_request(&f, "verify-refusal")?, false)?
+                    .result
+                    .unwrap()
+                    .can_dispose()
+            );
+        }
+        assert_eq!(recovery::verify(&f.runtime, &verify, false)?, verified);
+        let (replayed, extra_lease) = resume::execute(&f.runtime, &request, &stop)?;
+        assert_eq!(replayed, receipt);
+        assert!(extra_lease.is_none());
+        assert_eq!(
+            fs::read_to_string(f.temp.path().join("hero.tscn"))?,
+            "hero source scene"
+        );
+        assert_eq!(
+            fs::read_to_string(f.temp.path().join("rival.tscn"))?,
+            "pinned reference"
+        );
+        assert_eq!(f.count("object_publication")?, 0);
+    }
+    Ok(())
+}

@@ -97,6 +97,7 @@ export interface ReleaseCheck {
   }[];
   missing: string[];
   excluded: unknown[];
+  exports?: unknown;
 }
 export interface Feedback {
   id: string;

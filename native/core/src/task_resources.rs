@@ -2,6 +2,7 @@ use crate::files::{file_hash, list_files, safe_path, Files, Snapshot};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
     fs,
     io::Read,
@@ -85,7 +86,7 @@ fn bytes(files: &Files, task: &Value, relative: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn decode_text(bytes: &[u8]) -> Result<String> {
+pub(crate) fn decoded_text(bytes: &[u8]) -> Result<Cow<'_, str>> {
     let text = if bytes.starts_with(&[0xff, 0xfe, 0, 0]) || bytes.starts_with(&[0, 0, 0xfe, 0xff]) {
         bail!("暂不支持 UTF-32，请下载原始文件查看");
     } else if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
@@ -103,14 +104,33 @@ pub fn decode_text(bytes: &[u8]) -> Result<String> {
                 }
             })
             .collect();
-        String::from_utf16(&units).context("UTF-16 内容损坏，请下载原始文件查看")?
+        Cow::Owned(String::from_utf16(&units).context("UTF-16 内容损坏，请下载原始文件查看")?)
     } else {
-        String::from_utf8(bytes.to_vec()).context("无法识别文本编码，请下载原始文件查看")?
+        match std::str::from_utf8(bytes) {
+            Ok(text) => Cow::Borrowed(text),
+            // Retain the existing error payload on the unsuccessful path.
+            Err(_) => Cow::Owned(
+                String::from_utf8(bytes.to_vec())
+                    .context("无法识别文本编码，请下载原始文件查看")?,
+            ),
+        }
     };
     if text.contains('\0') {
         bail!("资源包含二进制数据，请下载原始文件查看");
     }
-    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).into())
+    Ok(match text {
+        Cow::Borrowed(text) => Cow::Borrowed(text.strip_prefix('\u{feff}').unwrap_or(text)),
+        Cow::Owned(mut text) => {
+            if text.starts_with('\u{feff}') {
+                text.drain(..'\u{feff}'.len_utf8());
+            }
+            Cow::Owned(text)
+        }
+    })
+}
+
+pub fn decode_text(bytes: &[u8]) -> Result<String> {
+    Ok(decoded_text(bytes)?.into_owned())
 }
 
 pub fn text(files: &Files, task: &Value, relative: &str) -> Result<String> {
@@ -182,6 +202,50 @@ mod tests {
         assert!(text(&files, &task, "big.txt").is_err());
         task["references"] = json!([{"path":"../outside"}]);
         assert!(resources(&files, &task).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn resource_text_keeps_byte_cap_before_decoding() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let work = temp.path().join("work");
+        fs::create_dir(&work)?;
+        let task = json!({"id":"task","workspace":work});
+        let files = Files::new(temp.path().join("data"));
+        let leaf = work.join("notes.txt");
+        let at_limit = vec![b'x'; 512000];
+        fs::write(&leaf, &at_limit)?;
+        assert_eq!(text(&files, &task, "notes.txt")?.as_bytes(), at_limit);
+        fs::write(&leaf, vec![0xff; 512001])?;
+        let error = text(&files, &task, "notes.txt").unwrap_err();
+        assert_eq!(error.to_string(), "文件超过 500 KB，请在工作副本中查看");
+        Ok(())
+    }
+
+    #[test]
+    fn validated_utf8_borrows_bytes_and_preserves_original_errors() -> Result<()> {
+        let bytes = "宽屏 🌧\r\n".as_bytes().to_vec();
+        let text = decoded_text(&bytes)?;
+        assert!(matches!(&text, Cow::Borrowed(_)));
+        assert_eq!(text.as_ptr(), bytes.as_ptr());
+        assert_eq!(text.as_bytes(), bytes);
+        let bom = "\u{feff}\u{feff}保留第二个 BOM\r\n".as_bytes().to_vec();
+        let body = bom.strip_prefix(b"\xef\xbb\xbf").unwrap();
+        let text = decoded_text(&bom)?;
+        assert!(matches!(&text, Cow::Borrowed(_)));
+        assert_eq!(text.as_ptr(), body.as_ptr());
+        assert_eq!(text.as_bytes(), body);
+
+        let malformed = [b'a', 0xff, b'z'];
+        let error = decoded_text(&malformed).unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<std::string::FromUtf8Error>()
+                .unwrap()
+                .as_bytes(),
+            &malformed
+        );
+        assert!(error.to_string().contains("无法识别文本编码"));
         Ok(())
     }
 }

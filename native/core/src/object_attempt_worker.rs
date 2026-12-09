@@ -108,13 +108,22 @@ pub(crate) async fn run_with_preflight(
     if !matches_input {
         return Ok((State::Failed, Some("OBJECT_ATTEMPT_INPUT_CHANGED".into())));
     }
-    // Input verification can spend time hashing a large workspace. A stop
-    // accepted in that interval needs no process tree, only normal finalization.
+    // A retry may faithfully match its frozen input while still inheriting a
+    // foreign edit that this writer is not allowed to repair.
+    let inherited_conflict = if cancelled.load(Ordering::SeqCst) {
+        None
+    } else {
+        crate::object_attempt_callback::inherited_reference_conflict(lease.record())
+    };
+    // A stop accepted during preflight needs no process tree, only finalization.
     if cancelled.load(Ordering::SeqCst) {
         return Ok((
             State::Interrupted,
             Some("OBJECT_ATTEMPT_INTERRUPTED".into()),
         ));
+    }
+    if let Some(error) = inherited_conflict {
+        return Ok((State::Failed, Some(error)));
     }
     let Launch {
         command,
