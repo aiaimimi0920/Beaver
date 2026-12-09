@@ -4,7 +4,7 @@ use beaver_core::{
     execution_settings::ExecutionSettings,
     object_task_planning::{self as planning, AnswerRequest, SessionRequest, StartRequest},
     object_task_planning_launch, object_task_planning_round,
-    object_task_planning_service::{Factory, Notify, Service},
+    object_task_planning_service::{Factory, Notify, RegisteredRound, Service},
     preferences,
     project_storage_router::ProjectStorageRouter,
     store::Store,
@@ -62,7 +62,11 @@ pub fn call(
     match method {
         "objectTaskPlanning.start" => {
             let request: StartRequest = serde_json::from_value(input)?;
-            Ok(serde_json::to_value(service.start(runtime, &request)?)?)
+            Ok(serde_json::to_value(service.registered_round(
+                router,
+                runtime,
+                RegisteredRound::Start(&request),
+            )?)?)
         }
         "objectTaskPlanning.get" => {
             let draft_id = input["draftId"]
@@ -74,11 +78,19 @@ pub fn call(
         }
         "objectTaskPlanning.answer" => {
             let request: AnswerRequest = serde_json::from_value(input)?;
-            Ok(serde_json::to_value(service.answer(runtime, &request)?)?)
+            Ok(serde_json::to_value(service.registered_round(
+                router,
+                runtime,
+                RegisteredRound::Answer(&request),
+            )?)?)
         }
         "objectTaskPlanning.resume" => {
             let request: SessionRequest = serde_json::from_value(input)?;
-            Ok(serde_json::to_value(service.resume(runtime, &request)?)?)
+            Ok(serde_json::to_value(service.registered_round(
+                router,
+                runtime,
+                RegisteredRound::Resume(&request),
+            )?)?)
         }
         "objectTaskPlanning.cancel" | "objectTaskPlanning.adopt" => {
             let request: SessionRequest = serde_json::from_value(input)?;

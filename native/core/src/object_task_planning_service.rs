@@ -8,6 +8,7 @@ use crate::{
     object_task_planning_launch::Launch,
     object_task_planning_round as round,
     project_runtime::ProjectRuntime,
+    project_storage_router::ProjectStorageRouter,
 };
 use anyhow::{anyhow, Result};
 use std::{
@@ -17,6 +18,10 @@ use std::{
 use tokio::{sync::watch, task::JoinHandle};
 
 pub use crate::object_task_planning_executor::Notify;
+#[path = "object_task_planning_admission.rs"]
+mod admission;
+pub use admission::RegisteredRound;
+
 pub type Factory = Arc<dyn Fn(&ProjectRuntime, &RoundKey) -> Result<Launch> + Send + Sync>;
 
 struct Job {
@@ -69,6 +74,23 @@ impl Service {
     pub fn resume(&self, runtime: ProjectRuntime, input: &SessionRequest) -> Result<Session> {
         let transition = planning::resume(&runtime, input)?;
         self.launch(runtime, transition)
+    }
+
+    pub fn registered_round(
+        &self,
+        router: &ProjectStorageRouter,
+        runtime: ProjectRuntime,
+        request: RegisteredRound<'_>,
+    ) -> Result<Session> {
+        let gate = router.work_gate(runtime.project_id());
+        let Some(permit) = gate.acquire()? else {
+            return request.replay(&runtime);
+        };
+        // Admission and removal are ordered through the host lock. Never
+        // hold that lock while scheduling a worker or notifying callers.
+        let transition = request.begin(&runtime);
+        drop(permit);
+        self.launch(runtime, transition?)
     }
 
     pub fn cancel(&self, runtime: &ProjectRuntime, input: &SessionRequest) -> Result<Session> {

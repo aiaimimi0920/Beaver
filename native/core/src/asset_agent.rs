@@ -72,17 +72,28 @@ impl Context {
     }
 
     pub async fn call(&self, params: &Value) -> Result<Reply> {
-        let mut check = {
+        let input = &params["arguments"];
+        let (mut check, operation) = {
             let db = self
                 .store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Database lock unavailable"))?;
-            self.active(&db, params)?
+            let state = self.active(&db, params)?;
+            let operation = input["operation"]
+                .as_str()
+                .context("Missing asset operation")?;
+            if operation == "state" {
+                // State has no checkpoint or other external step to revalidate.
+                // Keep the existing normalization save in the same store guard.
+                asset_task::save(&db, &state)?;
+                drop(db);
+                return Ok(Reply {
+                    value: asset_tool::text_result(asset_tool::projection(&state)),
+                    delivered: None,
+                });
+            }
+            (state, operation)
         };
-        let input = &params["arguments"];
-        let operation = input["operation"]
-            .as_str()
-            .context("Missing asset operation")?;
         if operation == "poll" {
             let state = {
                 let db = self
@@ -161,7 +172,7 @@ impl Context {
             .map_err(|_| anyhow::anyhow!("Database lock unavailable"))?;
         let mut state = self.active(&db, params)?;
         match operation {
-            "state" | "checkpoint" => {}
+            "checkpoint" => {}
             "stages" => {
                 let (revision, stages) = stages.context("Missing stages")?;
                 asset_stages::update(&mut state, revision, stages)?;
@@ -185,9 +196,7 @@ impl Context {
             _ => bail!("Unknown asset operation"),
         }
         asset_task::save(&db, &state)?;
-        if operation != "state" {
-            db.event(&self.client.task_id, &asset_task::now(), "assetStage", &json!({"operation":operation,"round":state.round,"revision":state.revision,"feedbackId":input["feedbackId"]}).to_string())?;
-        }
+        db.event(&self.client.task_id, &asset_task::now(), "assetStage", &json!({"operation":operation,"round":state.round,"revision":state.revision,"feedbackId":input["feedbackId"]}).to_string())?;
         Ok(Reply {
             value: asset_tool::text_result(asset_tool::projection(&state)),
             delivered: None,
@@ -217,3 +226,7 @@ impl Context {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "asset_agent_state_tests.rs"]
+mod state_tests;

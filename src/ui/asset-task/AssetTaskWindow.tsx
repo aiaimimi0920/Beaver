@@ -13,6 +13,7 @@ import { AssetTitlebar } from "./AssetTitlebar";
 import { FeedbackComposer } from "./FeedbackComposer";
 import { FeedbackHistory } from "./FeedbackHistory";
 import { DeliveryPanel } from "./DeliveryPanel";
+import { DeliveryReviewDraft } from "./delivery-review-draft";
 import { useAssetState } from "./use-asset-state";
 import { useObserver } from "./use-observer";
 import "./asset-task-window.css";
@@ -27,6 +28,7 @@ const tabs = {
 
 export function AssetTaskWindow({ id }: { id: string }) {
   const { state, error, run } = useAssetState(id);
+  const [deliveryReview] = useState(() => new DeliveryReviewDraft());
   const finished =
     state?.task.status === "completed" || state?.task.status === "rolledBack";
   const observer = useObserver(id, finished);
@@ -206,17 +208,21 @@ export function AssetTaskWindow({ id }: { id: string }) {
               >
                 <FeedbackHistory id={id} asset={state.asset} run={run} />
               </div>
-              {tab === "delivery" && (
-                <div className="asset-task-panel asset-task-scroll">
-                  <DeliveryPanel
-                    key={id}
-                    id={id}
-                    asset={state.asset}
-                    status={state.task.status}
-                    run={run}
-                  />
-                </div>
-              )}
+              {tab === "delivery" &&
+                state.task.id === id &&
+                state.task.projectId === state.project.id && (
+                  <div className="asset-task-panel asset-task-scroll">
+                    <DeliveryPanel
+                      key={JSON.stringify([state.project.id, id])}
+                      id={id}
+                      projectId={state.project.id}
+                      review={deliveryReview}
+                      asset={state.asset}
+                      status={state.task.status}
+                      run={run}
+                    />
+                  </div>
+                )}
             </aside>
           </div>
         </>

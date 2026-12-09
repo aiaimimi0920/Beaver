@@ -19,15 +19,68 @@ func _enter_tree() -> void:
 	var window := get_tree().root
 	# Resize the output window without replacing the game's logical design canvas.
 	window.size = viewport_size
-	for path in spec.config.saves:
-		var destination := "user://" + str(path)
-		DirAccess.make_dir_recursive_absolute(destination.get_base_dir())
-		var file := FileAccess.open(destination, FileAccess.WRITE)
-		if file == null:
-			record.error = "Cannot prepare isolated save: " + destination
-			continue
-		file.store_buffer(FileAccess.get_file_as_bytes("res://" + str(path)))
-		file.close()
+	for declaration in spec.config.saves:
+		var error := prepare_initial_save(str(declaration))
+		if not error.is_empty():
+			record.error = error
+			return
+
+
+func prepare_initial_save(declaration: String) -> String:
+	# Match the host's project-relative path contract; strip only an optional res://.
+	var path := declaration.trim_prefix("res://")
+	if "\\" in path or ":" in path or path.to_utf8_buffer().has(0):
+		return "Invalid initial save path: " + declaration
+	for part in path.split("/", true):
+		if part in ["", ".", ".."]:
+			return "Invalid initial save path: " + declaration
+	var source_path := "res://" + path
+	if not FileAccess.file_exists(source_path):
+		return "Cannot read initial save: " + path
+	var source := FileAccess.open(source_path, FileAccess.READ)
+	if source == null:
+		return "Cannot read initial save: " + path
+	var destination := "user://" + path
+	var directory := destination.get_base_dir()
+	var failure := "Cannot prepare isolated save: " + destination
+	if DirAccess.make_dir_recursive_absolute(directory) != OK:
+		return failure
+	# Publish only a complete copy. A failed seed must not replace old data
+	# or create a misleading empty target. Do not consume the game's seeded RNG.
+	var token := Crypto.new().generate_random_bytes(16).hex_encode()
+	if token.is_empty():
+		return failure
+	var staged := directory.path_join(".beaver-save-" + token + ".tmp")
+	var output := FileAccess.open(staged, FileAccess.WRITE)
+	if output == null:
+		return failure
+	var result := copy_initial_save(source, output)
+	output.close()
+	source.close()
+	if result == OK and DirAccess.rename_absolute(staged, destination) == OK:
+		return ""
+	if result == ERR_FILE_CANT_READ:
+		failure = "Cannot read initial save: " + path
+	if DirAccess.remove_absolute(staged) != OK and FileAccess.file_exists(staged):
+		failure += " (could not remove staged file)"
+	return failure
+
+
+func copy_initial_save(source: FileAccess, output: FileAccess) -> Error:
+	var length := source.get_length()
+	var remaining := length
+	while remaining > 0:
+		var count := mini(remaining, 64 * 1024)
+		var bytes := source.get_buffer(count)
+		if bytes.size() != count:
+			return ERR_FILE_CANT_READ
+		if not output.store_buffer(bytes):
+			return ERR_FILE_CANT_WRITE
+		remaining -= count
+	if source.get_length() != length:
+		return ERR_FILE_CANT_READ
+	output.flush()
+	return output.get_error()
 
 
 func _ready() -> void:

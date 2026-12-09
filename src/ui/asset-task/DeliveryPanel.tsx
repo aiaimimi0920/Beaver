@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AssetTaskState } from "../../shared/asset-task";
 import type {
   DeliveryDecision,
@@ -9,25 +9,38 @@ import { errorMessage } from "../notification-state";
 import { DeliveryFiles } from "./DeliveryFiles";
 import { WorkPanel } from "./WorkPanel";
 import { FrameworkPanel } from "./FrameworkPanel";
+import {
+  deliveryReviewTarget,
+  sameDeliveryScope,
+  type DeliveryReviewDraft,
+} from "./delivery-review-draft";
 import "./asset-delivery.css";
 
 export function DeliveryPanel({
   id,
+  projectId,
+  review,
   asset,
   status,
   run,
 }: {
   id: string;
+  projectId: string;
+  review: DeliveryReviewDraft;
   asset: AssetTaskState;
   status: string;
   run: Run;
 }) {
   const [data, setData] = useState<DeliveryState | null>(null);
-  const [selected, setSelected] = useState("");
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [readAttempt, retryRead] = useState(0);
   const [error, setError] = useState("");
-  const request = useRef({ signature: "", id: "" });
+  const draftState = useSyncExternalStore(
+    review.subscribe,
+    review.getSnapshot,
+    review.getSnapshot,
+  );
+  const busy = !!draftState.active;
+  const scope = { projectId, taskId: id };
   const mounted = useRef(false);
   const sequence = useRef(0);
   useEffect(() => {
@@ -53,7 +66,7 @@ export function DeliveryPanel({
     return () => {
       disposed = true;
     };
-  }, [id, asset.revision]);
+  }, [id, asset.revision, readAttempt]);
   if (!asset.delivery)
     return (
       <section>
@@ -71,41 +84,58 @@ export function DeliveryPanel({
       </section>
     );
   if (!data || error)
-    return <p role="status">{error || "正在读取候选版本…"}</p>;
+    return (
+      <section>
+        <p role={error ? "alert" : "status"}>{error || "正在读取候选版本…"}</p>
+        {error && (
+          <button type="button" onClick={() => retryRead((old) => old + 1)}>
+            重试读取候选记录
+          </button>
+        )}
+      </section>
+    );
   const flow = data.workflow;
+  const ownDraft =
+    draftState.draft && sameDeliveryScope(draftState.draft.target.scope, scope)
+      ? draftState.draft
+      : null;
+  const explicitSelection =
+    draftState.selected && sameDeliveryScope(draftState.selected.scope, scope)
+      ? draftState.selected.candidateId
+      : undefined;
+  const selected = explicitSelection ?? ownDraft?.target.candidateId;
+  const candidates = data.candidates.filter((item) => item.taskId === id);
   const candidate =
-    data.candidates.find((item) => item.id === selected) ?? data.candidates[0];
+    candidates.find((item) => item.id === selected) ?? candidates[0];
   const current = asset.stages[flow?.approved.length ?? 0];
   const pending = !!candidate && flow?.pending === candidate.id;
-  const mayReview =
-    ["awaitingInput", "interrupted", "failed"].includes(status) &&
-    data.revision === asset.revision &&
-    !busy;
   const reopen =
     candidate && !flow?.pending && flow?.approved.includes(candidate.id);
+  const target =
+    candidate && (pending || reopen)
+      ? deliveryReviewTarget(scope, candidate, pending ? "pending" : "approved")
+      : null;
+  const note = review.note(target);
+  const otherDraft =
+    draftState.draft && draftState.draft.target.key !== target?.key
+      ? draftState.draft
+      : null;
+  const mayReview =
+    !!target &&
+    ["awaitingInput", "interrupted", "failed"].includes(status) &&
+    data.revision === asset.revision &&
+    review.maySend(scope, data.revision);
   const decide = (decision: DeliveryDecision) => {
-    if (!candidate || !mayReview) return;
-    const payload = {
-      id,
-      expectedRevision: data.revision,
-      candidateId: candidate.id,
-      decision,
-      note,
-    };
-    const signature = JSON.stringify(payload);
-    if (request.current.signature !== signature)
-      request.current = { signature, id: crypto.randomUUID() };
-    setBusy(true);
+    if (!target || !mayReview) return;
+    const intent = review.begin(target, data.revision, decision);
+    if (!intent) return;
     sequence.current += 1;
-    const requestId = request.current.id;
     void run(
       async () => {
-        await call("assetTask.deliveryDecide", {
-          ...payload,
-          requestId,
-        });
+        const receipt = await call("assetTask.deliveryDecide", intent.payload);
+        if (!review.confirm(intent, receipt))
+          throw new Error("无法核对审批回执，原意见保留，可手动重试。");
         if (!mounted.current) return;
-        setNote("");
         const read = ++sequence.current;
         const next = await call<DeliveryState>("assetTask.deliveryState", {
           id,
@@ -118,9 +148,7 @@ export function DeliveryPanel({
       decision === "approve"
         ? "已批准，任务将继续"
         : "已登记修改要求，任务将继续",
-    ).finally(() => {
-      if (mounted.current) setBusy(false);
-    });
+    ).finally(() => review.finish(intent));
   };
   return (
     <section className="delivery-panel">
@@ -136,6 +164,45 @@ export function DeliveryPanel({
             ? `当前阶段：${current.name}`
             : "所有阶段已批准，等待任务完成检查与合入"}
       </p>
+      {busy && <p role="status">正在确认审批结果，暂不能重复提交。</p>}
+      {otherDraft && (
+        <section className="asset-notice" aria-label="保留的未提交意见">
+          <p>
+            {ownDraft
+              ? `候选 ${ownDraft.target.candidateId} 的未提交意见仍保留，不会附到当前审批。`
+              : "此窗口保留了其他项目或任务的未提交意见，不会附到当前审批。"}
+          </p>
+          {ownDraft && (
+            <textarea
+              aria-label="保留的原候选意见"
+              value={ownDraft.text}
+              readOnly
+            />
+          )}
+          {ownDraft &&
+            ownDraft.target.candidateId !== candidate?.id &&
+            candidates.some(
+              (item) => item.id === ownDraft.target.candidateId,
+            ) && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  review.select(scope, ownDraft.target.candidateId)
+                }
+              >
+                查看原候选
+              </button>
+            )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => review.discard(otherDraft)}
+          >
+            丢弃保留的草稿
+          </button>
+        </section>
+      )}
       <WorkPanel work={data.work} currentStage={current?.id} />
       {candidate ? (
         <>
@@ -144,12 +211,9 @@ export function DeliveryPanel({
             <select
               value={candidate.id}
               disabled={busy}
-              onChange={(event) => {
-                setSelected(event.target.value);
-                setNote("");
-              }}
+              onChange={(event) => review.select(scope, event.target.value)}
             >
-              {data.candidates.map((item) => (
+              {candidates.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.stageId} ·{" "}
                   {flow?.pending === item.id
@@ -180,15 +244,15 @@ export function DeliveryPanel({
             <p>Blender 会话：{candidate.sessionId || "未记录"}</p>
           </details>
           <DeliveryFiles key={candidate.id} candidate={candidate} run={run} />
-          {(pending || reopen) && (
+          {target && (
             <>
               <label>
                 修改意见
                 <textarea
                   value={note}
-                  disabled={busy}
+                  disabled={busy || !!otherDraft}
                   maxLength={4000}
-                  onChange={(event) => setNote(event.target.value)}
+                  onChange={(event) => review.edit(target, event.target.value)}
                   placeholder="退回或返工时必须填写"
                 />
               </label>

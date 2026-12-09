@@ -40,7 +40,7 @@ pub fn get(runtime: &ProjectRuntime, project_id: &str, draft_id: &str) -> Result
     })
 }
 
-pub fn start(runtime: &ProjectRuntime, input: &StartRequest) -> Result<Transition> {
+pub(crate) fn validate_start(input: &StartRequest) -> Result<()> {
     ensure!(
         valid_id(&input.draft_id) && valid_id(&input.request_id),
         "INVALID_PLANNING_ID"
@@ -55,6 +55,11 @@ pub fn start(runtime: &ProjectRuntime, input: &StartRequest) -> Result<Transitio
         crate::autonomy::valid(&json!(input.ask_ratio)),
         "INVALID_PLANNING_ASK_RATIO"
     );
+    Ok(())
+}
+
+pub fn start(runtime: &ProjectRuntime, input: &StartRequest) -> Result<Transition> {
+    validate_start(input)?;
     repository::transact(runtime, &input.project_id, |db| {
         let value = serde_json::to_value(input)?;
         if let Some(session) =
