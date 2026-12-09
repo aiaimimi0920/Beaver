@@ -1,8 +1,12 @@
 use super::*;
 use crate::{
-    object_attempt, object_catalog_test_fixture::Fixture, object_run_preparation,
-    object_task_planning as planning, object_task_planning_executor as executor,
-    object_task_planning_fixture as fixture, object_task_planning_rpc_fixture as fake,
+    object_attempt,
+    object_catalog_test_fixture::Fixture,
+    object_run_preparation, object_task_planning as planning,
+    object_task_planning_executor as executor, object_task_planning_fixture as fixture,
+    object_task_planning_round::{context, propose},
+    object_task_planning_rpc_fixture as fake,
+    object_task_planning_types::{RoundKey, Status},
     object_tasks,
 };
 use tokio::sync::watch;

@@ -4,7 +4,7 @@ use super::{
     repository,
 };
 use crate::files::{file_hash, safe_path, Files};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
