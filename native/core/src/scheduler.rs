@@ -218,11 +218,12 @@ async fn run(
     let mut failure: Option<String> = None;
     let mut drained = false;
     let owner = uuid::Uuid::new_v4().to_string();
+    let mut should_claim = true;
     loop {
         if receiver.is_closed() && receiver.is_empty() {
             closing.store(true, Ordering::SeqCst);
         }
-        if !closing.load(Ordering::SeqCst) {
+        if should_claim && !closing.load(Ordering::SeqCst) {
             let claimed = runtimes().and_then(|visible| {
                 scheduler_work::claim(
                     &visible,
@@ -300,6 +301,7 @@ async fn run(
                 break;
             }
         }
+        should_claim = true;
         tokio::select! {
             result = jobs.join_next(), if !jobs.is_empty() => {
                 match result {
@@ -341,7 +343,12 @@ async fn run(
                     // Rearm before the claim pass: a mutation during that pass
                     // must be able to request another one, not lose its wake.
                     Some(Message::Wake) => { wake_pending.store(false, Ordering::SeqCst); },
-                    Some(Message::Object(message)) => object_control::handle(message, &mut active),
+                    Some(Message::Object(message)) => {
+                        // History only reads the selected run and the current
+                        // active map. Its reply (delivered or not) is not new work.
+                        should_claim = !matches!(&message, object_control::ObjectMessage::Query(..));
+                        object_control::handle(message, &mut active);
+                    },
                     Some(Message::Resume(message)) => object_resume::handle(message, object_resume::Context {
                         active: &mut active, jobs: &mut jobs, runtimes: &runtimes, objects: &objects,
                         limit: &parallel_limit, closing: &closing, changed: &changed,

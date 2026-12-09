@@ -90,7 +90,7 @@ pub(crate) fn call(
             host,
             router,
             input,
-            crate::project_runtime_lifecycle::recover,
+            crate::project_runtime_lifecycle::recover_project,
         );
     }
     Ok(Outcome {

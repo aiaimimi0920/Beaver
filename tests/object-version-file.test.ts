@@ -167,6 +167,9 @@ test("object details lists frozen version members rather than current registrati
     }),
   );
   assert.match(html, /版本文件预览/);
-  assert.match(html, /<button type="button">old.txt<\/button>/);
-  assert.doesNotMatch(html, /<button type="button">current.txt<\/button>/);
+  assert.match(html, /<button type="button"[^>]*>old\.txt<\/button>/);
+  assert.doesNotMatch(
+    html,
+    /<button type="button"[^>]*>current\.txt<\/button>/,
+  );
 });

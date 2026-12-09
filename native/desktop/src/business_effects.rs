@@ -1,30 +1,52 @@
+use serde_json::Value;
+use std::collections::HashSet;
+
 pub(crate) struct DataEffects {
     pub(crate) wake_scheduler: bool,
     pub(crate) notify: bool,
     best_effort_wake: bool,
+    revision_may_release_queue: bool,
 }
 
 impl DataEffects {
-    pub(crate) fn wake_after_success<T>(
+    pub(crate) fn wake_after_success(
         &self,
-        result: &Result<T, String>,
+        result: &Result<Value, String>,
         wake: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        if !self.wake_scheduler || result.is_err() {
+        let Ok(receipt) = result else {
+            return Ok(());
+        };
+        let dependency_released = self.revision_may_release_queue && removed_dependency(receipt);
+        if !self.wake_scheduler && !dependency_released {
             return Ok(());
         }
         let result = wake();
-        if self.best_effort_wake {
-            // A cancellation receipt is already committed. Do not mask it if
+        if self.best_effort_wake || dependency_released {
+            // The queue-affecting change is already committed. Do not mask it if
             // the scheduler stopped; its next startup reads the persisted queue.
             if let Err(error) = result {
-                eprintln!("Beaver schedule after cancellation unavailable: {error}");
+                eprintln!("Beaver schedule after queue update unavailable: {error}");
             }
             Ok(())
         } else {
             result
         }
     }
+}
+
+fn removed_dependency(receipt: &Value) -> bool {
+    let (Some(before), Some(after)) = (
+        receipt["before"]["dependsOn"].as_array(),
+        receipt["after"]["dependsOn"].as_array(),
+    ) else {
+        return false;
+    };
+    let after: HashSet<_> = after.iter().filter_map(Value::as_str).collect();
+    before
+        .iter()
+        .filter_map(Value::as_str)
+        .any(|dependency| !after.contains(dependency))
 }
 
 pub(crate) fn planning_notifies(method: &str) -> bool {
@@ -92,12 +114,14 @@ pub(crate) fn data_effects(method: &str) -> DataEffects {
         wake_scheduler,
         notify,
         best_effort_wake,
+        revision_may_release_queue: method == "objectTask.revisePlanned",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{data_effects, planning_notifies};
+    use serde_json::{json, Value};
 
     #[test]
     fn polling_planning_does_not_invalidate_other_views() {
@@ -153,12 +177,32 @@ mod tests {
             let cancellation = data_effects(method);
             assert!(cancellation.notify && cancellation.wake_scheduler);
             assert!(cancellation
-                .wake_after_success(&Ok(()), || Err("stopped".into()))
+                .wake_after_success(&Ok(Value::Null), || Err("stopped".into()))
                 .is_ok());
         }
         assert_eq!(
-            enqueue.wake_after_success(&Ok(()), || Err("stopped".into())),
+            enqueue.wake_after_success(&Ok(Value::Null), || Err("stopped".into())),
             Err("stopped".into())
         );
+    }
+
+    #[test]
+    fn only_removing_a_dependency_can_release_a_revision_blocker() {
+        let revise = data_effects("objectTask.revisePlanned");
+        for after in [json!(["a", "b"]), json!(["b", "a"]), json!(["a", "b", "c"])] {
+            let receipt = json!({"before":{"dependsOn":["a","b"]},"after":{"dependsOn":after}});
+            assert!(revise
+                .wake_after_success(&Ok(receipt), || panic!("no earlier dependency was removed"))
+                .is_ok());
+        }
+        let removed = json!({"before":{"dependsOn":["a","b"]},"after":{"dependsOn":["b","c"]}});
+        let mut woke = false;
+        assert!(revise
+            .wake_after_success(&Ok(removed), || {
+                woke = true;
+                Err("stopped".into())
+            })
+            .is_ok());
+        assert!(woke);
     }
 }

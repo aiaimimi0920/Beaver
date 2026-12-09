@@ -12,11 +12,17 @@ pub(crate) fn recover(store: &mut Store, files: &Files) -> Result<()> {
     setup_runtime::recover(store)
 }
 
+/// Initialize an exclusively locked project before this host publishes it.
+pub(crate) fn recover_project(store: &mut Store, files: &Files) -> Result<()> {
+    recover(store, files)?;
+    beaver_core::object_task_planning::recover(store)
+}
+
 pub(crate) fn open_registered(
     router: &ProjectStorageRouter,
     project_id: &str,
 ) -> Result<ProjectRuntime> {
-    router.open_registered_with(project_id, recover)
+    router.open_registered_with(project_id, recover_project)
 }
 
 /// Synchronize open runtimes with the host registry: close runtimes whose registration
@@ -49,6 +55,10 @@ pub(crate) fn scheduler_runtimes(router: &ProjectStorageRouter) -> Result<Vec<Ta
         })
         .collect())
 }
+
+#[cfg(test)]
+#[path = "project_runtime_planning_recovery_tests.rs"]
+mod planning_recovery_tests;
 
 #[cfg(test)]
 mod tests {

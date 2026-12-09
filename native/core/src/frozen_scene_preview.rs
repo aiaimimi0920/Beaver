@@ -1,6 +1,6 @@
 //! Persistent capture scheduling shared by frozen versions and attempt checkpoints.
 use crate::{
-    files::Snapshot,
+    files::{Files, Snapshot},
     project_runtime::ProjectRuntime,
     store::Store,
     validation::{
@@ -41,27 +41,46 @@ fn dimensions(run: &Run) -> Result<(u32, u32)> {
 }
 
 pub(crate) fn latest(runtime: &ProjectRuntime, target: &Value, key: &str) -> Result<Value> {
+    latest_with(
+        runtime,
+        target,
+        key,
+        crate::validation::evidence::validate_capture,
+    )
+}
+
+fn latest_with(
+    runtime: &ProjectRuntime,
+    target: &Value,
+    key: &str,
+    verify_capture: impl FnOnce(&Files, &Run) -> Result<()>,
+) -> Result<Value> {
     let project = operations::string(target, "projectId")?;
     ensure!(project == runtime.project_id(), "PROJECT_RUNTIME_MISMATCH");
-    let handle = runtime.store();
-    let store = handle
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Preview store unavailable"))?;
-    let Some(record) = store.get::<Value>("objectScenePreview", key)? else {
-        return Ok(Value::Null);
+    let (record, run) = {
+        let handle = runtime.store();
+        let store = handle
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Preview store unavailable"))?;
+        let Some(record) = store.get::<Value>("objectScenePreview", key)? else {
+            return Ok(Value::Null);
+        };
+        ensure!(record["target"] == *target, "PREVIEW_TARGET_MISMATCH");
+        let run: Run = repository::get(
+            &store,
+            "validationRun",
+            operations::string(&record, "runId")?,
+        )?;
+        ensure!(
+            run.project_id == project && run.kind == "objectPreview",
+            "PREVIEW_RUN_MISMATCH"
+        );
+        (record, run)
     };
-    ensure!(record["target"] == *target, "PREVIEW_TARGET_MISMATCH");
-    let run: Run = repository::get(
-        &store,
-        "validationRun",
-        operations::string(&record, "runId")?,
-    )?;
-    ensure!(
-        run.project_id == project && run.kind == "objectPreview",
-        "PREVIEW_RUN_MISMATCH"
-    );
+    // The record and run are one snapshot; never pair later metadata with this
+    // run's potentially expensive file verification or hold the store during it.
     let integrity_error = if run.status == "completed" {
-        crate::validation::evidence::validate_capture(&runtime.files(), &run)
+        verify_capture(&runtime.files(), &run)
             .err()
             .map(|error| error.to_string())
     } else {
@@ -171,3 +190,7 @@ pub(crate) fn enqueue(
         ],
     )
 }
+
+#[cfg(test)]
+#[path = "frozen_scene_preview_latest_tests.rs"]
+mod latest_tests;

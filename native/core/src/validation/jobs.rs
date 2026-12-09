@@ -16,6 +16,8 @@ use std::{
     time::Duration,
 };
 
+mod capture_progress;
+
 fn save(state: &State, storage: &Storage, run: &Run) -> Result<()> {
     storage
         .store
@@ -148,6 +150,7 @@ fn execute(state: &State, storage: &Storage, run: &mut Run, cancelled: &AtomicBo
     };
     let tools = (state.resolve)(&context)?;
     let persistence_failed = AtomicBool::new(false);
+    let progress = capture_progress::RunProgress::default();
     runner::execute(
         &storage.files,
         &tools.engine,
@@ -155,12 +158,10 @@ fn execute(state: &State, storage: &Storage, run: &mut Run, cancelled: &AtomicBo
         run,
         cancelled,
         |update| {
-            let mut update = update.clone();
-            if update.status == "completed" && update.kind == "visual" {
-                update.status = "running".into();
-                update.phase = "comparing".into();
-            }
-            if save(state, storage, &update).is_err() {
+            if progress
+                .publish(update, |update| save(state, storage, update))
+                .is_err()
+            {
                 persistence_failed.store(true, Ordering::SeqCst);
                 cancelled.store(true, Ordering::SeqCst);
             }

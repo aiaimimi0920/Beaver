@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { ObjectExecution } from "../../shared/object-attempts";
 import type { ObjectAttemptFile } from "./object-attempt-file";
 import { ObjectAttemptFilePreview } from "./ObjectAttemptFilePreview";
@@ -15,6 +15,39 @@ export function ObjectTaskCheckpointFiles({
   viewer: ObjectAttemptFile;
 }) {
   const [page, setPage] = useState(0);
+  const pane = useId();
+  const opener = useRef<HTMLButtonElement>(null);
+  const getRequest = () => viewer.getSnapshot().request;
+  const request = useSyncExternalStore(
+    viewer.subscribe,
+    getRequest,
+    getRequest,
+  );
+  const close = () => {
+    viewer.cancel();
+    opener.current?.focus();
+    opener.current = null;
+  };
+  const select = (
+    button: HTMLButtonElement,
+    checkpoint: "input" | "output",
+    path: string,
+    hash: string,
+  ) => {
+    opener.current = button;
+    if (
+      request?.checkpoint === checkpoint &&
+      request.path === path &&
+      request.sha256 === hash
+    )
+      close();
+    else void viewer.open(checkpoint, path, hash);
+  };
+  const changePage = (next: number) => {
+    opener.current = null;
+    if (request) viewer.cancel();
+    setPage(next);
+  };
   const { input, output } = checkpoints;
   const paths = [
     ...new Set([...Object.keys(input), ...Object.keys(output ?? {})]),
@@ -63,6 +96,14 @@ export function ObjectTaskCheckpointFiles({
                 const before = Object.hasOwn(input, path) ? input[path] : null;
                 const after =
                   output && Object.hasOwn(output, path) ? output[path] : null;
+                const inputOpen =
+                  request?.path === path &&
+                  request.checkpoint === "input" &&
+                  request.sha256 === before;
+                const outputOpen =
+                  request?.path === path &&
+                  request.checkpoint === "output" &&
+                  request.sha256 === after;
                 const change =
                   output === null
                     ? "待冻结"
@@ -74,34 +115,52 @@ export function ObjectTaskCheckpointFiles({
                           ? "未变"
                           : "修改";
                 return (
-                  <tr key={path}>
-                    <td>{path}</td>
-                    <td>{change}</td>
-                    <td>
-                      {before ?? "不存在"}
-                      {before && (
-                        <button
-                          onClick={() =>
-                            void viewer.open("input", path, before)
-                          }
-                        >
-                          查看输入
-                        </button>
-                      )}
-                    </td>
-                    <td>
-                      {output === null ? "尚不可用" : (after ?? "不存在")}
-                      {after && (
-                        <button
-                          onClick={() =>
-                            void viewer.open("output", path, after)
-                          }
-                        >
-                          查看输出
-                        </button>
-                      )}
-                    </td>
-                  </tr>
+                  <Fragment key={path}>
+                    <tr>
+                      <td>{path}</td>
+                      <td>{change}</td>
+                      <td>
+                        {before ?? "不存在"}
+                        {before && (
+                          <button
+                            type="button"
+                            aria-expanded={inputOpen}
+                            aria-controls={inputOpen ? pane : undefined}
+                            onClick={(event) =>
+                              select(event.currentTarget, "input", path, before)
+                            }
+                          >
+                            查看输入
+                          </button>
+                        )}
+                      </td>
+                      <td>
+                        {output === null ? "尚不可用" : (after ?? "不存在")}
+                        {after && (
+                          <button
+                            type="button"
+                            aria-expanded={outputOpen}
+                            aria-controls={outputOpen ? pane : undefined}
+                            onClick={(event) =>
+                              select(event.currentTarget, "output", path, after)
+                            }
+                          >
+                            查看输出
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                    {(inputOpen || outputOpen) && (
+                      <tr>
+                        <td id={pane} colSpan={4}>
+                          <ObjectAttemptFilePreview
+                            session={viewer}
+                            onClose={close}
+                          />
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 );
               })}
           </tbody>
@@ -111,7 +170,7 @@ export function ObjectTaskCheckpointFiles({
         <nav aria-label="冻结文件分页">
           <button
             disabled={currentPage === 0}
-            onClick={() => setPage(currentPage - 1)}
+            onClick={() => changePage(currentPage - 1)}
           >
             上一页
           </button>
@@ -120,13 +179,12 @@ export function ObjectTaskCheckpointFiles({
           </span>
           <button
             disabled={currentPage + 1 === pages}
-            onClick={() => setPage(currentPage + 1)}
+            onClick={() => changePage(currentPage + 1)}
           >
             下一页
           </button>
         </nav>
       )}
-      <ObjectAttemptFilePreview session={viewer} />
     </details>
   );
 }

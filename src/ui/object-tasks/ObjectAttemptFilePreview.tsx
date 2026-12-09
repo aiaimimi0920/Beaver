@@ -9,8 +9,10 @@ import type { ObjectAttemptFile } from "./object-attempt-file";
 
 export function ObjectAttemptFilePreview({
   session,
+  onClose = session.cancel,
 }: {
   session: ObjectAttemptFile;
+  onClose?: () => void;
 }) {
   const state = useSyncExternalStore(
     session.subscribe,
@@ -29,7 +31,9 @@ export function ObjectAttemptFilePreview({
       <p style={{ overflowWrap: "anywhere" }}>
         SHA-256：{state.request.sha256}
       </p>
-      <button onClick={session.cancel}>关闭预览</button>
+      <button type="button" onClick={onClose}>
+        关闭预览
+      </button>
       {preview && (
         <AttemptScene
           key={JSON.stringify(state.request)}

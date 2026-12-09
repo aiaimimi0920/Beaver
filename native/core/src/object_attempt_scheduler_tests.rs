@@ -22,6 +22,9 @@ use std::{
     },
 };
 
+#[path = "object_attempt_scheduler_query_tests.rs"]
+mod query_tests;
+
 #[tokio::test]
 async fn resumed_writer_is_visible_interruptible_and_not_launched_twice() -> Result<()> {
     let fixture = fixture()?;
