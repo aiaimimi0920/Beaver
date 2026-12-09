@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useId, useSyncExternalStore } from "react";
 import type { Task } from "../../shared/types";
 import { Field } from "../components";
 import {
@@ -16,6 +16,7 @@ import {
   type ValidationRun,
 } from "./types";
 import { perform } from "./useValidation";
+import { useFeedbackVideoRange } from "./feedback-video-range";
 
 const statuses: Record<string, string> = {
   taskQueued: "修改任务已排队",
@@ -55,6 +56,7 @@ export function FeedbackPanel({
   openTask: (id: string) => void;
   openRun: (id: string) => void;
 }) {
+  const rangeError = useId();
   const scope = feedbackDraftScope(run);
   const draft = useSyncExternalStore(
     drafts.subscribe,
@@ -73,10 +75,17 @@ export function FeedbackPanel({
   const activeParent =
     parentTask && !["completed", "rolledBack"].includes(parentTask.status);
   const media = run.evidence.find((e) => e.id === selection.evidenceId);
-  const range = selection.range ?? (media ? [media.start, media.end] : [0, 0]);
+  const {
+    range,
+    raw,
+    invalid: invalidRange,
+    edit: editRange,
+  } = useFeedbackVideoRange(run, media, selection, change);
   const invalid =
     (mode === "child" && !parent) ||
     (mode === "followup" && (!parent || !!activeParent));
+  const maySubmit =
+    !busy && !!text.trim() && !invalid && !staleAttachment && !invalidRange;
   return (
     <section className="validation-feedback">
       <h3>对话反馈</h3>
@@ -92,13 +101,10 @@ export function FeedbackPanel({
               step={0.01}
               min={media.start}
               max={range[1]}
-              value={range[0]}
-              onChange={(e) =>
-                change({
-                  ...selection,
-                  range: [Number(e.target.value), range[1]],
-                })
-              }
+              value={raw[0]}
+              aria-invalid={invalidRange}
+              aria-describedby={invalidRange ? rangeError : undefined}
+              onChange={(event) => editRange(0, event.currentTarget.value)}
             />
           </Field>
           <Field label="反馈终点（秒）">
@@ -107,16 +113,24 @@ export function FeedbackPanel({
               step={0.01}
               min={range[0]}
               max={media.end}
-              value={range[1]}
-              onChange={(e) =>
-                change({
-                  ...selection,
-                  range: [range[0], Number(e.target.value)],
-                })
-              }
+              value={raw[1]}
+              aria-invalid={invalidRange}
+              aria-describedby={invalidRange ? rangeError : undefined}
+              onChange={(event) => editRange(1, event.currentTarget.value)}
             />
           </Field>
         </div>
+      )}
+      {invalidRange && (
+        <p id={rangeError} role="alert">
+          {media?.kind === "video"
+            ? "请填写有效的反馈时间范围，且起点不晚于终点；证据范围 " +
+              media.start +
+              "–" +
+              media.end +
+              " 秒。"
+            : "反馈时间范围必须绑定当前的视频证据。"}
+        </p>
       )}
       {selection.region && (
         <p>
@@ -168,8 +182,9 @@ export function FeedbackPanel({
       )}
       <button
         className="primary"
-        disabled={busy || !text.trim() || invalid || staleAttachment}
-        onClick={() =>
+        disabled={!maySubmit}
+        onClick={() => {
+          if (!maySubmit) return;
           perform(
             mutate<{ taskId: string; feedbackId: string }>(
               "validation.feedback.create",
@@ -191,8 +206,8 @@ export function FeedbackPanel({
               )
                 drafts.complete(scope, draft);
             }),
-          )
-        }
+          );
+        }}
       >
         提交反馈并创建任务
       </button>

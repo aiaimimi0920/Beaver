@@ -1,7 +1,7 @@
 use crate::{
     export_bundle,
     files::{safe_path, Files, Snapshot},
-    godot_bundle::preset_syntax,
+    godot_bundle::{preset_label, preset_syntax},
     process,
 };
 use anyhow::{bail, Context, Result};
@@ -58,7 +58,7 @@ fn configured_targets(config: &str) -> Vec<ConfiguredTarget<'_>> {
             }
         } else if let Some((_, name, platform)) = &mut current {
             if let Some((key, value)) = line.split_once('=') {
-                if let Ok(value) = serde_json::from_str::<String>(value.trim()) {
+                if let Some(value) = preset_label(value) {
                     match key.trim() {
                         "name" => *name = value,
                         "platform" => *platform = value,

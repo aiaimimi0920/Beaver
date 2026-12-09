@@ -118,6 +118,18 @@ pub fn build_run(
     task_id: Option<String>,
     release_id: Option<String>,
 ) -> Result<Run> {
+    build_run_with_digest(store, project_id, snapshot, flow, task_id, release_id, None)
+}
+
+fn build_run_with_digest(
+    store: &Store,
+    project_id: &str,
+    snapshot: Snapshot,
+    flow: Option<Flow>,
+    task_id: Option<String>,
+    release_id: Option<String>,
+    digest_of_same_snapshot: Option<&str>,
+) -> Result<Run> {
     project(store, project_id)?;
     let baseline_id = flow
         .as_ref()
@@ -134,7 +146,10 @@ pub fn build_run(
         managed: false,
         created_at: now(),
         finished_at: None,
-        snapshot_id: digest(&snapshot)?,
+        snapshot_id: match digest_of_same_snapshot {
+            Some(id) => id.to_owned(),
+            None => digest(&snapshot)?,
+        },
         snapshot,
         flow,
         baseline_id,
@@ -152,6 +167,53 @@ pub fn build_run(
         confirmations: vec![],
     };
     Ok(run)
+}
+
+pub(super) struct ManagedBatch {
+    pub(super) ids: Vec<String>,
+    pub(super) snapshot_id: String,
+    pub(super) records: Vec<super::requests::Record>,
+}
+
+pub(super) fn build_managed_batch(
+    store: &Store,
+    project: &str,
+    mut snapshot: Snapshot,
+    flows: impl IntoIterator<Item = Option<Flow>>,
+    task_id: Option<String>,
+) -> Result<ManagedBatch> {
+    let mut records = vec![];
+    let mut ids = vec![];
+    let mut snapshot_id = None;
+    // Only the immutable snapshot stays the same; each run still reads and
+    // validates its own project/baseline records in the original order.
+    for flow in flows {
+        let mut run = build_run_with_digest(
+            store,
+            project,
+            std::mem::take(&mut snapshot),
+            flow,
+            task_id.clone(),
+            None,
+            snapshot_id.as_deref(),
+        )?;
+        if snapshot_id.is_none() {
+            snapshot_id = Some(run.snapshot_id.clone());
+        }
+        run.managed = true;
+        ids.push(run.id.clone());
+        records.push(("validationRun", run.id.clone(), serde_json::to_value(&run)?));
+        snapshot = run.snapshot;
+    }
+    let snapshot_id = match snapshot_id {
+        Some(id) => id,
+        None => digest(&snapshot)?,
+    };
+    Ok(ManagedBatch {
+        ids,
+        snapshot_id,
+        records,
+    })
 }
 
 pub fn new_run(

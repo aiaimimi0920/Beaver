@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -23,17 +23,26 @@ pub fn resources(files: &Files, task: &Value) -> Result<Value> {
     }
     let workspace = workspace(files, task)?;
     let baseline = Snapshot::deserialize(&task["baseline"])?;
-    let mut paths: Vec<(String, &'static str)> = Vec::new();
-    fn add(paths: &mut Vec<(String, &'static str)>, path: &str, origin: &'static str) {
-        if let Some(item) = paths.iter_mut().find(|item| item.0 == path) {
-            item.1 = origin;
+    let mut paths: Vec<(&str, &'static str)> = Vec::new();
+    let mut positions = HashMap::new();
+    fn add<'a>(
+        paths: &mut Vec<(&'a str, &'static str)>,
+        positions: &mut HashMap<&'a str, usize>,
+        path: &'a str,
+        origin: &'static str,
+    ) {
+        if let Some(&index) = positions.get(path) {
+            paths[index].1 = origin;
         } else {
-            paths.push((path.into(), origin));
+            positions.insert(path, paths.len());
+            paths.push((path, origin));
         }
     }
+
     for item in task["references"].as_array().context("任务参考记录无效")? {
         add(
             &mut paths,
+            &mut positions,
             item["path"].as_str().context("参考路径无效")?,
             "参考",
         );
@@ -41,6 +50,7 @@ pub fn resources(files: &Files, task: &Value) -> Result<Value> {
     for item in task["changes"].as_array().context("任务变更记录无效")? {
         add(
             &mut paths,
+            &mut positions,
             item["path"].as_str().context("变更路径无效")?,
             "修改",
         );
@@ -48,19 +58,20 @@ pub fn resources(files: &Files, task: &Value) -> Result<Value> {
     let current: BTreeSet<String> = list_files(&workspace)?.into_iter().collect();
     for path in baseline.keys() {
         if !current.contains(path) {
-            add(&mut paths, path, "删除");
+            add(&mut paths, &mut positions, path, "删除");
         }
     }
-    for path in current {
-        if !paths.iter().any(|item| item.0 == path)
-            && file_hash(&safe_path(&workspace, &path)?)?.as_ref() != baseline.get(&path)
+    for path in &current {
+        if !positions.contains_key(path.as_str())
+            && file_hash(&safe_path(&workspace, path)?)?.as_ref() != baseline.get(path)
         {
-            add(&mut paths, &path, "修改");
+            add(&mut paths, &mut positions, path, "修改");
         }
     }
+    drop(positions);
     let mut result = Vec::new();
     for (path, origin) in paths {
-        let exists = match fs::metadata(safe_path(&workspace, &path)?) {
+        let exists = match fs::metadata(safe_path(&workspace, path)?) {
             Ok(metadata) => metadata.is_file(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(error.into()),
@@ -300,6 +311,56 @@ mod tests {
             &malformed
         );
         assert!(error.to_string().contains("无法识别文本编码"));
+        Ok(())
+    }
+
+    #[test]
+    fn resource_catalog_keeps_exact_path_spelling_and_first_slot_after_overrides() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let workspace = temp.path().join("work");
+        fs::create_dir(&workspace)?;
+        fs::create_dir(workspace.join("generated"))?;
+        fs::write(workspace.join("generated/asset.gd"), b"file")?;
+        fs::write(workspace.join("generated/gone.gd"), b"gone")?;
+        fs::write(workspace.join("same-size.gd"), b"before")?;
+        let files = Files::new(temp.path().join("store"));
+        let baseline = files.capture(&workspace)?;
+        fs::remove_file(workspace.join("generated/gone.gd"))?;
+        fs::write(workspace.join("same-size.gd"), b"after!")?;
+        let alias = "generated/ASSET.gd";
+        let alias_exists = workspace.join(alias).is_file();
+        let mut task = json!({
+            "id": "example-task",
+            "workspace": workspace,
+            "baseline": baseline,
+            "references": [
+                {"path":"generated/gone.gd"},
+                {"path":"generated/asset.gd"},
+                {"path":alias},
+                {"path":"generated/gone.gd"}
+            ],
+            "changes": [
+                {"path":"generated/asset.gd"},
+                {"path":"generated/gone.gd"},
+                {"path":"generated/asset.gd"}
+            ]
+        });
+        assert_eq!(
+            resources(&files, &task)?,
+            json!([
+                {"path":"generated/gone.gd","origin":"删除","exists":false},
+                {"path":"generated/asset.gd","origin":"修改","exists":true},
+                {"path":alias,"origin":"参考","exists":alias_exists},
+                {"path":"same-size.gd","origin":"修改","exists":true}
+            ])
+        );
+        task["references"].as_array_mut().unwrap().push(json!({
+            "path": "generated\\asset.gd"
+        }));
+        assert_eq!(
+            resources(&files, &task).unwrap_err().to_string(),
+            "非法项目相对路径"
+        );
         Ok(())
     }
 }

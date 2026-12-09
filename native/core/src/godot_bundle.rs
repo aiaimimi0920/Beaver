@@ -107,6 +107,21 @@ pub(crate) fn preset_syntax(line: &str) -> &str {
     line
 }
 
+/// Godot also serializes preset labels as StringName. Keep the same strict
+/// quoted-string parser for the payload; this is not a template path parser.
+pub(crate) fn preset_label(value: &str) -> Option<String> {
+    let value = value.trim();
+    let label = if let Some(payload) = value.strip_prefix('&') {
+        if !payload.starts_with('"') {
+            return None;
+        }
+        payload
+    } else {
+        value
+    };
+    serde_json::from_str(label).ok()
+}
+
 impl Bundle {
     pub fn receipt(&self, executable: &Path) -> Value {
         json!({"source":"editor-siblings", "engine":executable, "version":self.version,
@@ -124,7 +139,7 @@ impl Bundle {
             if let Some((key, value)) = line.split_once('=') {
                 if header.is_match(section)
                     && key.trim() == "name"
-                    && serde_json::from_str::<String>(value.trim()).ok().as_deref() == Some(preset)
+                    && preset_label(value).as_deref() == Some(preset)
                 {
                     selected.push(format!("{}.options]", section.trim_end_matches(']')));
                 }

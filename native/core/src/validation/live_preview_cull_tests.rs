@@ -21,7 +21,7 @@ use std::{
 
 const SCENE: &str = "cull_fixture.tscn";
 
-fn write_fixture(fixture: &Fixture) -> Result<()> {
+fn write_fixture(fixture: &Fixture, script: &str, properties: &str) -> Result<()> {
     fs::remove_file(fixture.project.join("export_presets.cfg"))?;
     fs::write(
         fixture.project.join("project.godot"),
@@ -31,16 +31,16 @@ fn write_fixture(fixture: &Fixture) -> Result<()> {
             "[rendering]\nrenderer/rendering_method=\"gl_compatibility\"\n"
         ),
     )?;
-    fs::write(
-        fixture.project.join("live_cull_fixture.gd"),
-        include_str!("../../../../resources/preview/tests/live_cull_fixture.gd"),
-    )?;
+    fs::write(fixture.project.join("live_cull_fixture.gd"), script)?;
     fs::write(
         fixture.project.join(SCENE),
-        concat!(
-            "[gd_scene load_steps=2 format=3]\n",
-            "[ext_resource type=\"Script\" path=\"res://live_cull_fixture.gd\" id=\"1\"]\n",
-            "[node name=\"SyntheticFaceCull\" type=\"Node3D\"]\nscript = ExtResource(\"1\")\n"
+        format!(
+            concat!(
+                "[gd_scene load_steps=2 format=3]\n",
+                "[ext_resource type=\"Script\" path=\"res://live_cull_fixture.gd\" id=\"1\"]\n",
+                "[node name=\"SyntheticFaceCull\" type=\"Node3D\"]\nscript = ExtResource(\"1\")\n{}"
+            ),
+            properties
         ),
     )?;
     Ok(())
@@ -84,7 +84,7 @@ fn pick(
     }
 }
 
-fn assert_visible_faces(service: &Service, read: &Value, frame: &Value) -> Result<()> {
+fn verified_pixels(frame: &Value) -> Result<image::RgbImage> {
     let url = frame["dataUrl"]
         .as_str()
         .and_then(|value| value.strip_prefix("data:image/png;base64,"))
@@ -93,6 +93,11 @@ fn assert_visible_faces(service: &Service, read: &Value, frame: &Value) -> Resul
     assert_eq!(frame["sha256"], format!("{:x}", Sha256::digest(&bytes)));
     let pixels = image::load_from_memory(&bytes)?.into_rgb8();
     assert_eq!(pixels.dimensions(), (960, 540));
+    Ok(pixels)
+}
+
+fn assert_visible_faces(service: &Service, read: &Value, frame: &Value) -> Result<()> {
+    let pixels = verified_pixels(frame)?;
     for (name, world_x, world_y, visible_near, triangle) in [
         ("FrontBackCull", -2.2, 1.0, true, None),
         ("BackBackCull", 0.0, 1.0, false, None),
@@ -179,12 +184,15 @@ fn assert_visible_worlds(
     Ok(())
 }
 
-#[test]
-#[ignore = "requires BEAVER_TEST_GODOT and a graphical Godot engine"]
-fn live_preview_real_point_picks_honor_surface_culling_but_boxes_remain_through() -> Result<()> {
+fn exercise_fixture(
+    script: &str,
+    properties: &str,
+    request_id: &str,
+    verify_frame: impl FnOnce(&Service, &Value, &Value) -> Result<()>,
+) -> Result<()> {
     let engine = std::env::var("BEAVER_TEST_GODOT").context("Set BEAVER_TEST_GODOT")?;
     let mut fixture = Fixture::new()?;
-    write_fixture(&fixture)?;
+    write_fixture(&fixture, script, properties)?;
     let mut flow = fixture.flow()?;
     flow.definition.entry = SCENE.into();
     flow.definition.config.width = 960;
@@ -224,7 +232,7 @@ fn live_preview_real_point_picks_honor_surface_culling_but_boxes_remain_through(
             let opened = service.preview(
                 "validation.preview.open",
                 &json!({
-                    "projectId":"p","runId":run.id,"requestId":"cull-surface-proof"
+                    "projectId":"p","runId":run.id,"requestId":request_id
                 }),
             )?;
             let read = json!({"projectId":"p","sessionId":opened["sessionId"]});
@@ -238,11 +246,57 @@ fn live_preview_real_point_picks_honor_surface_culling_but_boxes_remain_through(
             let frame = &frozen["frame"];
             assert_eq!(frame["sha256"], live["frame"]["sha256"]);
             assert_eq!(frame["sha256"], run.evidence[0].sha256);
-            assert_visible_faces(&service, &read, frame)?;
+            verify_frame(&service, &read, frame)?;
             service.preview("validation.preview.close", &read)?;
             Ok(())
         })();
     let shutdown = service.shutdown();
     result?;
     shutdown
+}
+
+#[test]
+#[ignore = "requires BEAVER_TEST_GODOT and a graphical Godot engine"]
+fn live_preview_real_point_picks_honor_surface_culling_but_boxes_remain_through() -> Result<()> {
+    exercise_fixture(
+        include_str!("../../../../resources/preview/tests/live_cull_fixture.gd"),
+        "",
+        "cull-surface-proof",
+        assert_visible_faces,
+    )
+}
+
+#[test]
+#[ignore = "requires BEAVER_TEST_GODOT and a graphical Godot engine"]
+fn live_preview_real_over_budget_grid_preserves_pixels_and_picks() -> Result<()> {
+    for properties in ["", "channels = true\n"] {
+        exercise_fixture(
+            include_str!("../../../../resources/preview/tests/live_pick_budget_fixture.gd"),
+            properties,
+            "cull-grid-budget-proof",
+            |service, read, frame| {
+                let pixels = verified_pixels(frame)?;
+                // The heavy grid crosses the left frustum boundary. Budgeting
+                // skips copies for picking, not the rendered geometry.
+                let purple = [179, 42, 191];
+                assert_eq!(pixels.get_pixel(100, 270).0, purple);
+                assert_ne!(pixels.get_pixel(950, 270).0, purple);
+                assert_eq!(pixels.get_pixel(480, 270).0, [0, 255, 0]);
+                assert_eq!(frame["picking"]["triangles"], 12);
+                assert_eq!(frame["picking"]["skipped"], 1);
+
+                let visible = pick(service, read, frame, "center", [0.5, 0.5], false)?;
+                assert_eq!(visible["hit"]["nodePath"], "VisibleCenter");
+                let boxed = pick(service, read, frame, "center", [0.5, 0.5], true)?;
+                assert_eq!(boxed["nodePaths"], json!(["VisibleCenter"]));
+                let grid = [100.0 / 960.0, 0.5];
+                let omitted = pick(service, read, frame, "omitted-grid", grid, false)?;
+                assert!(omitted["hit"].is_null());
+                let boxed = pick(service, read, frame, "omitted-grid", grid, true)?;
+                assert_eq!(boxed["nodePaths"], json!([]));
+                Ok(())
+            },
+        )?;
+    }
+    Ok(())
 }

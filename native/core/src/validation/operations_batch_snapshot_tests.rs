@@ -96,3 +96,60 @@ fn run_all_keeps_each_durable_snapshot_and_exact_replay() -> Result<()> {
     );
     Ok(())
 }
+#[test]
+fn run_batch_failure_keeps_prior_rows_and_allows_same_request_to_retry() -> Result<()> {
+    let mut f = crate::validation::test_support::Fixture::new()?;
+    f.flow()?;
+    let original = enqueue(
+        &mut f.store,
+        &f.files,
+        "validation.code.run",
+        &json!({"projectId":"p","requestId":"original-single"}),
+    )?;
+    assert_eq!(original["runIds"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        original["snapshotId"],
+        repository::digest(&f.files.capture(&f.project)?)?
+    );
+    let original_rows = f.store.list::<Value>("validationRun")?;
+    assert_eq!(original_rows.len(), 1);
+
+    let method = "validation.run.all";
+    let input = json!({"projectId":"p","requestId":"retry-batch"});
+    f.store.put(
+        "validationBaseline",
+        "damaged",
+        &json!({"id":"damaged","projectId":"foreign"}),
+    )?;
+    // Code is prepared first but the visual run still has to read its
+    // baseline. Neither step may persist an incomplete batch or receipt.
+    assert!(enqueue(&mut f.store, &f.files, method, &input).is_err());
+    assert_eq!(f.store.list::<Value>("validationRun")?, original_rows);
+    assert!(Request::new(method, &input)?.replay(&f.store)?.is_none());
+    f.store.remove("validationBaseline", "damaged")?;
+
+    f.store.connection.execute_batch(
+        "CREATE TEMP TRIGGER fail_second_run BEFORE INSERT ON entities
+         WHEN NEW.kind='validationRun' AND json_extract(NEW.value,'$.kind')='visual'
+         BEGIN SELECT RAISE(FAIL,'fixture visual write refused'); END;",
+    )?;
+    let error = enqueue(&mut f.store, &f.files, method, &input).unwrap_err();
+    assert!(error.to_string().contains("fixture visual write refused"));
+    assert_eq!(f.store.list::<Value>("validationRun")?, original_rows);
+    assert!(Request::new(method, &input)?.replay(&f.store)?.is_none());
+    f.store
+        .connection
+        .execute_batch("DROP TRIGGER fail_second_run")?;
+
+    let result = enqueue(&mut f.store, &f.files, method, &input)?;
+    assert_eq!(result["runIds"].as_array().unwrap().len(), 2);
+    assert_eq!(result["snapshotId"], original["snapshotId"]);
+    assert_eq!(enqueue(&mut f.store, &f.files, method, &input)?, result);
+    assert_eq!(f.store.list::<Value>("validationRun")?.len(), 3);
+    assert_eq!(
+        f.store
+            .get::<Value>("validationRun", original["runIds"][0].as_str().unwrap())?,
+        Some(original_rows[0].clone())
+    );
+    Ok(())
+}

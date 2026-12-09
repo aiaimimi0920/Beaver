@@ -105,6 +105,135 @@ fn commented_sibling_binding_matches_exact_preset_and_preserves_other_lines() ->
 }
 
 #[test]
+fn stringname_preset_metadata_keeps_exact_desktop_selection() -> Result<()> {
+    use crate::{files::Files, game_export};
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().join("project");
+    let scratch = temp.path().join("host");
+    let dest = temp.path().join("exports");
+    for path in [&project, &scratch, &dest] {
+        fs::create_dir(path)?;
+    }
+    let path = project.join("export_presets.cfg");
+    let files = Files::new(temp.path().join("store"));
+    let project_record = json!({"path": project});
+    let capture = |config: &str| -> Result<_> {
+        fs::write(&path, config)?;
+        files.capture(&project)
+    };
+    let name = "设计; Release";
+    for (label, platform) in [
+        (r#""设计; Release""#, r#""Windows Desktop""#),
+        (r#"&"设计; Release""#, r#""Windows Desktop""#),
+        (r#""设计; Release""#, r#"&"Windows Desktop""#),
+        (r#"&"设计; Release""#, r#"&"Windows Desktop""#),
+    ] {
+        let config = format!(
+            "[preset.0] ; selected\nname={label} ; exact label\nplatform={platform}\n\
+             [preset.0.options]\ncustom_template/release=\"\"\n"
+        );
+        let targets = game_export::targets(&config);
+        assert_eq!(
+            (targets[0].name.as_str(), targets[0].entry),
+            (name, "Game.exe")
+        );
+        let snapshot = capture(&config)?;
+        game_export::snapshot_preset(&files, &snapshot, name)?;
+        assert!(game_export::snapshot_preset(&files, &snapshot, "设计; Release ").is_err());
+        let prepared = game_export::prepare_snapshot(
+            &files,
+            &scratch,
+            &project_record,
+            &dest,
+            name,
+            &snapshot,
+        )?;
+        assert!(!prepared.uses_custom_template());
+        let workspace = fs::read_dir(&scratch)?
+            .next()
+            .context("missing export workspace")??;
+        assert_eq!(
+            fs::read(workspace.path().join("export_presets.cfg"))?,
+            config.as_bytes()
+        );
+    }
+    let config = "[preset.0]\nname=&\"设计; Release\"\nplatform=&\"Windows Desktop\"\n";
+    let duplicate = format!("{config}[preset.1]\nname=\"设计; Release\"\nplatform=\"Linux\"\n");
+    assert!(
+        game_export::snapshot_preset(&files, &capture(&duplicate)?, name)
+            .unwrap_err()
+            .to_string()
+            .contains("预设重名")
+    );
+    let wrong_case = config.replace("Windows Desktop", "windows desktop");
+    assert!(game_export::snapshot_preset(&files, &capture(&wrong_case)?, name).is_err());
+    let template = format!("{config}[preset.0.options]\ncustom_template/release=&\"\"\n");
+    let invalid_path = capture(&template)?;
+    assert!(game_export::prepare_snapshot(
+        &files,
+        &scratch,
+        &project_record,
+        &dest,
+        name,
+        &invalid_path,
+    )
+    .is_err());
+    for value in [
+        "42",
+        "false",
+        r#"&["设计; Release"]"#,
+        r#"&&"设计; Release""#,
+        r#"& "设计; Release""#,
+        r#"&"设计\q; Release""#,
+        r#"&"设计; Release" true"#,
+    ] {
+        let malformed = format!("[preset.0]\nname={value}\nplatform=&\"Windows Desktop\"\n");
+        assert!(
+            game_export::snapshot_preset(&files, &capture(&malformed)?, name).is_err(),
+            "{value}"
+        );
+    }
+    let literal = "[preset.0]\nname=\"&Desktop\"\nplatform=\"Windows Desktop\"\n";
+    let snapshot = capture(literal)?;
+    game_export::snapshot_preset(&files, &snapshot, "&Desktop")?;
+    assert!(game_export::snapshot_preset(&files, &snapshot, "Desktop").is_err());
+    Ok(())
+}
+
+#[test]
+fn stringname_focus_keeps_sibling_template_binding_strict() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let bundle = bundle(temp.path())?;
+    let config = "[preset.0] ; selected\nname=&\"设计; Release\" ; label\n\
+                  platform=&\"Windows Desktop\"\n[preset.0.options]\n\
+                  custom_template/release=\"\"\nbinary_format/architecture=\"x86_64\"\n\
+                  [preset.1]\nname=\"Other\"\n[preset.1.options]\n\
+                  custom_template/release=\"leave; other.exe\" ; untouched\n";
+    let name = "设计; Release";
+    let output = bundle.preset(config, name, temp.path())?;
+    assert!(output.contains("name=&\"设计; Release\" ; label"));
+    assert!(output.contains("platform=&\"Windows Desktop\""));
+    assert!(output.contains("custom_template/release=\"leave; other.exe\" ; untouched\n"));
+    assert!(output.contains("[preset.0.options]\ncustom_template/debug="));
+    assert!(output.contains(DEBUG) && output.contains(RELEASE));
+    let plain = config.replace("=&", "=");
+    assert_eq!(
+        output.replace("=&", "="),
+        bundle.preset(&plain, name, temp.path())?
+    );
+    let duplicate = format!("{config}[preset.2]\nname=\"设计; Release\"\n");
+    assert!(bundle.preset(&duplicate, name, temp.path()).is_err());
+    let template = config.replace(
+        "custom_template/release=\"\"",
+        "custom_template/release=&\"\"",
+    );
+    assert!(bundle.preset(&template, name, temp.path()).is_err());
+    let architecture = config.replace("architecture=\"x86_64\"", "architecture=\"arm64\"");
+    assert!(bundle.preset(&architecture, name, temp.path()).is_err());
+    Ok(())
+}
+
+#[test]
 fn conflicting_templates_architectures_and_ambiguous_presets_are_rejected() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let bundle = bundle(temp.path())?;

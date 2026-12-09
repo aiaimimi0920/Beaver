@@ -8,6 +8,7 @@ var transform: Transform3D
 var inverse_projection: Projection
 var skipped := 0
 var triangles := 0
+var position_only_format := position_only_surface_format()
 
 
 func freeze(root: Node, camera: Camera3D) -> Dictionary:
@@ -49,7 +50,7 @@ func collect(node: Node, mask: int, world: World3D) -> void:
 						or material.grow
 					):
 						supported = false
-		if supported:
+		if supported and not exceeds_verified_unindexed_budget(mesh, MAX_TRIANGLES - triangles):
 			var faces := mesh.get_faces()
 			if triangles + faces.size() / 3 > MAX_TRIANGLES:
 				skipped += 1
@@ -72,6 +73,45 @@ func collect(node: Node, mask: int, world: World3D) -> void:
 	# A nested SubViewport can explicitly share the camera's World3D again.
 	for child in node.get_children():
 		collect(child, mask, world)
+
+
+
+# Match the cap before the engine builds a triangle cache, but only for
+# native unindexed triangle surfaces with verified regular geometry.
+func exceeds_verified_unindexed_budget(mesh: Mesh, remaining: int) -> bool:
+	if not mesh is ArrayMesh or mesh.get_script() != null or position_only_format == 0:
+		return false
+	var vertices := 0
+	for surface in mesh.get_surface_count():
+		var format: int = mesh.surface_get_format(surface)
+		var count: int = mesh.surface_get_array_len(surface)
+		if (
+			mesh.surface_get_primitive_type(surface) != Mesh.PRIMITIVE_TRIANGLES
+			or format != position_only_format
+			or mesh.surface_get_array_index_len(surface) != 0
+			or count < 3 or count % 3 != 0 or count > 2147483647 - vertices
+		):
+			return false
+		vertices += count
+	if vertices <= remaining * 3:
+		return false
+	# Incomplete resources still take the original engine path.
+	for surface in mesh.get_surface_count():
+		var arrays: Array = mesh.surface_get_arrays(surface)
+		if (
+			arrays.size() != Mesh.ARRAY_MAX
+			or not arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array
+			or arrays[Mesh.ARRAY_VERTEX].size() != mesh.surface_get_array_len(surface)
+		):
+			return false
+	return true
+
+
+static func position_only_surface_format() -> int:
+	var version := &"ARRAY_FLAG_FORMAT_CURRENT_VERSION"
+	if not ClassDB.class_has_integer_constant(&"RenderingServer", version):
+		return 0
+	return ClassDB.class_get_integer_constant(&"RenderingServer", version) | Mesh.ARRAY_FORMAT_VERTEX
 
 
 func cull_ranges(mesh: Mesh, modes: PackedInt32Array, total: int) -> Array[Vector2i]:

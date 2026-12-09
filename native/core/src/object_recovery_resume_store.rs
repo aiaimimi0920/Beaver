@@ -226,13 +226,13 @@ pub(super) fn finish(
     mut report: super::Report,
 ) -> Result<(Operation, Option<Lease>)> {
     let request = &saved.operation.request;
-    let mut pending = saved.clone();
-    pending.fresh_checks = None;
-    ensure!(
-        latest(connection, &request.project_id, &request.target.task_id)?.as_ref()
-            == Some(&pending),
-        "OBJECT_RECOVERY_RESUME_HEAD_MISMATCH"
-    );
+    // The journal has no fresh rules until this transition finishes. Compare
+    // the full pending record without copying its frozen verification history.
+    let fresh_checks = saved.fresh_checks.take();
+    let head_matches = latest(connection, &request.project_id, &request.target.task_id)
+        .map(|pending| pending.as_ref() == Some(&saved));
+    saved.fresh_checks = fresh_checks;
+    ensure!(head_matches?, "OBJECT_RECOVERY_RESUME_HEAD_MISMATCH");
     let records = &saved.verification.records;
     if !matches!(records::read(connection, &request.project_id, &request.target.task_id), Ok(Some(current)) if current == *records)
     {

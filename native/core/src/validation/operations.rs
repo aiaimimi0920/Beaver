@@ -175,7 +175,7 @@ pub fn enqueue(store: &mut Store, files: &Files, method: &str, input: &Value) ->
             .collect(),
         _ => bail!("Unknown run operation"),
     };
-    let mut snapshot = repository::snapshot(store, files, project)?;
+    let snapshot = repository::snapshot(store, files, project)?;
     repository::import_manifest(store, files, project, &snapshot)?;
     let task_id = input["taskId"].as_str().map(str::to_owned);
     if let Some(id) = &task_id {
@@ -185,27 +185,11 @@ pub fn enqueue(store: &mut Store, files: &Files, method: &str, input: &Value) ->
             "Task belongs to another project"
         );
     }
-    let mut records = vec![];
-    let mut ids = vec![];
-    // Transfer ownership through each run; its durable record retains the full snapshot.
-    for flow in flows {
-        let mut run = repository::build_run(
-            store,
-            project,
-            std::mem::take(&mut snapshot),
-            flow,
-            task_id.clone(),
-            None,
-        )?;
-        run.managed = true;
-        ids.push(run.id.clone());
-        records.push(("validationRun", run.id.clone(), serde_json::to_value(&run)?));
-        snapshot = run.snapshot;
-    }
+    let batch = repository::build_managed_batch(store, project, snapshot, flows, task_id)?;
     request.finish(
         store,
-        json!({"runIds":ids,"snapshotId":repository::digest(&snapshot)?}),
-        records,
+        json!({"runIds":batch.ids,"snapshotId":batch.snapshot_id}),
+        batch.records,
     )
 }
 

@@ -10,6 +10,8 @@ use crate::{
     project_storage::ProjectStore,
 };
 use anyhow::Result;
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
 use std::{fs, sync::atomic::AtomicBool};
 
 fn ready() -> Result<Fixture> {
@@ -239,5 +241,95 @@ fn pending_approval_reopens_and_committed_approval_never_relaunches() -> Result<
         object_attempt::list(&runtime, &input.target.run_id)?.len(),
         2
     );
+    Ok(())
+}
+
+#[test]
+fn pending_advance_rejects_changed_head_then_persists_the_fresh_checks_once() -> Result<()> {
+    for damage in ["checks", "other-head"] {
+        let f = ready()?;
+        let input = approve(&f)?;
+        let key = crate::framework_checks::digest(&(&input.project_id, &input.request_id))?;
+        let alternate_id = "alternate-advance";
+        let alternate_key = crate::framework_checks::digest(&(&input.project_id, alternate_id))?;
+        // A separate writer changes durable evidence at the lock-free file check boundary.
+        let writer = Connection::open(f.temp.path().join(".beaver/project.sqlite"))?;
+        let raw = || -> Result<String> {
+            Ok(writer.query_row(
+                "SELECT value FROM entities WHERE kind='object_recovery_resume' AND id=?",
+                [&key],
+                |row| row.get(0),
+            )?)
+        };
+        let mut original = None;
+        let stopped = AtomicBool::new(false);
+        let error = resume::execute_with(&f.runtime, &input, &stopped, || {
+            let bytes = raw()?;
+            let mut altered: Value = serde_json::from_str(&bytes)?;
+            assert!(altered["operation"]["result"].is_null());
+            assert!(altered.get("freshChecks").is_none());
+            if damage == "checks" {
+                altered["freshChecks"] = json!([]);
+                writer.execute(
+                    "UPDATE entities SET value=? WHERE kind='object_recovery_resume' AND id=?",
+                    params![altered.to_string(), key],
+                )?;
+            } else {
+                altered["operation"]["request"]["requestId"] = json!(alternate_id);
+                writer.execute(
+                    "INSERT INTO entities(kind,id,value) VALUES('object_recovery_resume',?,?)",
+                    params![alternate_key, altered.to_string()],
+                )?;
+                writer.execute(
+                    "UPDATE entities SET value=? WHERE kind='object_recovery_resume_head' AND id='head'",
+                    [serde_json::to_string(alternate_id)?],
+                )?;
+            }
+            original = Some(bytes);
+            Ok(())
+        })
+        .err()
+        .expect("externally changed pending evidence must be rejected");
+        assert_eq!(
+            error.to_string(),
+            if damage == "checks" {
+                "OBJECT_STAGE_RECEIPT_MISMATCH"
+            } else {
+                "OBJECT_RECOVERY_RESUME_HEAD_MISMATCH"
+            }
+        );
+        assert_eq!(task_record(&f, "fine-a")?.status, "awaitingAcceptance");
+        assert_eq!(attempts(&f, "head")?.len(), 1);
+        assert!(serde_json::from_str::<Value>(&raw()?)?["operation"]["result"].is_null());
+
+        writer.execute(
+            "UPDATE entities SET value=? WHERE kind='object_recovery_resume' AND id=?",
+            params![original.unwrap(), key],
+        )?;
+        writer.execute(
+            "UPDATE entities SET value=? WHERE kind='object_recovery_resume_head' AND id='head'",
+            [serde_json::to_string(&input.request_id)?],
+        )?;
+        writer.execute(
+            "DELETE FROM entities WHERE kind='object_recovery_resume' AND id=?",
+            [&alternate_key],
+        )?;
+
+        let (receipt, lease) = resume::execute(&f.runtime, &input, &stopped)?;
+        assert!(matches!(receipt.result, Some(Outcome::Started { .. })));
+        assert_eq!(lease.unwrap().record().fine.id, "fine-b");
+        assert_eq!(attempts(&f, "head")?.len(), 2);
+        let saved = raw()?;
+        let stored: Value = serde_json::from_str(&saved)?;
+        let checks = stored["freshChecks"].as_array().unwrap();
+        assert_eq!(checks.len(), 2);
+        assert_eq!(checks[0]["id"], "checkpoint-integrity");
+        assert_eq!(checks[1]["id"], "code-structure");
+        assert!(checks.iter().all(|rule| rule["passed"] == true));
+        let (replayed, duplicate) = resume::execute(&f.runtime, &input, &stopped)?;
+        assert_eq!(replayed, receipt);
+        assert!(duplicate.is_none());
+        assert_eq!(raw()?, saved);
+    }
     Ok(())
 }
