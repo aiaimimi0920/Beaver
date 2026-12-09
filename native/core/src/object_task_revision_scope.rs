@@ -10,9 +10,9 @@ use std::collections::HashSet;
 pub(crate) fn validate_and_describe(
     connection: &Connection,
     root: &TaskRecord,
+    tasks: &[TaskRecord],
 ) -> Result<Vec<String>> {
-    let tasks = object_task_storage::all_tasks(connection)?;
-    let owned = closure(&tasks, &root.id, false);
+    let owned = closure(tasks, &root.id, false);
     for task in tasks.iter().filter(|task| owned.contains(&task.id)) {
         ensure!(
             task.project_id == root.project_id,
@@ -27,7 +27,7 @@ pub(crate) fn validate_and_describe(
             validate_identity_and_run(connection, task)?;
         }
     }
-    let affected = closure(&tasks, &root.id, true);
+    let affected = closure(tasks, &root.id, true);
     let mut ids = tasks
         .iter()
         .filter(|task| affected.contains(&task.id) && task.status != "cancelled")

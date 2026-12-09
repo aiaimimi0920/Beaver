@@ -1,10 +1,25 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import { assetUrl } from "../api";
 import { Field } from "../components";
 import { Icon } from "../Icon";
 import { guardEvidencePlayback } from "./evidence-playback";
 import type { Evidence, Selection, ValidationRun } from "./types";
 import type { Region } from "./flow";
+
+// Playback position changes do not require reformatting the recorded state.
+const EvidenceStateDetails = memo(function EvidenceStateDetails({
+  state,
+}: {
+  state: unknown;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>本画面的状态与事件</summary>
+      {open && <pre>{JSON.stringify(state, null, 2)}</pre>}
+    </details>
+  );
+});
 
 function Media({
   runId,
@@ -306,10 +321,7 @@ export function EvidenceViewer({
                 </button>
               ))}
           </div>
-          <details>
-            <summary>本画面的状态与事件</summary>
-            <pre>{JSON.stringify(item.state, null, 2)}</pre>
-          </details>
+          <EvidenceStateDetails state={item.state} />
         </>
       )}
     </section>

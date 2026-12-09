@@ -2,7 +2,8 @@ use crate::store::Store;
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+#[path = "call_log_footprint.rs"]
+mod footprint;
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -11,8 +12,8 @@ fn now() -> String {
 /// Arbitrary arguments/results can contain credentials or large assets. Persist shape
 /// and a digest, not their contents; task.events remains the redacted narrative log.
 pub fn summary(value: &Value) -> Value {
-    let bytes = value.to_string();
-    json!({"bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(bytes.as_bytes())),
+    let (bytes, digest) = footprint::summarize(value);
+    json!({"bytes":bytes,"sha256":digest,
         "keys":value.as_object().map(|o|o.keys().take(32).cloned().collect::<Vec<_>>()),
         "workflow":value.get("workflow").filter(|v|v.as_str()==Some("npr-character")),
         "action":value.get("action").filter(|v|matches!(v.as_str(),Some("inspect"|"validate"|"preview"))),
@@ -426,6 +427,48 @@ mod tests {
         assert_eq!(page["records"][0]["id"], id);
         assert_eq!(page["records"][0]["status"], "succeeded");
         assert_eq!(page["records"][0]["durationMs"], 7);
+        Ok(())
+    }
+
+    #[test]
+    fn call_records_keep_legacy_fingerprints_without_retaining_payloads() -> Result<()> {
+        use sha2::{Digest, Sha256};
+
+        fn assert_fingerprint(summary: &Value, payload: &Value) {
+            let bytes = payload.to_string();
+            assert_eq!(summary["bytes"], bytes.len());
+            assert_eq!(
+                summary["sha256"],
+                format!("{:x}", Sha256::digest(bytes.as_bytes()))
+            );
+        }
+
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(temp.path())?;
+        let input = json!({
+            "workflow":"npr-character","action":"validate","ok":true,
+            "details":"fixture-private 轮廓 🦝\n\"detail\"".repeat(311),
+        });
+        let output = json!([false, null, {"note":"fixture-only-output".repeat(701)}]);
+        let id = begin(
+            &store,
+            "fixture",
+            "tool.inspect",
+            Some("task"),
+            Some("project"),
+            &input,
+        )?;
+        finish(&store, &id, "succeeded", 42, &output)?;
+        let rows = query(&store, &json!({"taskId":"task"}))?;
+        let record = &rows["records"][0];
+        assert_fingerprint(&record["input"], &input);
+        assert_fingerprint(&record["output"], &output);
+        assert_eq!(record["input"]["workflow"], "npr-character");
+        assert_eq!(record["input"]["action"], "validate");
+        assert_eq!(record["input"]["ok"], true);
+        assert_eq!(record["output"]["items"], 3);
+        assert!(!rows.to_string().contains("fixture-private"));
+        assert!(!rows.to_string().contains("fixture-only-output"));
         Ok(())
     }
 }

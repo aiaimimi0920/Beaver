@@ -1,5 +1,7 @@
 use crate::{
     object_catalog,
+    object_task_definition::TaskDefinition,
+    object_task_revision_scope,
     object_task_storage::{self, RUN_KIND, TASK_KIND},
     object_task_types::{self, Granularity, PlanProposal, RunRecord, TaskProposal, TaskRecord},
 };
@@ -7,11 +9,53 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+type ProjectDependencies = HashMap<String, Vec<String>>;
+
+/// Reuse the fully decoded project task records inside the same revision
+/// transaction. No write may precede graph validation.
+pub(crate) fn validate_revision(
+    connection: &Connection,
+    root: &TaskRecord,
+    definition: &TaskDefinition,
+) -> Result<Vec<String>> {
+    let records = object_task_storage::all_tasks(connection)?;
+    let affected = object_task_revision_scope::validate_and_describe(connection, root, &records)?;
+    let dependencies = project_dependencies(records, &root.project_id);
+    let proposal = definition.proposal(root);
+    validate_available_references(connection, &root.project_id, &proposal)?;
+    validate_plan_using_dependencies(
+        connection,
+        &root.project_id,
+        &PlanProposal {
+            tasks: vec![proposal],
+            ..Default::default()
+        },
+        false,
+        || Ok(dependencies),
+    )?;
+    Ok(affected)
+}
+
 pub(crate) fn validate_plan(
     connection: &Connection,
     project_id: &str,
     plan: &PlanProposal,
     allow_empty: bool,
+) -> Result<()> {
+    validate_plan_using_dependencies(connection, project_id, plan, allow_empty, || {
+        Ok(project_dependencies(
+            object_task_storage::all_tasks(connection)?,
+            project_id,
+        ))
+    })
+}
+
+fn validate_plan_using_dependencies(
+    connection: &Connection,
+    project_id: &str,
+    plan: &PlanProposal,
+    allow_empty: bool,
+    dependencies: impl FnOnce() -> Result<ProjectDependencies>,
 ) -> Result<()> {
     object_task_types::validate_plan(plan, allow_empty)?;
     let objects: HashSet<_> = plan.objects.iter().map(|item| item.id.as_str()).collect();
@@ -61,7 +105,7 @@ pub(crate) fn validate_plan(
             );
         }
     }
-    validate_dependency_graph(connection, project_id, plan)?;
+    validate_dependency_graph(dependencies()?, plan)?;
     Ok(())
 }
 
@@ -211,17 +255,18 @@ fn read_task(connection: &Connection, project_id: &str, id: &str) -> Result<Opti
     Ok(task)
 }
 
+fn project_dependencies(tasks: Vec<TaskRecord>, project_id: &str) -> ProjectDependencies {
+    tasks
+        .into_iter()
+        .filter(|task| task.project_id == project_id)
+        .map(|task| (task.id, task.depends_on))
+        .collect()
+}
+
 fn validate_dependency_graph(
-    connection: &Connection,
-    project_id: &str,
+    mut dependencies: ProjectDependencies,
     plan: &PlanProposal,
 ) -> Result<()> {
-    let mut dependencies: HashMap<String, Vec<String>> =
-        object_task_storage::all_tasks(connection)?
-            .into_iter()
-            .filter(|task| task.project_id == project_id)
-            .map(|task| (task.id, task.depends_on))
-            .collect();
     for task in &plan.tasks {
         dependencies.insert(task.id.clone(), task.depends_on.clone());
     }

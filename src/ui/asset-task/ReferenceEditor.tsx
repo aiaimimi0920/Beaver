@@ -1,4 +1,10 @@
-import { useRef, useState, type PointerEvent } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+} from "react";
 import type {
   AssetAnnotation,
   AssetReference,
@@ -7,8 +13,15 @@ import type {
 import { assetUrl } from "../api";
 import { AnnotationOverlay } from "./AnnotationOverlay";
 import { imagePoint } from "./preview-controls";
+import { shouldCommitReferenceAnnotation } from "./reference-annotation-gesture";
 
 const tools = { box: "框选", arrow: "箭头", brush: "画笔" } as const;
+
+interface AnnotationDrag {
+  pointerId: number;
+  surface: HTMLDivElement;
+  mark: AssetAnnotation;
+}
 
 export function ReferenceEditor({
   taskId,
@@ -28,10 +41,57 @@ export function ReferenceEditor({
   const [tool, setTool] = useState<AssetAnnotation["kind"]>("box");
   const [drawing, setDrawing] = useState<AssetAnnotation | null>(null);
   const [error, setError] = useState("");
-  const drag = useRef<AssetAnnotation | null>(null);
-  const pointer = useRef<number | null>(null);
+  const drag = useRef<AnnotationDrag | null>(null);
   const { frame, pick } = reference;
   const count = annotations.reduce((sum, mark) => sum + mark.points.length, 0);
+  const stop = useCallback((pointerId?: number, clearPreview = true) => {
+    const active = drag.current;
+    if (!active || (pointerId !== undefined && active.pointerId !== pointerId))
+      return false;
+    drag.current = null;
+    if (clearPreview) setDrawing(null);
+    if (active.surface.hasPointerCapture(active.pointerId))
+      active.surface.releasePointerCapture(active.pointerId);
+    return true;
+  }, []);
+  useLayoutEffect(() => {
+    setDrawing(null);
+    if (locked) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        !stop()
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    const onBlur = () => stop();
+    const onVisibilityChange = () => {
+      if (document.hidden) stop();
+    };
+    window.addEventListener("keydown", onEscape, true);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("keydown", onEscape, true);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      stop(undefined, false);
+    };
+  }, [
+    frame.id,
+    locked,
+    reference.id,
+    reference.projectId,
+    reference.sha256,
+    stop,
+    taskId,
+  ]);
+
   const point = (event: PointerEvent<HTMLDivElement>): Point | null =>
     imagePoint(
       event.currentTarget.getBoundingClientRect(),
@@ -40,10 +100,18 @@ export function ReferenceEditor({
       event.clientX,
       event.clientY,
     );
-  const move = (event: PointerEvent<HTMLDivElement>) => {
+  const updateStroke = (event: PointerEvent<HTMLDivElement>) => {
+    const active = drag.current;
+    if (
+      !active ||
+      locked ||
+      active.pointerId !== event.pointerId ||
+      active.surface !== event.currentTarget
+    )
+      return;
     const p = point(event);
-    const mark = drag.current;
-    if (!p || !mark || locked || pointer.current !== event.pointerId) return;
+    if (!p) return;
+    const { mark } = active;
     if (mark.kind === "brush") {
       if (mark.points.length + count >= 4096) return;
       const last = mark.points[mark.points.length - 1];
@@ -57,12 +125,7 @@ export function ReferenceEditor({
         return;
       mark.points.push(p);
     } else mark.points[1] = p;
-    setDrawing({ ...mark, points: [...mark.points] });
-  };
-  const stop = () => {
-    drag.current = null;
-    pointer.current = null;
-    setDrawing(null);
+    return mark;
   };
   return (
     <section className="asset-reference" aria-label="固定参考画面">
@@ -108,21 +171,39 @@ export function ReferenceEditor({
           const p = point(event);
           if (!p) return;
           event.preventDefault();
-          event.currentTarget.setPointerCapture(event.pointerId);
-          pointer.current = event.pointerId;
-          drag.current = { kind: tool, points: [p, p] };
-          setDrawing(drag.current);
+          const surface = event.currentTarget;
+          try {
+            surface.setPointerCapture(event.pointerId);
+          } catch {
+            return;
+          }
+          if (!surface.hasPointerCapture(event.pointerId)) return;
+          const mark: AssetAnnotation = { kind: tool, points: [p, p] };
+          drag.current = { surface, pointerId: event.pointerId, mark };
+          setDrawing({ ...mark, points: [...mark.points] });
         }}
-        onPointerMove={move}
-        onPointerCancel={stop}
-        onLostPointerCapture={stop}
+        onPointerMove={(event) => {
+          const mark = updateStroke(event);
+          if (mark) setDrawing({ ...mark, points: [...mark.points] });
+        }}
+        onPointerCancel={(event) => stop(event.pointerId)}
+        onLostPointerCapture={(event) => stop(event.pointerId)}
         onPointerUp={(event) => {
-          if (pointer.current !== event.pointerId) return;
-          move(event);
-          if (drag.current && !locked) change([...annotations, drag.current]);
-          stop();
-          if (event.currentTarget.hasPointerCapture(event.pointerId))
-            event.currentTarget.releasePointerCapture(event.pointerId);
+          const active = drag.current;
+          if (
+            !active ||
+            active.pointerId !== event.pointerId ||
+            active.surface !== event.currentTarget
+          )
+            return;
+          updateStroke(event);
+          const { mark } = active;
+          stop(event.pointerId);
+          if (
+            !locked &&
+            shouldCommitReferenceAnnotation(mark, frame.width, frame.height)
+          )
+            change([...annotations, mark]);
         }}
       >
         <img
@@ -149,8 +230,8 @@ export function ReferenceEditor({
       )}
       {!locked && (
         <p className="asset-caption">
-          标注只作用于这张截图；实时观察继续更新。{annotations.length} / 64
-          处标注。
+          标注只作用于这张截图；实时观察继续更新。拖动时按 Esc 取消。
+          {annotations.length} / 64 处标注。
         </p>
       )}
     </section>

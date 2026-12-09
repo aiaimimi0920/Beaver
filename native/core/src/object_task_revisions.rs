@@ -2,9 +2,8 @@ use crate::{
     object_task_definition::{
         DefinitionAdopter, RevisePlannedRequest, TaskDefinition, TaskDefinitionRevision,
     },
-    object_task_revision_scope,
     object_task_storage::{self, REVISION_KIND, STATE_KIND, TASK_KIND},
-    object_task_types::{valid_id, PlanProposal, TaskRecord, MAX_REVISION},
+    object_task_types::{valid_id, TaskRecord, MAX_REVISION},
     object_task_validation,
     project_runtime::ProjectRuntime,
 };
@@ -83,22 +82,7 @@ pub(crate) fn revise_planned(
                 "OBJECT_TASK_DEFINITION_UNCHANGED"
             );
             let affected_task_ids =
-                object_task_revision_scope::validate_and_describe(connection, &task)?;
-            let proposal = request.definition.proposal(&task);
-            object_task_validation::validate_available_references(
-                connection,
-                &request.project_id,
-                &proposal,
-            )?;
-            object_task_validation::validate_plan(
-                connection,
-                &request.project_id,
-                &PlanProposal {
-                    tasks: vec![proposal],
-                    ..Default::default()
-                },
-                false,
-            )?;
+                object_task_validation::validate_revision(connection, &task, &request.definition)?;
             request.definition.apply_to(&mut task);
             task.revision += 1;
             state.revision += 1;
@@ -154,3 +138,7 @@ pub(crate) fn history(
     })?;
     rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
 }
+
+#[cfg(test)]
+#[path = "object_task_revision_snapshot_tests.rs"]
+mod snapshot_tests;

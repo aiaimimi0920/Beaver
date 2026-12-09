@@ -153,15 +153,7 @@ func execute_step(step: Dictionary) -> String:
 				held_actions.erase(step.name)
 			await get_tree().process_frame
 		"key":
-			var event := InputEventKey.new()
-			event.keycode = int(step.code)
-			event.physical_keycode = int(step.code)
-			event.pressed = step.pressed
-			Input.parse_input_event(event)
-			if step.pressed:
-				held_keys.append(int(step.code))
-			else:
-				held_keys.erase(int(step.code))
+			send_replay_key(int(step.code), step.pressed)
 			await get_tree().process_frame
 		"click":
 			var node := get_node_or_null(NodePath(step.node))
@@ -200,6 +192,25 @@ func execute_step(step: Dictionary) -> String:
 	return error
 
 
+func send_replay_key(code: int, pressed: bool) -> void:
+	# The replay owns these pressed keys. Repeated presses still emit events,
+	# but one release clears the held state for subsequent shortcut events.
+	if pressed:
+		if not held_keys.has(code):
+			held_keys.append(code)
+	else:
+		held_keys.erase(code)
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.physical_keycode = code
+	event.pressed = pressed
+	event.ctrl_pressed = held_keys.has(KEY_CTRL)
+	event.shift_pressed = held_keys.has(KEY_SHIFT)
+	event.alt_pressed = held_keys.has(KEY_ALT)
+	event.meta_pressed = held_keys.has(KEY_META)
+	Input.parse_input_event(event)
+
+
 func click_location(node: Control) -> Vector2:
 	var canvas_position: Vector2 = node.get_global_transform_with_canvas() * (node.size / 2)
 	var root_viewport := get_viewport()
@@ -225,11 +236,8 @@ func is_embedded_in(view: Viewport, root_viewport: Viewport) -> bool:
 func finish(success: bool) -> void:
 	for action in held_actions:
 		Input.action_release(action)
-	for code in held_keys:
-		var event := InputEventKey.new()
-		event.keycode = code
-		event.pressed = false
-		Input.parse_input_event(event)
+	for code in held_keys.duplicate():
+		send_replay_key(code, false)
 	record.complete = success and record.error.is_empty()
 	record.duration = captures.seconds()
 	write_record()
