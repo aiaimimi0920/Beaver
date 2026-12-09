@@ -171,6 +171,7 @@ pub fn recover(store: &Store) -> Result<()> {
     for mut run in store.list::<Run>("validationRun")? {
         if ["queued", "running"].contains(&run.status.as_str()) {
             run.status = "interrupted".into();
+            run.phase = run.status.clone();
             run.verdict = "needsReview".into();
             run.error = Some(
                 "Application stopped before this run completed; rerun to collect new evidence"
@@ -184,3 +185,7 @@ pub fn recover(store: &Store) -> Result<()> {
 }
 
 pub use super::manifest::import_manifest;
+
+#[cfg(test)]
+#[path = "recovery_phase_tests.rs"]
+mod recovery_phase_tests;

@@ -23,6 +23,11 @@ pub fn string<'a>(input: &'a Value, key: &str) -> Result<&'a str> {
 pub fn public_run(run: &Run) -> Result<Value> {
     let mut value = serde_json::to_value(run)?;
     value.as_object_mut().unwrap().remove("snapshot");
+    // Legacy interrupted runs can retain their old active phase in storage.
+    // Report the current state consistently without rewriting that history.
+    if run.status == "interrupted" && run.phase != run.status {
+        value["phase"] = json!("interrupted");
+    }
     value["snapshotFiles"] = json!(run.snapshot.len());
     Ok(value)
 }

@@ -84,6 +84,16 @@ pub(crate) fn resolve(
     target_frame: &Reference,
     confirmation: &Confirmation,
 ) -> Result<Resolved> {
+    resolve_pair(db, target, target_frame, confirmation).map(|(_, source)| source)
+}
+
+/// Return the entire proven target from the same snapshot, not an unchecked projection.
+pub(crate) fn resolve_pair(
+    db: &Connection,
+    target: &Attempt,
+    target_frame: &Reference,
+    confirmation: &Confirmation,
+) -> Result<(Value, Resolved)> {
     confirmation.validate()?;
     let source = crate::object_attempt_view::read(
         db,
@@ -122,9 +132,12 @@ pub(crate) fn resolve(
         .remove("dataUrl")
         .and_then(|v| v.as_str().map(str::to_owned))
         .context("PREVIEW_FRAME_PNG_REQUIRED")?;
-    Ok(Resolved {
-        confirmation: confirmation.clone(),
-        source_frame: original,
-        data_url,
-    })
+    Ok((
+        current,
+        Resolved {
+            confirmation: confirmation.clone(),
+            source_frame: original,
+            data_url,
+        },
+    ))
 }

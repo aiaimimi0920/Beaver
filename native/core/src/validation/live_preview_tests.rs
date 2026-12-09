@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "live_preview_camera_tests.rs"]
+mod camera;
 #[path = "live_preview_dedup_tests.rs"]
 mod dedup;
 #[path = "live_preview_layout_tests.rs"]

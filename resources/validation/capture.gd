@@ -3,6 +3,7 @@ extends RefCounted
 var owner_node: Node
 var spec: Dictionary
 var record: Dictionary
+var last_record_committed := false
 
 
 func _init(node: Node, config: Dictionary, result: Dictionary) -> void:
@@ -65,6 +66,7 @@ static func compose_window(image: Image, content: Rect2i, window_size: Vector2i)
 
 
 func capture(step: Dictionary, suffix: String) -> String:
+	last_record_committed = false
 	await RenderingServer.frame_post_draw
 	var window := owner_node.get_window()
 	var image := window.get_texture().get_image()
@@ -112,5 +114,5 @@ func capture(step: Dictionary, suffix: String) -> String:
 			"state": state
 		}
 	)
-	owner_node.write_record()
+	last_record_committed = owner_node.write_record()
 	return ""

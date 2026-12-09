@@ -94,19 +94,22 @@ pub(crate) fn resolve(runtime: &ProjectRuntime, attempt: &Attempt) -> Result<Opt
                 "OBJECT_FEEDBACK_IMAGE_SOURCE_MISMATCH"
             );
             if let Some(reference) = &feedback.preview_frame {
-                let relocation = feedback
-                    .relocation
-                    .as_ref()
-                    .map(|confirmation| {
-                        crate::object_run_recovery::resume::rework::relocation::resolve(
-                            db,
-                            &source,
-                            reference,
-                            confirmation,
-                        )
-                    })
-                    .transpose()?;
-                let mut frame = super::super::deferred::frames::resolve(db, &source, reference)?;
+                let (mut frame, relocation) = match &feedback.relocation {
+                    Some(confirmation) => {
+                        let (frame, proof) =
+                            crate::object_run_recovery::resume::rework::relocation::resolve_pair(
+                                db,
+                                &source,
+                                reference,
+                                confirmation,
+                            )?;
+                        (frame, Some(proof))
+                    }
+                    None => (
+                        super::super::deferred::frames::resolve(db, &source, reference)?,
+                        None,
+                    ),
+                };
                 let data_url = frame["frame"]
                     .as_object_mut()
                     .unwrap()

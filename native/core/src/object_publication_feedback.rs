@@ -123,12 +123,13 @@ pub(super) fn frame(
         "PREVIEW_FEEDBACK_SOURCE_MISMATCH"
     );
     if let Some(confirmation) = &item.relocation {
-        super::super::super::resume::rework::relocation::resolve(
+        let (frame, _) = super::super::super::resume::rework::relocation::resolve_pair(
             db,
             &attempt,
             reference,
             confirmation,
         )?;
+        return Ok(Some(frame));
     }
     Ok(Some(deferred::frames::resolve(db, &attempt, reference)?))
 }

@@ -142,7 +142,8 @@ export function ObjectScenePreviewContent({ session }: { session: Session }) {
       {run && (
         <>
           <p role="status">
-            {run.status} · {run.phase}
+            {run.status}
+            {run.phase !== run.status && ` · ${run.phase}`}
           </p>
           {run.error && <p role="alert">{run.error}</p>}
           {result?.integrityError && (

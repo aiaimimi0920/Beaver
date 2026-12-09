@@ -90,15 +90,23 @@ func run_preview() -> void:
 					forget_payload()
 				if not resize_viewport():
 					return
-				controller.apply_view(command.camera)
 				await get_tree().process_frame
 				await RenderingServer.frame_pre_draw
+				var frame_camera: Camera3D = controller.apply_view(command.camera)
+				if not is_instance_valid(frame_camera):
+					fail_frame("PREVIEW_REQUIRES_ACTIVE_CAMERA3D")
+					return
+				var camera: Dictionary = controller.metadata(frame_camera)
 				pick_metadata = (
-					picking.freeze(get_tree().current_scene, controller.camera) if frozen else {}
+					picking.freeze(get_tree().current_scene, frame_camera) if frozen else {}
 				)
 				last_pick = ""
 				await RenderingServer.frame_post_draw
-				if not capture(command.get("acceptedSequence")):
+				if not is_instance_valid(frame_camera) or get_viewport().get_camera_3d() != frame_camera:
+					# A late authored camera cut cannot share the previous camera's evidence.
+					await get_tree().create_timer(0.25).timeout
+					continue
+				if not capture(command.get("acceptedSequence"), camera):
 					return
 				captured_revision = revision
 			else:
@@ -156,7 +164,7 @@ func forget_payload() -> void:
 		published_descriptor.clear()
 
 
-func capture(observed_sequence: Variant) -> bool:
+func capture(observed_sequence: Variant, camera: Dictionary) -> bool:
 	var window := get_window()
 	var size := Vector2i(int(config.width), int(config.height))
 	if window.size != size:
@@ -178,7 +186,6 @@ func capture(observed_sequence: Variant) -> bool:
 	if not content.has_area():
 		return fail_frame("PREVIEW_VIEWPORT_LAYOUT_INVALID")
 	image = present(image, content, window)
-	var camera: Dictionary = controller.metadata()
 	var pixels := PackedByteArray()
 	var descriptor: Dictionary = {}
 	if (

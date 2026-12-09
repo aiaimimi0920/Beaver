@@ -42,9 +42,10 @@ pub(super) fn call(
             );
             validate_saved(item)?;
         }
-        return Ok(Some(
-            json!({"projectId":project,"runId":run.id,"snapshotId":run.snapshot_id,"frames":saved}),
-        ));
+        // Move the verified archive, including its already allocated PNG data.
+        let mut result = json!({"projectId":project,"runId":run.id,"snapshotId":run.snapshot_id});
+        result["frames"] = Value::Array(saved);
+        return Ok(Some(result));
     }
     let request = Request::new(method, input)?;
     if let Some(result) = request.replay(&store)? {
@@ -135,3 +136,7 @@ fn validate_frame(frame: &Value) -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "preview_frames_list_tests.rs"]
+mod list_tests;

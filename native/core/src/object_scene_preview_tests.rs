@@ -100,8 +100,19 @@ fn object_scene_preview_freezes_replays_and_recovers_without_acceptance() -> Res
     .is_err());
     repository::recover(&store)?;
     drop(store);
-    assert_eq!(latest(&f.runtime, &target)?["run"]["status"], "interrupted");
-    assert_ne!(enqueue(&f.runtime, &input(&target, "new-render"))?, receipt);
+    let recovered = latest(&f.runtime, &target)?;
+    assert_eq!(recovered["run"]["status"], "interrupted");
+    assert_eq!(recovered["run"]["phase"], "interrupted");
+    assert_eq!(enqueue(&f.runtime, &request)?, receipt);
+    assert_eq!(latest(&f.runtime, &target)?, recovered);
+    let fresh = enqueue(&f.runtime, &input(&target, "new-render"))?;
+    assert_ne!(fresh, receipt);
+    let current = latest(&f.runtime, &target)?;
+    assert_eq!(current["run"]["id"], fresh["runId"]);
+    assert_eq!(current["run"]["status"], "queued");
+    assert_eq!(current["run"]["phase"], "queued");
+    assert_eq!(current["run"]["snapshotId"], recovered["run"]["snapshotId"]);
+    assert_eq!(current["target"], recovered["target"]);
     Ok(())
 }
 

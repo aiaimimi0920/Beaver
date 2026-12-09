@@ -13,6 +13,9 @@ use std::sync::atomic::AtomicBool;
 mod fixture;
 use fixture::*;
 
+#[path = "object_feedback_relocation_load_tests.rs"]
+mod archive_loads;
+
 #[path = "object_publication_evidence_tests.rs"]
 mod publication_evidence;
 

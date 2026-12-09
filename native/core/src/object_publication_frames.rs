@@ -32,6 +32,12 @@ pub(crate) fn resolve(
 }
 
 pub(crate) fn load(db: &Connection, project: &str, reference: &Reference) -> Result<Value> {
+    #[cfg(test)]
+    OBSERVED_LOADS.with(|loads| {
+        if let Some(observed) = loads.borrow_mut().as_mut() {
+            observed.push(reference.clone());
+        }
+    });
     ensure!(
         crate::object_task_types::valid_id(&reference.run_id)
             && crate::object_task_types::valid_id(&reference.frame_id),
@@ -120,4 +126,32 @@ pub fn list_exact(
         }
         Ok(result)
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    static OBSERVED_LOADS: std::cell::RefCell<Option<Vec<Reference>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Attribute load attempts only to one synchronous test operation on its thread.
+#[cfg(test)]
+pub(crate) fn observe_archive_loads<T>(work: impl FnOnce() -> T) -> (T, Vec<Reference>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OBSERVED_LOADS.with(|loads| {
+                loads.borrow_mut().take();
+            });
+        }
+    }
+    OBSERVED_LOADS.with(|loads| {
+        let mut loads = loads.borrow_mut();
+        assert!(loads.is_none(), "nested archive load observations");
+        *loads = Some(Vec::new());
+    });
+    let _reset = Reset;
+    let result = work();
+    let reads = OBSERVED_LOADS.with(|loads| loads.borrow_mut().take().unwrap());
+    (result, reads)
 }

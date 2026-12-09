@@ -35,15 +35,15 @@ func _ready() -> void:
 	call_deferred("run_flow")
 
 
-func write_record() -> void:
+func write_record() -> bool:
 	var temporary: String = spec.output + "/record.tmp"
 	var file := FileAccess.open(temporary, FileAccess.WRITE)
 	if file == null:
 		get_tree().quit(3)
-		return
-	file.store_string(JSON.stringify(record))
+		return false
+	var written := file.store_string(JSON.stringify(record))
 	file.close()
-	DirAccess.rename_absolute(temporary, spec.output + "/record.json")
+	return written and DirAccess.rename_absolute(temporary, spec.output + "/record.json") == OK
 
 
 func run_flow() -> void:
@@ -62,6 +62,10 @@ func run_flow() -> void:
 		record.completedSteps += 1
 		if spec.video and step.kind != "capture":
 			await captures.capture(step, "keyframe")
+			# The keyframe already published this exact completed-step record.
+			# Keep our second attempt if the write or atomic rename failed.
+			if captures.last_record_committed:
+				continue
 		write_record()
 	finish(true)
 

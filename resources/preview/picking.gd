@@ -13,7 +13,7 @@ func freeze(root: Node, camera: Camera3D) -> Dictionary:
 	meshes.clear()
 	skipped = 0
 	triangles = 0
-	transform = camera.global_transform
+	transform = camera.get_camera_transform()
 	inverse_projection = camera.get_camera_projection().inverse()
 	collect(root, camera.cull_mask)
 	return {"capability": "frozen-static-mesh-ray", "triangles": triangles, "skipped": skipped}
