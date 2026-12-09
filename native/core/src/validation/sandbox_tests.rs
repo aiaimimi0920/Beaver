@@ -161,7 +161,7 @@ fn gut_overlay_real_engine_restores_legacy_and_directory_warning_policies() -> R
     // The editor requires a complete preset, unlike the shared metadata-only fixture.
     fs::write(
         f.project.join("export_presets.cfg"),
-        "[preset.0]\nname=\"Windows Desktop\"\nplatform=\"Windows Desktop\"\nexport_filter=\"all_resources\"\ninclude_filter=\"\"\nexclude_filter=\"\"\n[preset.0.options]\nbinary_format/embed_pck=false\n",
+        "[preset.0]\nname=\"Windows Desktop\"\nplatform=\"Windows Desktop\"\nrunnable=true\nexport_filter=\"all_resources\"\ninclude_filter=\"\"\nexclude_filter=\"\"\n[preset.0.options]\nbinary_format/embed_pck=false\n",
     )?;
     let original = f.files.capture(&f.project)?;
     let mut run = f.run(None)?;
