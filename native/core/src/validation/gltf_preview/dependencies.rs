@@ -185,8 +185,10 @@ fn document(path: &Path, binary: bool) -> Result<GltfModelDocument> {
         bytes.len() as u64 <= MAX_MANIFEST,
         "PREVIEW_GLTF_MANIFEST_LIMIT: JSON 超过 16 MiB"
     );
-    audit_manifest(&bytes)?;
-    Ok(serde_json::from_slice(&bytes)?)
+    // Match publication's text parsing without changing the staged source.
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    audit_manifest(json)?;
+    Ok(serde_json::from_slice(json)?)
 }
 
 fn dependencies(model: &str, doc: &GltfModelDocument) -> Result<BTreeMap<String, u64>> {

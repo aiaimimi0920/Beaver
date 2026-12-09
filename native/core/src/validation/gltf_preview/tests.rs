@@ -80,6 +80,54 @@ fn gltf_static_preview_stages_only_exact_frozen_model_and_local_sidecars() -> Re
 }
 
 #[test]
+fn gltf_static_preview_parses_one_bom_without_rewriting_frozen_bytes() -> Result<()> {
+    const BOM: &[u8] = b"\xef\xbb\xbf";
+    let f = Fixture::new()?;
+    let source = f.temp.path();
+    let files = f.runtime.files();
+    let json = serde_json::to_vec(&document())?;
+    let original = [BOM, &json].concat();
+    let vertices = triangle();
+    write(source, MODEL, &original)?;
+    write(source, BUFFER, &vertices)?;
+    write(source, "unrelated.gd", "extends Node\n")?;
+    let frozen = files.capture(source)?;
+    write(source, MODEL, b"changed live model")?;
+    write(source, BUFFER, b"changed live sidecar")?;
+    let sandbox = tempfile::tempdir()?;
+    let result = dependencies::stage(
+        &files,
+        &frozen,
+        MODEL,
+        sandbox.path(),
+        &AtomicBool::new(false),
+    )?;
+    assert_eq!(result.path, MODEL);
+    assert_eq!(result.sha256, frozen[MODEL]);
+    assert_eq!(fs::read(files.blob(&frozen[MODEL])?)?, original);
+    assert_eq!(fs::read(sandbox.path().join(MODEL))?, original);
+    assert_eq!(fs::read(sandbox.path().join(BUFFER))?, vertices);
+    assert_eq!(fs::read(source.join(MODEL))?, b"changed live model");
+    assert_eq!(fs::read(source.join(BUFFER))?, b"changed live sidecar");
+    assert!(!sandbox.path().join("unrelated.gd").exists());
+
+    write(source, MODEL, [BOM, BOM, &json].concat())?;
+    let invalid = files.capture(source)?;
+    let refused = tempfile::tempdir()?;
+    let error = dependencies::stage(
+        &files,
+        &invalid,
+        MODEL,
+        refused.path(),
+        &AtomicBool::new(false),
+    )
+    .err()
+    .expect("a second BOM must remain invalid");
+    assert!(error.to_string().contains("PREVIEW_GLTF_MANIFEST_INVALID"));
+    Ok(())
+}
+
+#[test]
 fn gltf_static_preview_glb_json_uses_the_same_frozen_sidecar_gate() -> Result<()> {
     const GLB: &str = "models/scene/edge.GLB";
     let f = Fixture::new()?;

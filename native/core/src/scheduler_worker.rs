@@ -2,7 +2,7 @@ use crate::{
     asset_agent,
     asset_sessions::Sessions,
     executor::{Control, Execution, Outcome},
-    scheduler::RuntimeFactory,
+    scheduler::{Launch, RuntimeFactory},
     scheduler_runtime::TaskRuntime,
     validation::task_gate,
 };
@@ -30,18 +30,13 @@ pub(crate) async fn execute(
         if !validate_only && task["decompose"] == true && task["plan"].is_object() {
             return Ok(Outcome::Completed);
         }
-        let mut factory_task = task.clone();
         // A retained task-owned session supplies the existing HOME bridge port.
-        if !validate_only && sessions.client(&id).is_ok() {
-            if let Some(port) = sessions.reserve(&id)? {
-                factory_task["retainedBlenderPort"] = json!(port);
-                factory_task["assetTask"] = json!(true);
-            }
-        }
-        let factory_runtime = runtime.clone();
-        let launch = tokio::task::spawn_blocking(move || factory(&factory_task, &factory_runtime))
-            .await
-            .map_err(|_| "任务环境准备异常")??;
+        let retained_port = if !validate_only && sessions.client(&id).is_ok() {
+            sessions.reserve(&id)?
+        } else {
+            None
+        };
+        let (task, launch) = prepare_launch(task, runtime.clone(), factory, retained_port).await?;
         if cancelled.load(Ordering::SeqCst) {
             return Ok(Outcome::Interrupted);
         }
@@ -147,3 +142,31 @@ pub(crate) async fn execute(
     };
     (id, outcome)
 }
+
+async fn prepare_launch(
+    task: Value,
+    runtime: TaskRuntime,
+    factory: RuntimeFactory,
+    retained_port: Option<u16>,
+) -> Result<(Value, Launch), String> {
+    let (task, launch) = tokio::task::spawn_blocking(move || {
+        let result = if let Some(port) = retained_port {
+            // The bridge port is preparation-only; never rewrite the original task.
+            let mut factory_task = task.clone();
+            factory_task["retainedBlenderPort"] = json!(port);
+            factory_task["assetTask"] = json!(true);
+            factory(&factory_task, &runtime)
+        } else {
+            // The normal preparation borrows the task and returns it unchanged.
+            factory(&task, &runtime)
+        };
+        (task, result)
+    })
+    .await
+    .map_err(|_| "任务环境准备异常")?;
+    Ok((task, launch?))
+}
+
+#[cfg(test)]
+#[path = "scheduler_worker_prepare_tests.rs"]
+mod tests;

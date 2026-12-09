@@ -2,7 +2,7 @@ use super::encode;
 use crate::{
     files::file_hash,
     process::run,
-    validation::{sandbox::Sandbox, test_support::Fixture},
+    validation::{sandbox::Sandbox, test_support::Fixture, video_presentation::SOURCE_PROBE_FILE},
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -178,8 +178,8 @@ fn real_ffmpeg_rejects_a_dropped_middle_frame_before_registering_video() -> Resu
         "Video encoding did not complete"
     );
     assert_eq!(
-        fs::read(good.output.join("recording-source.png"))?,
-        fs::read(bad.output.join("recording-source.png"))?,
+        fs::read(good.output.join(SOURCE_PROBE_FILE))?,
+        fs::read(bad.output.join(SOURCE_PROBE_FILE))?,
         "The first-frame probe must succeed on both inputs"
     );
     assert!(bad.output.join("encoding.log").is_file());

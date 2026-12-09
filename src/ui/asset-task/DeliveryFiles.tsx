@@ -1,6 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { DeliveryCandidate } from "../../shared/asset-delivery";
 import { call, type Run } from "../api";
+import {
+  deliveryDownloadLimit,
+  DeliveryFileReads,
+} from "./delivery-file-reads";
 
 const rasterTypes = new Map([
   ["png", "image/png"],
@@ -41,37 +45,63 @@ function previewFormat(path: string): PreviewFormat {
   return { kind: "legacy" };
 }
 
-export function DeliveryFiles({
-  candidate,
-  run,
-}: {
+type Props = {
   candidate: DeliveryCandidate;
   run: Run;
-}) {
+};
+
+export function DeliveryFiles({ candidate, run }: Props) {
+  return (
+    <CandidateFiles
+      key={JSON.stringify([candidate.taskId, candidate.id])}
+      candidate={candidate}
+      run={run}
+    />
+  );
+}
+
+function CandidateFiles({ candidate, run }: Props) {
   const [preview, setPreview] = useState<{
     path: string;
     url?: string;
     text?: string;
   } | null>(null);
   const [exported, setExported] = useState("");
-  const active = useRef(true);
-  const reading = useRef(0);
-  useEffect(() => {
-    active.current = true;
-    return () => {
-      active.current = false;
-      reading.current++;
-    };
-  }, []);
+  const [reads] = useState(() => new DeliveryFileReads());
+  const [pendingPaths, setPendingPaths] = useState<string[]>([]);
+  useLayoutEffect(() => {
+    reads.open();
+    return () => reads.close();
+  }, [reads]);
   useEffect(
     () => () => {
       if (preview?.url) URL.revokeObjectURL(preview.url);
     },
     [preview],
   );
-  const read = (path: string, format: PreviewFormat, download: boolean) => {
-    const sequence = ++reading.current;
-    if (!download && format.kind === "export-only") {
+  const readBytes = async (path: string, current: () => boolean) => {
+    if (!current()) return;
+    try {
+      const response = await call<{
+        path: string;
+        sha256: string;
+        base64: string;
+      }>("assetTask.deliveryFile", {
+        id: candidate.taskId,
+        candidateId: candidate.id,
+        path,
+      });
+      if (!current()) return;
+      if (response.path !== path || response.sha256 !== candidate.files[path])
+        throw new Error(`文件回执与当前候选不一致：${path}`);
+      return Uint8Array.from(atob(response.base64), (c) => c.charCodeAt(0));
+    } catch (error) {
+      if (current()) throw error;
+    }
+  };
+  const view = (path: string, format: PreviewFormat) => {
+    const current = reads.preview();
+    if (format.kind === "export-only") {
       const open =
         format.extension === "blend"
           ? "请用 Blender 打开。"
@@ -85,33 +115,10 @@ export function DeliveryFiles({
       });
       return;
     }
-    const current = () => active.current && sequence === reading.current;
     return run(async () => {
-      let response: { base64: string };
-      try {
-        response = await call<{ base64: string }>("assetTask.deliveryFile", {
-          id: candidate.taskId,
-          candidateId: candidate.id,
-          path,
-        });
-      } catch (error) {
-        if (!current()) return;
-        throw error;
-      }
-      if (!current()) return;
-      const bytes = Uint8Array.from(atob(response.base64), (c) =>
-        c.charCodeAt(0),
-      );
-      if (download) {
-        const url = URL.createObjectURL(
-          new Blob([bytes], { type: "application/octet-stream" }),
-        );
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = path.split("/").pop() || "candidate";
-        link.click();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      } else if (format.kind === "image") {
+      const bytes = await readBytes(path, current);
+      if (!bytes || !current()) return;
+      if (format.kind === "image") {
         setPreview({
           path,
           url: URL.createObjectURL(new Blob([bytes], { type: format.mime })),
@@ -131,6 +138,27 @@ export function DeliveryFiles({
       }
     });
   };
+  const download = (path: string) => {
+    const ticket = reads.download(path);
+    if (!ticket) return;
+    setPendingPaths(reads.pendingPaths);
+    return run(async () => {
+      try {
+        const bytes = await readBytes(path, ticket.current);
+        if (!bytes || !ticket.current()) return;
+        const url = URL.createObjectURL(
+          new Blob([bytes], { type: "application/octet-stream" }),
+        );
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = path.split("/").pop() || "candidate";
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } finally {
+        if (ticket.finish()) setPendingPaths(reads.pendingPaths);
+      }
+    });
+  };
   return (
     <section className="delivery-files">
       <p>以下内容来自提交时的文件副本。左侧观察窗口显示实时场景。</p>
@@ -141,7 +169,7 @@ export function DeliveryFiles({
               "assetTask.deliveryExport",
               { id: candidate.taskId, candidateId: candidate.id },
             );
-            if (active.current) setExported(result.path);
+            if (reads.active) setExported(result.path);
           })
         }
       >
@@ -152,18 +180,33 @@ export function DeliveryFiles({
           已导出：<code>{exported}</code>
         </p>
       )}
+      {pendingPaths.length > 0 && (
+        <p role="status">
+          正在读取 {pendingPaths.length} 项下载（最多同时读取{" "}
+          {deliveryDownloadLimit} 项）。
+        </p>
+      )}
       <ul>
         {Object.entries(candidate.files).map(([path, hash]) => {
           const format = previewFormat(path);
+          const downloading = pendingPaths.includes(path);
           return (
             <li key={path}>
               <strong>{path}</strong>
               <small>SHA-256：{hash}</small>
               <div className="asset-toolbar">
-                <button onClick={() => void read(path, format, false)}>
+                <button onClick={() => void view(path, format)}>
                   {format.kind === "export-only" ? "查看方式" : "查看"}
                 </button>
-                <button onClick={() => void read(path, format, true)}>
+                <button
+                  aria-busy={downloading || undefined}
+                  aria-disabled={
+                    downloading || pendingPaths.length >= deliveryDownloadLimit
+                      ? true
+                      : undefined
+                  }
+                  onClick={() => void download(path)}
+                >
                   下载
                 </button>
               </div>

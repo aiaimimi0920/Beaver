@@ -2,7 +2,9 @@ use super::sandbox::{engine_path, Sandbox};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{fs, path::Path, sync::atomic::AtomicBool};
+use std::{fs, io::Read, path::Path, sync::atomic::AtomicBool};
+
+pub(super) const SOURCE_PROBE_FILE: &str = "recording-source.framecrc";
 
 #[derive(Deserialize)]
 struct Presentation {
@@ -19,7 +21,7 @@ pub(super) fn filter(
     cancelled: &AtomicBool,
 ) -> Result<String> {
     let source = engine_path(&sandbox.output.join("recording.avi"));
-    let probe = sandbox.output.join("recording-source.png");
+    let probe = sandbox.output.join(SOURCE_PROBE_FILE);
     let output = sandbox.execute(
         ffmpeg,
         &[
@@ -31,8 +33,14 @@ pub(super) fn filter(
             "0:v:0",
             "-frames:v",
             "1",
-            "-update",
+            "-c:v",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+            "-threads:v",
             "1",
+            "-f",
+            "framecrc",
             &engine_path(&probe),
         ],
         60,
@@ -40,8 +48,98 @@ pub(super) fn filter(
     )?;
     fs::write(sandbox.output.join("recording-probe.log"), &output.text)?;
     ensure!(output.code == 0, "Cannot inspect Movie Maker output");
-    let dimensions = image::image_dimensions(&probe)?;
+    let dimensions =
+        decoded_probe_dimensions(&probe).context("Cannot inspect Movie Maker output")?;
     presentation_filter(record, dimensions)
+}
+
+const MAX_PROBE_BYTES: u64 = 4 * 1024;
+
+fn decoded_probe_dimensions(path: &Path) -> Result<(u32, u32)> {
+    let mut report = String::new();
+    fs::File::open(path)?
+        .take(MAX_PROBE_BYTES + 1)
+        .read_to_string(&mut report)?;
+    ensure!(
+        report.len() as u64 <= MAX_PROBE_BYTES,
+        "Movie Maker frame probe exceeds size limit"
+    );
+    parse_decoded_probe(&report)
+}
+
+fn parse_decoded_probe(report: &str) -> Result<(u32, u32)> {
+    let mut dimensions = None;
+    let mut packet_bytes = None;
+    let mut video = false;
+    let mut rawvideo = false;
+    for line in report
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if let Some(value) = line.strip_prefix("#dimensions ") {
+            let (width, height) = value
+                .strip_prefix("0: ")
+                .and_then(|value| value.split_once('x'))
+                .context("Invalid Movie Maker frame dimensions")?;
+            let width = width.parse::<u32>()?;
+            let height = height.parse::<u32>()?;
+            ensure!(
+                width > 0 && height > 0 && dimensions.replace((width, height)).is_none(),
+                "Invalid Movie Maker frame dimensions"
+            );
+        } else if line.starts_with("#media_type ") {
+            ensure!(
+                !video && line == "#media_type 0: video",
+                "Invalid Movie Maker probe stream"
+            );
+            video = true;
+        } else if line.starts_with("#codec_id ") {
+            ensure!(
+                !rawvideo && line == "#codec_id 0: rawvideo",
+                "Invalid Movie Maker probe codec"
+            );
+            rawvideo = true;
+        } else if !line.starts_with('#') {
+            ensure!(
+                packet_bytes.is_none(),
+                "Movie Maker probe produced multiple frames"
+            );
+            let mut fields = line.split(',').map(str::trim);
+            ensure!(
+                fields.next() == Some("0"),
+                "Invalid Movie Maker probe frame stream"
+            );
+            for _ in 0..3 {
+                fields
+                    .next()
+                    .context("Missing Movie Maker frame timestamp")?
+                    .parse::<i64>()?;
+            }
+            packet_bytes = Some(
+                fields
+                    .next()
+                    .context("Missing Movie Maker frame size")?
+                    .parse::<u64>()?,
+            );
+            let checksum = fields
+                .next()
+                .and_then(|field| field.strip_prefix("0x"))
+                .context("Missing Movie Maker frame checksum")?;
+            ensure!(
+                checksum.len() == 8 && checksum.bytes().all(|ch| ch.is_ascii_hexdigit()),
+                "Invalid Movie Maker frame checksum"
+            );
+        }
+    }
+    let (width, height) = dimensions.context("Missing Movie Maker frame dimensions")?;
+    // The probe emits packed gray8: exactly one byte per decoded pixel.
+    // Stream metadata without this packet does not prove that any frame decoded.
+    ensure!(
+        video && rawvideo && packet_bytes == Some(u64::from(width) * u64::from(height)),
+        "Missing or incomplete decoded Movie Maker frame"
+    );
+    Ok((width, height))
 }
 
 fn presentation_filter(record: &Value, source: (u32, u32)) -> Result<String> {
@@ -86,6 +184,50 @@ fn presentation_filter(record: &Value, source: (u32, u32)) -> Result<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const DECODED_GRAY: &str = concat!(
+        "#software: FFmpeg\n",
+        "#media_type 0: video\n",
+        "#codec_id 0: rawvideo\n",
+        "#dimensions 0: 1280x720\n",
+        "0,          0,          0,        1,   921600, 0x4d2c8279\n",
+    );
+
+    #[test]
+    fn probe_requires_one_real_frame_with_matching_dimensions() -> Result<()> {
+        assert_eq!(parse_decoded_probe(DECODED_GRAY)?, (1280, 720));
+        assert_eq!(
+            parse_decoded_probe(&DECODED_GRAY.replace("\n", "\r\n"))?,
+            (1280, 720)
+        );
+        for report in [
+            DECODED_GRAY.lines().take(4).collect::<Vec<_>>().join("\n"),
+            DECODED_GRAY.replace("1280x720", "0x720"),
+            DECODED_GRAY.replace("1280x720", "1920x720"),
+            DECODED_GRAY.replace("921600", "921599"),
+            DECODED_GRAY.replace("0x4d2c8279", "0xnotahash"),
+            DECODED_GRAY.replace("#codec_id 0: rawvideo", "#codec_id 0: wrapped_avframe"),
+            DECODED_GRAY.replace("\n0,", "\n1,"),
+            format!("{DECODED_GRAY}#dimensions 0: 960x720\n"),
+            format!("{DECODED_GRAY}0, 1, 1, 1, 921600, 0x4d2c8279\n"),
+        ] {
+            assert!(parse_decoded_probe(&report).is_err(), "accepted {report}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn movie_probe_read_has_exact_byte_limit() -> Result<()> {
+        let input = tempfile::NamedTempFile::new()?;
+        let prefix = "# ";
+        let filler = MAX_PROBE_BYTES as usize - DECODED_GRAY.len() - prefix.len();
+        let report = format!("{DECODED_GRAY}{prefix}{}", "a".repeat(filler));
+        fs::write(input.path(), &report)?;
+        assert_eq!(decoded_probe_dimensions(input.path())?, (1280, 720));
+        fs::write(input.path(), report + "x")?;
+        assert!(decoded_probe_dimensions(input.path()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn video_presentation_preserves_bars_and_rejects_cropped_movies() -> Result<()> {
