@@ -4,6 +4,7 @@ import type {
   DeliveryDecision,
   DeliveryState,
 } from "../../shared/asset-delivery";
+import type { TaskStatus } from "../../shared/types";
 import { call, type Run } from "../api";
 import { errorMessage } from "../notification-state";
 import { DeliveryFiles } from "./DeliveryFiles";
@@ -14,6 +15,7 @@ import {
   sameDeliveryScope,
   type DeliveryReviewDraft,
 } from "./delivery-review-draft";
+import { stageDeliveryPresentation } from "./asset-delivery-presentation";
 import "./asset-delivery.css";
 
 export function DeliveryPanel({
@@ -28,7 +30,7 @@ export function DeliveryPanel({
   projectId: string;
   review: DeliveryReviewDraft;
   asset: AssetTaskState;
-  status: string;
+  status: TaskStatus;
   run: Run;
 }) {
   const [data, setData] = useState<DeliveryState | null>(null);
@@ -107,7 +109,7 @@ export function DeliveryPanel({
   const candidates = data.candidates.filter((item) => item.taskId === id);
   const candidate =
     candidates.find((item) => item.id === selected) ?? candidates[0];
-  const current = asset.stages[flow?.approved.length ?? 0];
+  const presentation = stageDeliveryPresentation(asset, data, status);
   const pending = !!candidate && flow?.pending === candidate.id;
   const reopen =
     candidate && !flow?.pending && flow?.approved.includes(candidate.id);
@@ -153,17 +155,13 @@ export function DeliveryPanel({
   return (
     <section className="delivery-panel">
       <h2>阶段交付</h2>
-      <p>
-        {flow?.templateId} · 模板版本 {flow?.templateVersion} · 已批准{" "}
-        {flow?.approved.length} / {asset.stages.length}
-      </p>
-      <p role="status">
-        {flow?.pending
-          ? "等待批准候选文件"
-          : current
-            ? `当前阶段：${current.name}`
-            : "所有阶段已批准，等待任务完成检查与合入"}
-      </p>
+      {presentation.current && (
+        <p>
+          {flow?.templateId} · 模板版本 {flow?.templateVersion} · 已批准{" "}
+          {flow?.approved.length} / {asset.stages.length}
+        </p>
+      )}
+      <p role="status">{presentation.label}</p>
       {busy && <p role="status">正在确认审批结果，暂不能重复提交。</p>}
       {otherDraft && (
         <section className="asset-notice" aria-label="保留的未提交意见">
@@ -203,7 +201,7 @@ export function DeliveryPanel({
           </button>
         </section>
       )}
-      <WorkPanel work={data.work} currentStage={current?.id} />
+      <WorkPanel work={data.work} currentStage={presentation.stage?.id} />
       {candidate ? (
         <>
           <label>
@@ -216,11 +214,13 @@ export function DeliveryPanel({
               {candidates.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.stageId} ·{" "}
-                  {flow?.pending === item.id
-                    ? "待审批"
-                    : flow?.approved.includes(item.id)
-                      ? "已批准"
-                      : "历史版本"}{" "}
+                  {!presentation.current
+                    ? "历史快照"
+                    : flow?.pending === item.id
+                      ? "待审批"
+                      : flow?.approved.includes(item.id)
+                        ? "已批准"
+                        : "历史版本"}{" "}
                   · {item.createdAt} · {item.id.slice(0, 8)}
                 </option>
               ))}
@@ -298,7 +298,11 @@ export function DeliveryPanel({
             ))}
         </>
       ) : (
-        <p>等待 Codex 提交本阶段的实际文件。</p>
+        <p>
+          {presentation.current
+            ? "等待 Codex 提交本阶段的实际文件。"
+            : "没有可浏览的历史候选。"}
+        </p>
       )}
       <FrameworkPanel
         key={id}

@@ -19,7 +19,7 @@ pub(super) fn filter(
     sandbox: &Sandbox,
     record: &Value,
     cancelled: &AtomicBool,
-) -> Result<String> {
+) -> Result<(String, Option<u32>)> {
     let source = engine_path(&sandbox.output.join("recording.avi"));
     let probe = sandbox.output.join(SOURCE_PROBE_FILE);
     let output = sandbox.execute(
@@ -48,14 +48,16 @@ pub(super) fn filter(
     )?;
     fs::write(sandbox.output.join("recording-probe.log"), &output.text)?;
     ensure!(output.code == 0, "Cannot inspect Movie Maker output");
-    let dimensions =
-        decoded_probe_dimensions(&probe).context("Cannot inspect Movie Maker output")?;
-    presentation_filter(record, dimensions)
+    let (dimensions, observed_fps) =
+        decoded_probe(&probe).context("Cannot inspect Movie Maker output")?;
+    Ok((presentation_filter(record, dimensions)?, observed_fps))
 }
 
 const MAX_PROBE_BYTES: u64 = 4 * 1024;
 
-fn decoded_probe_dimensions(path: &Path) -> Result<(u32, u32)> {
+type DecodedProbe = ((u32, u32), Option<u32>);
+
+fn decoded_probe(path: &Path) -> Result<DecodedProbe> {
     let mut report = String::new();
     fs::File::open(path)?
         .take(MAX_PROBE_BYTES + 1)
@@ -67,9 +69,12 @@ fn decoded_probe_dimensions(path: &Path) -> Result<(u32, u32)> {
     parse_decoded_probe(&report)
 }
 
-fn parse_decoded_probe(report: &str) -> Result<(u32, u32)> {
+fn parse_decoded_probe(report: &str) -> Result<DecodedProbe> {
     let mut dimensions = None;
     let mut packet_bytes = None;
+    let mut duration_ticks = 0;
+    let mut time_base = None;
+    let mut ambiguous_clock = false;
     let mut video = false;
     let mut rawvideo = false;
     for line in report
@@ -77,7 +82,11 @@ fn parse_decoded_probe(report: &str) -> Result<(u32, u32)> {
         .map(str::trim)
         .filter(|line| !line.is_empty())
     {
-        if let Some(value) = line.strip_prefix("#dimensions ") {
+        if let Some(value) = line.strip_prefix("#tb ") {
+            if time_base.replace(value).is_some() {
+                ambiguous_clock = true;
+            }
+        } else if let Some(value) = line.strip_prefix("#dimensions ") {
             let (width, height) = value
                 .strip_prefix("0: ")
                 .and_then(|value| value.split_once('x'))
@@ -110,12 +119,16 @@ fn parse_decoded_probe(report: &str) -> Result<(u32, u32)> {
                 fields.next() == Some("0"),
                 "Invalid Movie Maker probe frame stream"
             );
-            for _ in 0..3 {
+            for _ in 0..2 {
                 fields
                     .next()
                     .context("Missing Movie Maker frame timestamp")?
                     .parse::<i64>()?;
             }
+            duration_ticks = fields
+                .next()
+                .context("Missing Movie Maker frame timestamp")?
+                .parse::<i64>()?;
             packet_bytes = Some(
                 fields
                     .next()
@@ -139,7 +152,23 @@ fn parse_decoded_probe(report: &str) -> Result<(u32, u32)> {
         video && rawvideo && packet_bytes == Some(u64::from(width) * u64::from(height)),
         "Missing or incomplete decoded Movie Maker frame"
     );
-    Ok((width, height))
+    let observed_fps = (!ambiguous_clock)
+        .then(|| first_packet_rate(time_base?, duration_ticks))
+        .flatten();
+    Ok(((width, height), observed_fps))
+}
+
+fn first_packet_rate(time_base: &str, duration_ticks: i64) -> Option<u32> {
+    let (numerator, denominator) = time_base.strip_prefix("0: ")?.split_once('/')?;
+    let numerator = numerator.parse::<u64>().ok()?;
+    let denominator = denominator.parse::<u64>().ok()?;
+    let frame_numerator = numerator.checked_mul(u64::try_from(duration_ticks).ok()?)?;
+    if frame_numerator == 0 || denominator % frame_numerator != 0 {
+        return None;
+    }
+    u32::try_from(denominator / frame_numerator)
+        .ok()
+        .filter(|fps| *fps > 0)
 }
 
 fn presentation_filter(record: &Value, source: (u32, u32)) -> Result<String> {
@@ -187,6 +216,7 @@ mod tests {
 
     const DECODED_GRAY: &str = concat!(
         "#software: FFmpeg\n",
+        "#tb 0: 1/30\n",
         "#media_type 0: video\n",
         "#codec_id 0: rawvideo\n",
         "#dimensions 0: 1280x720\n",
@@ -195,10 +225,10 @@ mod tests {
 
     #[test]
     fn probe_requires_one_real_frame_with_matching_dimensions() -> Result<()> {
-        assert_eq!(parse_decoded_probe(DECODED_GRAY)?, (1280, 720));
+        assert_eq!(parse_decoded_probe(DECODED_GRAY)?, ((1280, 720), Some(30)));
         assert_eq!(
             parse_decoded_probe(&DECODED_GRAY.replace("\n", "\r\n"))?,
-            (1280, 720)
+            ((1280, 720), Some(30))
         );
         for report in [
             DECODED_GRAY.lines().take(4).collect::<Vec<_>>().join("\n"),
@@ -217,15 +247,44 @@ mod tests {
     }
 
     #[test]
+    fn first_probe_cadence_requires_one_exact_integer_rate() -> Result<()> {
+        for fps in [1, 2, 24, 60] {
+            let report = DECODED_GRAY.replace("#tb 0: 1/30", &format!("#tb 0: 1/{fps}"));
+            assert_eq!(parse_decoded_probe(&report)?, ((1280, 720), Some(fps)));
+        }
+        assert_eq!(first_packet_rate("0: 1/60", 2), Some(30));
+        for clock in [
+            "",
+            "#tb 1: 1/30",
+            "#tb 0: 1001/30000",
+            "#tb 0: 1/30\n#tb 0: 1/30",
+            "#tb 0: 0/30",
+            "#tb 0: 1/0",
+            "#tb 0: invalid",
+        ] {
+            let report = DECODED_GRAY.replace("#tb 0: 1/30", clock);
+            assert_eq!(
+                parse_decoded_probe(&report)?,
+                ((1280, 720), None),
+                "{clock}"
+            );
+        }
+        assert_eq!(first_packet_rate("0: 1/30", 0), None);
+        assert_eq!(first_packet_rate("0: 1/30", -1), None);
+        assert_eq!(first_packet_rate("0: 18446744073709551615/30", 2), None);
+        Ok(())
+    }
+
+    #[test]
     fn movie_probe_read_has_exact_byte_limit() -> Result<()> {
         let input = tempfile::NamedTempFile::new()?;
         let prefix = "# ";
         let filler = MAX_PROBE_BYTES as usize - DECODED_GRAY.len() - prefix.len();
         let report = format!("{DECODED_GRAY}{prefix}{}", "a".repeat(filler));
         fs::write(input.path(), &report)?;
-        assert_eq!(decoded_probe_dimensions(input.path())?, (1280, 720));
+        assert_eq!(decoded_probe(input.path())?, ((1280, 720), Some(30)));
         fs::write(input.path(), report + "x")?;
-        assert!(decoded_probe_dimensions(input.path()).is_err());
+        assert!(decoded_probe(input.path()).is_err());
         Ok(())
     }
 

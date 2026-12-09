@@ -194,7 +194,7 @@ export function AssetTaskWindow({ id }: { id: string }) {
                 hidden={tab !== "feedback"}
                 className="asset-task-panel asset-task-scroll"
               >
-                <AssetProgress asset={state.asset} />
+                <AssetProgress asset={state.asset} status={state.task.status} />
                 {state.asset.delivery ? (
                   <p className="asset-notice">
                     本任务按阶段交付。请在“阶段交付”中查看候选文件、批准或提出修改意见。

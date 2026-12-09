@@ -1,4 +1,6 @@
 import type { AssetTaskState } from "../../shared/asset-task";
+import type { TaskStatus } from "../../shared/types";
+import { productionPhaseLabel } from "./asset-delivery-presentation";
 
 const stageNames: Record<string, string> = {
   pending: "待开始",
@@ -10,19 +12,20 @@ const stageNames: Record<string, string> = {
   checking: "需复核",
   failed: "失败",
 };
-const phaseNames: Record<string, string> = {
-  producing: "制作中",
-  adjusting: "调整中",
-  ready: "已核验，等待交付",
-};
 
-export function AssetProgress({ asset }: { asset: AssetTaskState }) {
+export function AssetProgress({
+  asset,
+  status,
+}: {
+  asset: AssetTaskState;
+  status: TaskStatus;
+}) {
   const names = new Map(asset.stages.map((stage) => [stage.id, stage.name]));
   return (
     <section className="asset-progress" aria-label="实际制作阶段">
       <header>
         <strong>
-          第 {asset.round} 轮 · {phaseNames[asset.phase] ?? asset.phase}
+          第 {asset.round} 轮 · {productionPhaseLabel(asset.phase, status)}
         </strong>
         <span>
           {asset.stages.filter((stage) => stage.status === "completed").length}{" "}

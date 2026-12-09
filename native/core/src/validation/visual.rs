@@ -58,7 +58,8 @@ pub fn execute(
     run.log = sandbox.import(engine, cancelled)?;
     // Only the visual process, not the importer, may stage startup saves.
     initial_saves::stage(&sandbox.project, &flow.definition.config.saves)?;
-    let fps = flow.definition.config.fps.to_string();
+    let fixed_fps = flow.definition.config.fps;
+    let fps = fixed_fps.to_string();
     let resolution = format!(
         "{}x{}",
         flow.definition.config.width, flow.definition.config.height
@@ -124,6 +125,7 @@ pub fn execute(
             sandbox,
             run,
             &record,
+            Some(fixed_fps),
             cancelled,
             progress,
         )?;
@@ -178,6 +180,7 @@ fn encode(
     sandbox: &Sandbox,
     run: &mut Run,
     record: &Value,
+    fixed_godot_fps: Option<u32>,
     cancelled: &AtomicBool,
     progress: &impl Fn(&Run),
 ) -> Result<()> {
@@ -185,7 +188,8 @@ fn encode(
     progress(run);
     let source = engine_path(&sandbox.output.join("recording.avi"));
     let target = engine_path(&sandbox.output.join("recording.webm"));
-    let filter = super::video_presentation::filter(ffmpeg, sandbox, record, cancelled)?;
+    let (filter, observed_fps) =
+        super::video_presentation::filter(ffmpeg, sandbox, record, cancelled)?;
     let output = sandbox.execute(
         ffmpeg,
         &[
@@ -233,7 +237,17 @@ fn encode(
         .unwrap_or(0.0)
         / 1_000_000.0;
     let definition = &run.flow.as_ref().context("Missing flow")?.definition;
-    if !recording_timeline_matches(duration, encoded, definition.config.fps, &output.text) {
+    // Only this runner's fixed-rate Godot recording is eligible for the
+    // picture-count check, and only when the decoded cadence agrees.
+    let picture_fps =
+        fixed_godot_fps.filter(|fps| *fps == definition.config.fps && Some(*fps) == observed_fps);
+    if !recording_timeline_matches(
+        duration,
+        encoded,
+        definition.config.fps,
+        picture_fps,
+        &output.text,
+    ) {
         bail!("Encoded video is truncated or its timeline is inconsistent");
     }
     let references = video_references(
@@ -256,9 +270,26 @@ fn encode(
     Ok(())
 }
 
-fn recording_timeline_matches(duration: f64, encoded: f64, fps: u32, progress: &str) -> bool {
+fn recording_timeline_matches(
+    duration: f64,
+    encoded: f64,
+    fps: u32,
+    picture_fps: Option<u32>,
+    progress: &str,
+) -> bool {
     if duration <= 0.0 {
         return false;
+    }
+    let final_progress = final_video_progress(progress);
+    if let Some(clock) = picture_fps.filter(|clock| *clock > 0 && *clock == fps) {
+        // Audio can determine the muxer's end time after the picture ends.
+        // Check picture coverage with the existing one-second tolerance.
+        let Some([Some(frames), ..]) = final_progress else {
+            return false;
+        };
+        if frames == 0 || duration - frames as f64 / f64::from(clock) > 1.0 {
+            return false;
+        }
     }
     if (encoded - duration).abs() <= 1.0 {
         return true;
@@ -277,10 +308,10 @@ fn recording_timeline_matches(duration: f64, encoded: f64, fps: u32, progress: &
         return false;
     };
     encoded == expected_frames as f64
-        && final_video_progress(progress) == Some([expected_frames, expected_time, 0, 0])
+        && final_progress == Some([Some(expected_frames), Some(expected_time), Some(0), Some(0)])
 }
 
-fn final_video_progress(progress: &str) -> Option<[u64; 4]> {
+fn final_video_progress(progress: &str) -> Option<[Option<u64>; 4]> {
     let mut lines = progress
         .lines()
         .rev()
@@ -307,7 +338,7 @@ fn final_video_progress(progress: &str) -> Option<[u64; 4]> {
             return None;
         }
     }
-    Some([values[0]?, values[1]?, values[2]?, values[3]?])
+    Some(values)
 }
 
 fn video_references<'a>(

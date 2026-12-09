@@ -13,6 +13,7 @@ fn gut_overlay_is_sandbox_only_and_preserves_other_upstream_files() -> Result<()
     let bytes = include_bytes!("../../../../resources/validation/gut-9.4.0.zip");
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     let mut loader_found = false;
+    let mut junit_found = false;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
         if entry.is_dir() {
@@ -29,11 +30,23 @@ fn gut_overlay_is_sandbox_only_and_preserves_other_upstream_files() -> Result<()
                 include_bytes!("../../../../resources/validation/gut_loader.gd")
             );
             loader_found = true;
+        } else if name == "addons/gut/junit_xml_export.gd" {
+            let patched = String::from_utf8(installed)?;
+            let before = String::from_utf8(upstream)?;
+            assert_eq!(patched.matches("str(value).xml_escape(true)").count(), 1);
+            assert_eq!(
+                patched.replacen("str(value).xml_escape(true)", "value", 1),
+                before
+            );
+            let mut changed = before.into_bytes();
+            changed[0] ^= 1;
+            assert!(sandbox::pinned_gut_junit_exporter(&changed).is_err());
+            junit_found = true;
         } else {
             assert_eq!(installed, upstream, "Unexpected upstream change: {name}");
         }
     }
-    assert!(loader_found);
+    assert!(loader_found && junit_found);
     assert_eq!(f.files.capture(&f.project)?, original);
     assert!(!f.project.join("addons/gut").exists());
     Ok(())
@@ -285,5 +298,61 @@ fn gut_reuse_retains_the_existing_symbolic_link_rejection() -> Result<()> {
     std::os::unix::fs::symlink(&other, &member)?;
     assert!(sandbox.install_gut().is_err());
     assert_eq!(fs::read(&other)?, contents);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires BEAVER_TEST_GODOT pointing to a real Godot editor"]
+fn gut_junit_real_engine_preserves_exact_escaped_script_paths() -> Result<()> {
+    let engine = std::env::var("BEAVER_TEST_GODOT").context("Set BEAVER_TEST_GODOT")?;
+    let f = Fixture::new()?;
+    // This fixture does not export a game or need the metadata-only preset.
+    fs::remove_file(f.project.join("export_presets.cfg"))?;
+    let scripts = [
+        ("tests/UI & Audio", "test_motion.gd"),
+        ("tests/普通", "test_control.gd"),
+    ];
+    for (directory, name) in scripts {
+        fs::create_dir_all(f.project.join(directory))?;
+        fs::write(
+            f.project.join(directory).join(name),
+            "extends GutTest\nfunc test_case() -> void:\n\tassert_eq(2 + 2, 4)\n",
+        )?;
+    }
+    fs::write(
+        f.project.join("beaver.validation.json"),
+        r#"{"code":{"directories":["tests/UI & Audio","tests/普通"]}}"#,
+    )?;
+    let original = f.files.capture(&f.project)?;
+    let mut run = f.run(None)?;
+    runner::execute(
+        &f.files,
+        Path::new(&engine),
+        None,
+        &mut run,
+        &AtomicBool::new(false),
+        |_| {},
+    );
+    anyhow::ensure!(
+        super::code::green(&run),
+        "GUT did not accept the exact escaped source: {:?}",
+        run.error
+    );
+    super::code::validate(&f.files, &run)?;
+    let report = run.code.as_ref().context("GUT report missing")?;
+    assert_eq!(report.passed, 2);
+    let mut actual: Vec<_> = report.cases.iter().map(|case| case.file.as_str()).collect();
+    actual.sort_unstable();
+    assert_eq!(
+        actual,
+        [
+            "tests/UI & Audio/test_motion.gd",
+            "tests/普通/test_control.gd"
+        ]
+    );
+    let output = super::repository::run_dir(&f.files, &run.id)?;
+    let raw = fs::read_to_string(output.join("gut.xml"))?;
+    assert!(raw.contains(r#"classname="tests/UI &amp; Audio/test_motion.gd""#));
+    assert_eq!(f.files.capture(&f.project)?, original);
     Ok(())
 }

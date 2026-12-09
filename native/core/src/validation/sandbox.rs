@@ -19,6 +19,9 @@ mod godot_diagnostics;
 const GUT: &[u8] = include_bytes!("../../../../resources/validation/gut-9.4.0.zip");
 const HASH: &str = "c54428c250f55a2945282ce462f1aecffac0133a7af2c459ac2ed286ddd0b83e";
 
+const GUT_JUNIT_EXPORTER: &str = "addons/gut/junit_xml_export.gd";
+const GUT_JUNIT_HASH: &str = "89f1181513ef0d9cd204a478409801d9e24a0998115c9654937cb366e33de46d";
+
 pub struct Sandbox {
     _temporary: tempfile::TempDir,
     pub project: PathBuf,
@@ -86,6 +89,7 @@ impl Sandbox {
         }
         let reuse_existing = safe_path(&self.project, "addons/gut").is_ok_and(|path| path.is_dir());
         let mut archive = zip::ZipArchive::new(Cursor::new(GUT))?;
+        let mut junit_seen = false;
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index)?;
             let name = entry.name().replace('\\', "/");
@@ -97,6 +101,30 @@ impl Sandbox {
             }
             let path = safe_path(&self.project, &name)?;
             fs::create_dir_all(path.parent().context("Archive member parent missing")?)?;
+            if name == GUT_JUNIT_EXPORTER {
+                anyhow::ensure!(!junit_seen, "Duplicate pinned GUT JUnit exporter");
+                let size = entry.size();
+                let mut upstream = Vec::new();
+                entry.take(size + 1).read_to_end(&mut upstream)?;
+                anyhow::ensure!(
+                    upstream.len() as u64 == size,
+                    "Invalid bundled GUT member size"
+                );
+                let patched = pinned_gut_junit_exporter(&upstream)?;
+                let patched_size = patched.len() as u64;
+                let retained = reuse_existing
+                    && writable_gut_member(&path, patched_size).is_some_and(|mut existing| {
+                        same_gut_member(&mut existing, patched.as_bytes())
+                            && checked_asset_metadata(&self.project, &name).is_ok_and(|current| {
+                                gut_member_still_at_path(&existing, &current, patched_size)
+                            })
+                    });
+                if !retained {
+                    fs::write(safe_path(&self.project, &name)?, patched)?;
+                }
+                junit_seen = true;
+                continue;
+            }
             if reuse_existing {
                 let size = entry.size();
                 if let Some(mut existing) = writable_gut_member(&path, size) {
@@ -120,6 +148,7 @@ impl Sandbox {
             }
             std::io::copy(&mut entry, &mut fs::File::create(path)?)?;
         }
+        anyhow::ensure!(junit_seen, "Pinned GUT JUnit exporter missing");
         // Apply the tracked compatibility overlay only to this disposable copy.
         fs::write(
             self.project.join("addons/gut/gut_loader.gd"),
@@ -174,6 +203,23 @@ impl Sandbox {
         check_output(&output)?;
         Ok(output.text)
     }
+}
+
+pub(super) fn pinned_gut_junit_exporter(upstream: &[u8]) -> Result<String> {
+    // The ZIP is authenticated first. Pin the exact producer source as well so
+    // future archive updates must explicitly reconsider this compatibility fix.
+    anyhow::ensure!(
+        format!("{:x}", Sha256::digest(upstream)) == GUT_JUNIT_HASH,
+        "Unsupported pinned GUT JUnit exporter"
+    );
+    let source = std::str::from_utf8(upstream)?;
+    const ORIGINAL: &str = r#"return str(name, '="', value, '" ')"#;
+    const ESCAPED: &str = r#"return str(name, '="', str(value).xml_escape(true), '" ')"#;
+    anyhow::ensure!(
+        source.matches(ORIGINAL).count() == 1,
+        "Pinned GUT JUnit attribute writer changed"
+    );
+    Ok(source.replacen(ORIGINAL, ESCAPED, 1))
 }
 
 fn eligible_gut_member(metadata: &fs::Metadata, size: u64) -> bool {
