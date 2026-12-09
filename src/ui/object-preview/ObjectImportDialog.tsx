@@ -1,9 +1,10 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { Project } from "../../shared/types";
 import { Dialog } from "../components";
 import { Icon } from "../Icon";
 import { useObjectImportDraft } from "./use-object-import-draft";
 import { ObjectImportHistoryPanel } from "./ObjectImportHistoryPanel";
+import { ImportFileGrouping } from "./ImportFileBrowser";
 
 export function ObjectImportDialog({
   close,
@@ -49,6 +50,10 @@ export function ObjectImportDialog({
   const version = session.selectedVersion;
   const contents = version?.manifest?.files ?? [];
   const fileSnapshot = state.fileSnapshot;
+  const assignFile = useCallback(
+    (path: string, groupId: string) => session.assignFileToGroup(path, groupId),
+    [session],
+  );
   const sources = projects.filter(
     (project) => project.id !== session.targetProjectId,
   );
@@ -60,6 +65,16 @@ export function ObjectImportDialog({
   );
   const dismiss = () => {
     close();
+  };
+  const prepare = async () => {
+    const receipt = await session.prepare();
+    if (receipt && session.getSnapshot().receipt === receipt) {
+      notify(
+        "sourceObjectId" in receipt
+          ? `已准备对象 ${receipt.sourceObjectId} 的版本 ${receipt.acceptedVersionId}，正式导入尚未提交`
+          : "文件准备回执已保存，可在下方准备历史中打开并确认正式导入",
+      );
+    }
   };
   return (
     <Dialog
@@ -75,16 +90,9 @@ export function ObjectImportDialog({
         目标项目：<code>{session.targetProjectId ?? "尚未选择项目"}</code>
       </p>
       <form
-        onSubmit={async (event) => {
+        onSubmit={(event) => {
           event.preventDefault();
-          const receipt = await session.prepare();
-          if (receipt && session.getSnapshot().receipt === receipt) {
-            notify(
-              state.sourceMode === "files"
-                ? "文件准备回执已保存，可在下方准备历史中打开并确认正式导入"
-                : `已准备对象 ${"sourceObjectId" in receipt ? receipt.sourceObjectId : ""} 的版本 ${"acceptedVersionId" in receipt ? receipt.acceptedVersionId : ""}，正式导入尚未提交`,
-            );
-          }
+          void prepare();
         }}
       >
         <p className="op-muted">
@@ -289,40 +297,21 @@ export function ObjectImportDialog({
               ))}
             </ul>
             {fileSnapshot && (
-              <fieldset className="op-import-folders">
-                <legend>文件快照（{fileSnapshot.files.length} 项）</legend>
-                {fileSnapshot.files.map((file) => (
-                  <label key={file.path}>
-                    <span>
-                      {file.relativePath} · {file.kind} · {file.bytes} B
-                    </span>
-                    <select
-                      aria-label={`文件分组 ${file.relativePath}`}
-                      value={
-                        state.fileGroups.find((group) =>
-                          group.paths.includes(file.path),
-                        )?.id ?? ""
-                      }
-                      onChange={(event) =>
-                        session.assignFileToGroup(file.path, event.target.value)
-                      }
-                    >
-                      <option value="">未分组</option>
-                      {state.fileGroups.map((group) => (
-                        <option key={group.id} value={group.id}>
-                          {group.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ))}
-              </fieldset>
+              <ImportFileGrouping
+                files={fileSnapshot.files}
+                groups={state.fileGroups}
+                assign={assignFile}
+              />
             )}
             <div className="op-dialog-actions">
               <input
                 aria-label="新分组名称"
                 value={groupName}
                 onChange={(event) => setGroupName(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing)
+                    event.preventDefault();
+                }}
                 placeholder="新分组名称"
               />
               <button

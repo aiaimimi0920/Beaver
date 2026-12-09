@@ -6,6 +6,7 @@ import type {
 import { call } from "../api";
 import { ObjectImportHistory } from "./object-import-history";
 import { ObjectFileImportPanel } from "./ObjectFileImportPanel";
+import { FrozenImportFiles } from "./ImportFileBrowser";
 
 export function ImportPreparationDetails({
   receipt,
@@ -94,23 +95,15 @@ export function ImportPreparationDetails({
               </li>
             ))}
           </ul>
-          <ul aria-label="冻结文件">
-            {receipt.source.files.map((file) => (
-              <li key={file.path}>
-                {file.path} · {file.kind} · {file.bytes} B ·{" "}
-                <code>{file.sha256}</code>
-                <p>
-                  分组：
-                  {receipt.groups.find((group) =>
-                    group.paths.includes(file.path),
-                  )?.name ?? "未分组"}
-                </p>
-                <p>
-                  目标身份：<code>{receipt.identityMap.files[file.path]}</code>
-                </p>
-              </li>
-            ))}
-          </ul>
+          <FrozenImportFiles
+            key={JSON.stringify([
+              receipt.targetProjectId,
+              receipt.preparationId,
+            ])}
+            files={receipt.source.files}
+            groups={receipt.groups}
+            identities={receipt.identityMap.files}
+          />
         </>
       )}
     </section>

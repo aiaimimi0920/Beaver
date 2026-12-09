@@ -109,19 +109,22 @@ impl Store {
     }
 
     pub fn event(&self, task: &str, time: &str, kind: &str, text: &str) -> Result<()> {
-        // JS used a UTF-16 limit; do not split a surrogate pair when writing Rust UTF-8.
-        let mut units = 0;
-        let text: String = text
-            .chars()
-            .take_while(|c| {
-                units += c.len_utf16();
-                units <= 32000
-            })
-            .collect();
-        self.connection.execute(
-            "INSERT INTO events(task,time,kind,text) VALUES(?,?,?,?)",
-            params![task, time, kind, text],
-        )?;
+        const UTF16_LIMIT: usize = 32_000;
+        // A UTF-8 byte count never undercounts the UTF-16 units.
+        let end = if text.len() <= UTF16_LIMIT {
+            text.len()
+        } else {
+            let mut units = 0;
+            text.char_indices()
+                .find_map(|(offset, ch)| {
+                    units += ch.len_utf16();
+                    (units > UTF16_LIMIT).then_some(offset)
+                })
+                .unwrap_or(text.len())
+        };
+        self.connection
+            .prepare_cached("INSERT INTO events(task,time,kind,text) VALUES(?,?,?,?)")?
+            .execute(params![task, time, kind, &text[..end]])?;
         Ok(())
     }
 
@@ -234,3 +237,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "store_event_write_tests.rs"]
+mod event_write_tests;

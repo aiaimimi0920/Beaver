@@ -1,6 +1,15 @@
 import { useEffect, useState } from "react";
 import type { FrozenMediaContent } from "../shared/frozen-media";
 
+export function decodeFrozenMediaBytes(base64: string) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
 export function FrozenMedia({
   content,
   name,
@@ -11,9 +20,7 @@ export function FrozenMedia({
   const [url, setUrl] = useState("");
   const [error, setError] = useState(false);
   useEffect(() => {
-    const bytes = Uint8Array.from(atob(content.base64), (char) =>
-      char.charCodeAt(0),
-    );
+    const bytes = decodeFrozenMediaBytes(content.base64);
     const source = URL.createObjectURL(
       new Blob([bytes], { type: content.mime }),
     );

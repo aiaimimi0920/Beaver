@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
+import { modelPreviewAutoOffset } from "./model-preview-framing";
 import {
   modelPreviewDefaultNear,
   modelPreviewNearPlane,
@@ -10,6 +11,12 @@ import {
   modelPreviewPixelRatio,
   modelPreviewViewport,
 } from "./model-preview-paint";
+
+type DefaultFrame = {
+  center: THREE.Vector3;
+  size: THREE.Vector3;
+  extent: number;
+};
 
 export function ModelPreview({
   url,
@@ -50,6 +57,9 @@ export function ModelPreview({
     camera.position.set(3, 2, 3);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    let initialFrame: DefaultFrame | undefined;
+    let inputActive = false;
+    let cameraAdjusted = false;
     let viewport: ReturnType<typeof modelPreviewViewport> = null;
     let hasSize = false;
     let contextLost = false;
@@ -79,7 +89,32 @@ export function ModelPreview({
         renderer.render(scene, camera);
       },
     );
-    controls.addEventListener("change", paint.request);
+    const inputStarted = () => {
+      inputActive = true;
+    };
+    const inputEnded = () => {
+      inputActive = false;
+    };
+    const viewChanged = () => {
+      if (inputActive && initialFrame) cameraAdjusted = true;
+      paint.request();
+    };
+    controls.addEventListener("start", inputStarted);
+    controls.addEventListener("end", inputEnded);
+    controls.addEventListener("change", viewChanged);
+    const frameDefaultView = ({ center, size, extent }: DefaultFrame) => {
+      camera.position
+        .copy(center)
+        .add(
+          modelPreviewAutoOffset(
+            size,
+            extent,
+            camera.aspect,
+            camera.fov,
+            camera.up,
+          ),
+        );
+    };
     const resize = () => {
       const next =
         shown() &&
@@ -94,6 +129,8 @@ export function ModelPreview({
       if (viewport?.width !== next.width || viewport?.height !== next.height) {
         renderer.setSize(next.width, next.height);
         camera.aspect = next.width / next.height;
+        if (initialFrame && !inputActive && !cameraAdjusted)
+          frameDefaultView(initialFrame);
         camera.updateProjectionMatrix();
       }
       viewport = next;
@@ -127,15 +164,16 @@ export function ModelPreview({
       scene.add(object);
       const box = new THREE.Box3().setFromObject(object);
       const center = box.getCenter(new THREE.Vector3());
-      const extent = box.getSize(new THREE.Vector3()).length() || 1;
+      const size = box.getSize(new THREE.Vector3());
+      const extent = size.length() || 1;
       controls.target.copy(center);
-      camera.position
-        .copy(center)
-        .add(new THREE.Vector3(extent, extent * 0.6, extent));
+      const frame = { center, size, extent };
+      frameDefaultView(frame);
       camera.near = modelPreviewNearPlane(extent);
       camera.far = extent * 100 + 100;
       camera.updateProjectionMatrix();
       controls.update();
+      initialFrame = frame;
       paint.request();
       setLoadedModel(true);
     };
@@ -157,7 +195,9 @@ export function ModelPreview({
         restoreContext,
       );
       paint.close();
-      controls.removeEventListener("change", paint.request);
+      controls.removeEventListener("start", inputStarted);
+      controls.removeEventListener("end", inputEnded);
+      controls.removeEventListener("change", viewChanged);
       controls.dispose();
       if (model) dispose(model);
       renderer.dispose();

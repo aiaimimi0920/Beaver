@@ -131,7 +131,7 @@ pub fn read_frozen_version(
         version.manifest["schemaVersion"] == 1,
         "IMPORT_VERSION_UNSUPPORTED: {label}"
     );
-    let manifest: VersionManifest = serde_json::from_value(version.manifest.clone())
+    let manifest: VersionManifest = VersionManifest::deserialize(&version.manifest)
         .map_err(|error| anyhow::anyhow!("IMPORT_VERSION_UNSUPPORTED: {label}: {error}"))?;
     ensure!(
         manifest.project_id == record.project_id
@@ -196,3 +196,7 @@ pub fn read_frozen_version(
     }
     Ok(manifest)
 }
+
+#[cfg(test)]
+#[path = "object_version_manifest_borrowed_tests.rs"]
+mod borrowed_tests;

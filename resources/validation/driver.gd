@@ -114,7 +114,11 @@ func run_flow() -> void:
 			return
 		record.completedSteps += 1
 		if spec.video and step.kind != "capture":
-			await captures.capture(step, "keyframe")
+			error = await captures.capture(step, "keyframe")
+			if not error.is_empty():
+				record.error = "Step " + str(step.id) + ": " + error
+				finish(false)
+				return
 			# The keyframe already published this exact completed-step record.
 			# Keep our second attempt if the write or atomic rename failed.
 			if captures.last_record_committed:
@@ -130,7 +134,9 @@ func execute_step(step: Dictionary) -> String:
 			for index in int(step.frames):
 				await get_tree().process_frame
 				if spec.video and index % int(spec.config.fps) == 0:
-					await captures.capture(step, "sample-" + str(index))
+					var capture_error: String = await captures.capture(step, "sample-" + str(index))
+					if not capture_error.is_empty():
+						return capture_error
 		"action":
 			if not InputMap.has_action(step.name):
 				return "Unknown input action: " + str(step.name)
@@ -184,7 +190,9 @@ func execute_step(step: Dictionary) -> String:
 					break
 				await get_tree().process_frame
 				if spec.video and index % int(spec.config.fps) == 0:
-					await captures.capture(step, "waiting-" + str(index))
+					var capture_error: String = await captures.capture(step, "waiting-" + str(index))
+					if not capture_error.is_empty():
+						return capture_error
 			return "State wait timed out: " + str(step.node) + ":" + str(step.property)
 		"capture":
 			error = await captures.capture(step, "capture")
