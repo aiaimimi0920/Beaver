@@ -237,6 +237,7 @@ dependencies = [
  "fs2",
  "reqwest",
  "rfd",
+ "serde",
  "serde_json",
  "sha2",
  "tauri",
