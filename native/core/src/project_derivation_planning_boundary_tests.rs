@@ -17,11 +17,17 @@ fn repeated_answers(f: &Fixture) -> Result<()> {
         )?
         .session;
         if index == 0 {
-            round::questions(
-                &runtime,
-                &planning::RoundKey::from(&answered),
-                &json!({"questions":[question("next",90)]}),
-            )?;
+            // Reuse the ID, not the question: exact repeats now correctly replay the answer.
+            let mut next = question("next", 90);
+            next["question"] = json!("请确认第二阶段需要使用什么材质？");
+            assert!(matches!(
+                round::questions(
+                    &runtime,
+                    &planning::RoundKey::from(&answered),
+                    &json!({"questions":[next]}),
+                )?,
+                round::Questions::Waiting
+            ));
         } else {
             round::finish(
                 &runtime,
