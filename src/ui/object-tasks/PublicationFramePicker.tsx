@@ -1,35 +1,21 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ObjectPublicationFollowup } from "./object-publication-followup";
 import {
-  savedSchema,
-  type SavedPreviewFrame,
-} from "../object-preview/saved-preview-frames";
+  parsePublicationFrameChoices,
+  referenceKey,
+  referenceOf,
+  sameFrame,
+  type PublicationFrameChoice,
+} from "./publication-frame-evidence";
 import { PreviewFrameRegions } from "../object-preview/PreviewFrameRegions";
 
-export function parsePublicationFrames(
-  raw: unknown,
-  session: ObjectPublicationFollowup,
-) {
-  const frames = savedSchema.array().max(8).parse(raw);
-  const op = session.publication;
-  for (const frame of frames) {
-    const target = frame.source.target;
-    if (
-      frame.projectId !== op.request.projectId ||
-      frame.source.runId !== frame.runId ||
-      !("versionId" in target) ||
-      target.projectId !== op.request.projectId ||
-      target.objectId !== op.request.target.objectId ||
-      target.versionId !== op.versionId ||
-      !frame.selection ||
-      !frame.frame.frozen ||
-      frame.selection.sha256 !== frame.frame.sha256 ||
-      frame.selection.sequence !== frame.frame.sequence
-    )
-      throw new Error("PREVIEW_FEEDBACK_SOURCE_MISMATCH");
-  }
-  return frames;
-}
+export { parsePublicationFrames } from "./publication-frame-evidence";
+
+type Menu = {
+  session: ObjectPublicationFollowup;
+  choices: PublicationFrameChoice[];
+  error?: string;
+};
 
 export function PublicationFramePicker({
   session,
@@ -41,80 +27,112 @@ export function PublicationFramePicker({
     session.getSnapshot,
     session.getSnapshot,
   );
-  const [frames, setFrames] = useState<SavedPreviewFrame[]>([]);
-  const [error, setError] = useState("");
+  const [menu, setMenu] = useState<Menu>();
   const [revision, setRevision] = useState(0);
+  const reference = state.draft.previewFrame;
+  const boundRun = reference?.runId;
+  const boundId = reference?.frameId;
+  const recoveryBlocked = state.recoveryBlocked;
+  useEffect(() => {
+    if (!recoveryBlocked && boundRun && boundId)
+      void session.verifyStoredFrame();
+  }, [session, boundRun, boundId, recoveryBlocked]);
   useEffect(() => {
     let active = true;
     void session
-      .frames()
+      .frameChoices()
       .then((raw) => {
-        const result = parsePublicationFrames(raw, session);
-        if (active) {
-          setFrames(result);
-          setError("");
-        }
+        const choices = parsePublicationFrameChoices(raw, session);
+        if (active) setMenu({ session, choices });
       })
       .catch((reason: unknown) => {
-        if (active) setError(String(reason));
+        if (active) setMenu({ session, choices: [], error: String(reason) });
       });
     return () => {
       active = false;
     };
   }, [session, revision]);
-  const reference = state.draft.previewFrame;
-  const selected = frames.find(
-    (item) => item.id === reference?.frameId && item.runId === reference.runId,
-  );
+  const current = menu?.session === session ? menu : undefined;
+  const choices = current?.choices ?? [];
+  const focused = state.frameRequest ?? reference;
+  const verified =
+    state.verifiedFrame &&
+    reference &&
+    sameFrame(referenceOf(state.verifiedFrame), reference)
+      ? state.verifiedFrame
+      : undefined;
   const locked = state.busy || state.retry || state.recoveryBlocked;
   return (
     <fieldset disabled={locked}>
       <legend>附加此版本的编号预览帧（可选）</legend>
       <p>
-        先在对象版本的场景预览中冻结、框选并保存，再刷新此处。显示相同版本最近 8
-        个编号帧；不会启动引擎。已绑定的旧帧引用仍保留。
+        列表只显示同版本最近 8 个编号帧的索引，尚未核验。
+        选择后才核验并读取原图，验证失败不会替换已保留的引用。
       </p>
-      <button onClick={() => setRevision((value) => value + 1)}>
-        刷新已保存编号帧
+      <button type="button" onClick={() => setRevision((value) => value + 1)}>
+        刷新已保存编号帧列表
       </button>
-      {error && <p role="alert">{error}</p>}
+      {current?.error && <p role="alert">{current.error}</p>}
       <select
         aria-label="后续任务编号帧"
-        value={reference ? JSON.stringify(reference) : ""}
+        value={focused ? referenceKey(focused) : ""}
         onChange={(event) => {
-          const frame = frames.find(
-            (item) =>
-              JSON.stringify({ runId: item.runId, frameId: item.id }) ===
-              event.target.value,
-          );
-          session.edit({
-            previewFrame: frame
-              ? { runId: frame.runId, frameId: frame.id }
-              : undefined,
-          });
+          const value = event.target.value;
+          if (!value) {
+            session.clearFrame();
+            return;
+          }
+          const item = choices.find((choice) => referenceKey(choice) === value);
+          if (item) {
+            void session.selectFrame({
+              runId: item.runId,
+              frameId: item.frameId,
+            });
+          } else if (reference && referenceKey(reference) === value) {
+            void session.selectFrame(reference);
+          }
         }}
       >
         <option value="">不附加图片</option>
-        {reference && !selected && (
-          <option value={JSON.stringify(reference)}>
-            原帧尚未读取（保留引用）
+        {focused && !choices.some((choice) => sameFrame(choice, focused)) && (
+          <option value={referenceKey(focused)}>
+            {verified && sameFrame(reference, focused)
+              ? "已保留的编号帧（已核验）"
+              : "已保留的编号帧引用（待核验）"}
           </option>
         )}
-        {frames.map((frame) => (
-          <option
-            key={frame.id}
-            value={JSON.stringify({ runId: frame.runId, frameId: frame.id })}
-          >
-            {frame.savedAt} · {frame.source.target.path} ·{" "}
-            {frame.selection?.regions.length} 个区域
+        {choices.map((choice) => (
+          <option key={referenceKey(choice)} value={referenceKey(choice)}>
+            {choice.savedAt} · {choice.path} · {choice.regionCount} 个区域 ·{" "}
+            {verified && sameFrame(reference, choice) ? "已核验" : "待核验"}
           </option>
         ))}
       </select>
-      {selected && (
+      {state.frameRequest && <p role="status">正在核验选定的原始编号帧…</p>}
+      {state.frameError && (
+        <p role="alert">未替换草稿中的编号帧：{state.frameError.detail}</p>
+      )}
+      {state.frameError && (
+        <button
+          type="button"
+          onClick={() => {
+            if (state.frameError)
+              void session.selectFrame(state.frameError.reference);
+          }}
+        >
+          重新核验选定帧
+        </button>
+      )}
+      {(reference || state.frameRequest || state.frameError) && (
+        <button type="button" onClick={session.clearFrame}>
+          明确不附加图片
+        </button>
+      )}
+      {verified && (
         <PreviewFrameRegions
-          key={selected.id}
-          frame={selected.frame}
-          selection={selected.selection}
+          key={referenceKey(referenceOf(verified))}
+          frame={verified.frame}
+          selection={verified.selection}
         />
       )}
       <p>

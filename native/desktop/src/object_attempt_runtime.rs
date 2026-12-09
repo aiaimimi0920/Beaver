@@ -1,7 +1,33 @@
 //! Async execution controls use the selected project's runtime and typed scheduler API.
 use anyhow::{anyhow, Result};
 use beaver_core::{project_storage_router::ProjectStorageRouter, scheduler::Scheduler};
+use serde::Deserialize;
 use serde_json::Value;
+
+/// Native picker transport only; the existing public full/exact methods are unchanged.
+pub(crate) async fn publication_frame_choices(
+    router: &ProjectStorageRouter,
+    input: Value,
+) -> Result<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Query {
+        project_id: String,
+        publication_request_id: String,
+    }
+    let query: Query = serde_json::from_value(input)?;
+    let runtime = router.runtime_for_project(&query.project_id)?;
+    tokio::task::spawn_blocking(move || {
+        Ok(serde_json::to_value(
+            beaver_core::object_run_recovery::candidate::publication::followup::frames::list_choices(
+                &runtime,
+                &query.project_id,
+                &query.publication_request_id,
+            )?,
+        )?)
+    })
+    .await?
+}
 
 pub(crate) async fn call(
     scheduler: &Scheduler,

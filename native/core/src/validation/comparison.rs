@@ -4,8 +4,8 @@ use super::{
     repository,
 };
 use crate::{files::Files, store::Store};
-use anyhow::{anyhow, bail, Context, Result};
-use image::RgbImage;
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use image::RgbaImage;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -89,6 +89,26 @@ pub fn compare_with(
     Ok(())
 }
 
+/// A v1 receipt remains historical evidence, not permission for a new package.
+/// Recompare the exact frozen pair without creating or rewriting stored records.
+pub(super) fn recheck_legacy_export(
+    files: &Files,
+    run: &Run,
+    baseline: &(Baseline, Run),
+) -> Result<()> {
+    let mut checked = run.clone();
+    compare_with(files, &mut checked, Some(baseline))?;
+    ensure!(
+        checked.verdict == "autoPassed"
+            && checked
+                .judgments
+                .last()
+                .is_some_and(|j| j["method"] == super::judgment::METHOD),
+        "透明度复核未通过。请重新运行发布诊断，或到测试与视觉中复核该候选的画面。"
+    );
+    Ok(())
+}
+
 fn verify_current(capture: &Capture<'_>) -> Result<()> {
     for item in capture.items() {
         artifact(capture.verify(item), "当前画面证据", item)?;
@@ -117,10 +137,10 @@ fn compare_artifacts(
         };
         let (score, worst_tile) = if current.kind == "image" {
             // Only keep the current pair. The second decoder must account for
-            // the first frame's RGB buffer in its allocation budget.
-            let a = artifact(current_capture.rgb(current, 0), "当前画面证据", current)?;
+            // the first frame's RGBA buffer in its allocation budget.
+            let a = artifact(current_capture.rgba(current, 0), "当前画面证据", current)?;
             let b = artifact(
-                previous_capture.rgb(old, a.as_raw().len() as u64),
+                previous_capture.rgba(old, a.as_raw().len() as u64),
                 "基准画面证据",
                 old,
             )?;
@@ -160,12 +180,12 @@ fn event_steps(value: &Value) -> Vec<&Value> {
 }
 
 pub fn similarity(a: &Path, b: &Path, masks: &[[u32; 4]]) -> Result<(f64, f64)> {
-    let a = image::ImageReader::open(a)?.decode()?.to_rgb8();
-    let b = image::ImageReader::open(b)?.decode()?.to_rgb8();
+    let a = image::ImageReader::open(a)?.decode()?.into_rgba8();
+    let b = image::ImageReader::open(b)?.decode()?.into_rgba8();
     similarity_pixels(&a, &b, masks)
 }
 
-fn similarity_pixels(a: &RgbImage, b: &RgbImage, masks: &[[u32; 4]]) -> Result<(f64, f64)> {
+fn similarity_pixels(a: &RgbaImage, b: &RgbaImage, masks: &[[u32; 4]]) -> Result<(f64, f64)> {
     score_tiles(a, b, |_, _, _, _| {
         move |px, py| {
             masks
@@ -176,8 +196,8 @@ fn similarity_pixels(a: &RgbImage, b: &RgbImage, masks: &[[u32; 4]]) -> Result<(
 }
 
 fn verified_similarity_pixels(
-    a: &RgbImage,
-    b: &RgbImage,
+    a: &RgbaImage,
+    b: &RgbaImage,
     masks: &[[u32; 4]],
 ) -> Result<(f64, f64)> {
     if masks.len() < MIN_TILE_MASKS {
@@ -216,9 +236,34 @@ fn tile_rows(
     rows
 }
 
+fn pixel_delta(a: [u8; 4], b: [u8; 4]) -> f64 {
+    if a[3] == 255 && b[3] == 255 {
+        // Same per-channel division and accumulation as the original RGB score.
+        return a[..3]
+            .iter()
+            .zip(b[..3].iter())
+            .map(|(a, b)| f64::from(a.abs_diff(*b)) / (255.0 * 3.0))
+            .sum();
+    }
+    if a[3] == 0 && b[3] == 0 {
+        return 0.0;
+    }
+    // PNG uses unassociated alpha. Compare coverage and the visible result
+    // over black and white, rather than the RGB hidden behind zero alpha.
+    let (a_alpha, b_alpha) = (i32::from(a[3]), i32::from(b[3]));
+    let (mut dark, mut light) = (0, 0);
+    for channel in 0..3 {
+        let delta = i32::from(a[channel]) * a_alpha - i32::from(b[channel]) * b_alpha;
+        dark += delta.abs();
+        light += (delta - (a_alpha - b_alpha) * 255).abs();
+    }
+    (f64::from(a_alpha.abs_diff(b_alpha)) / 255.0)
+        .max(f64::from(dark.max(light)) / (255.0 * 255.0 * 3.0))
+}
+
 fn score_tiles<Mask: Fn(u32, u32) -> bool>(
-    a: &RgbImage,
-    b: &RgbImage,
+    a: &RgbaImage,
+    b: &RgbaImage,
     mask_for_tile: impl Fn(u32, u32, u32, u32) -> Mask,
 ) -> Result<(f64, f64)> {
     if a.dimensions() != b.dimensions() {
@@ -239,13 +284,7 @@ fn score_tiles<Mask: Fn(u32, u32) -> bool>(
                     if masked(px, py) {
                         continue;
                     }
-                    let delta: f64 = a
-                        .get_pixel(px, py)
-                        .0
-                        .iter()
-                        .zip(b.get_pixel(px, py).0)
-                        .map(|(a, b)| f64::from(a.abs_diff(b)) / (255.0 * 3.0))
-                        .sum();
+                    let delta = pixel_delta(a.get_pixel(px, py).0, b.get_pixel(px, py).0);
                     tile_sum += delta;
                     tile_count += 1;
                 }

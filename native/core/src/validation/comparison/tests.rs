@@ -1,5 +1,6 @@
 use super::*;
 use crate::validation::{confirmation, model::Flow, test_support::Fixture};
+use image::RgbImage;
 use std::{fs, path::PathBuf};
 
 fn approve(fixture: &mut Fixture, run: &Run) -> Result<(Baseline, Run)> {
@@ -27,7 +28,7 @@ fn evidence_file(fixture: &Fixture, run: &Run, item: &Evidence) -> Result<PathBu
 }
 
 #[test]
-fn verified_pixels_keep_legacy_similarity_bits_for_masked_rgb_and_rgba16() -> Result<()> {
+fn verified_pixels_match_the_same_score_for_masked_rgb_and_rgba16() -> Result<()> {
     let mut fixture = Fixture::new()?;
     let mut flow = fixture.flow()?;
     flow.definition.config.masks = vec![[0, 0, 8, 16]];
@@ -62,17 +63,69 @@ fn verified_pixels_keep_legacy_similarity_bits_for_masked_rgb_and_rgba16() -> Re
 
 #[test]
 fn tile_and_mask_metrics_keep_the_exact_legacy_formula() -> Result<()> {
-    let baseline = RgbImage::from_pixel(64, 64, image::Rgb([255; 3]));
+    let baseline = RgbaImage::from_pixel(64, 64, image::Rgba([255; 4]));
     let mut current = baseline.clone();
     for y in 0..16 {
         for x in 0..16 {
-            current.put_pixel(x, y, image::Rgb([0; 3]));
+            current.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
         }
     }
     let (whole, worst) = similarity_pixels(&baseline, &current, &[[0, 0, 8, 16]])?;
     assert_eq!(whole.to_bits(), (1.0f64 - 128.0 / 3968.0).to_bits());
     assert_eq!(worst.to_bits(), 0.0f64.to_bits());
     Ok(())
+}
+
+#[test]
+fn alpha_coverage_detects_visible_loss_and_ignores_hidden_rgb_with_the_same_masks() -> Result<()> {
+    let invisible = RgbaImage::from_pixel(64, 64, image::Rgba([0; 4]));
+    let hidden = RgbaImage::from_pixel(64, 64, image::Rgba([255, 255, 255, 0]));
+    let authored = RgbaImage::from_fn(64, 64, |x, y| {
+        image::Rgba([0, 0, 0, if x < 16 && y < 16 { 255 } else { 0 }])
+    });
+    let lost = verified_similarity_pixels(&authored, &invisible, &[])?;
+    assert_eq!(lost, (1.0 - 256.0 / 4096.0, 0.0));
+    assert_eq!(
+        lost,
+        verified_similarity_pixels(&invisible, &authored, &[])?
+    );
+    assert_eq!(
+        verified_similarity_pixels(&invisible, &hidden, &[])?,
+        (1.0, 1.0)
+    );
+    let partial = [[0, 0, 8, 16], [8, 8, 8, 1], [48, 48, 2, 5], [20, 2, 4, 5]];
+    let masked = verified_similarity_pixels(&authored, &invisible, &partial)?;
+    assert_eq!(masked, similarity_pixels(&authored, &invisible, &partial)?);
+    assert_eq!(masked.1, 0.0);
+    assert!(masked.0 < 0.98);
+    assert_eq!(
+        verified_similarity_pixels(&authored, &invisible, &[[0, 0, 16, 16]])?,
+        (1.0, 1.0)
+    );
+    assert_eq!(pixel_delta([0, 0, 0, 255], [0, 0, 0, 128]), 127.0 / 255.0);
+    Ok(())
+}
+
+#[test]
+fn opaque_score_channels_preserve_exact_rgb_bits_and_alpha_delta_stays_bounded() {
+    for value in (0u8..=255).step_by(17) {
+        let a = [value, 241, value / 2];
+        let b = [114, value, 221];
+        let legacy: f64 = a
+            .iter()
+            .zip(b)
+            .map(|(a, b)| f64::from(a.abs_diff(b)) / (255.0 * 3.0))
+            .sum();
+        assert_eq!(
+            pixel_delta([a[0], a[1], a[2], 255], [b[0], b[1], b[2], 255]).to_bits(),
+            legacy.to_bits()
+        );
+        let a = [a[0], a[1], a[2], value];
+        let b = [b[0], b[1], b[2], 255 - value];
+        let score = pixel_delta(a, b);
+        assert!((0.0..=1.0).contains(&score));
+        assert_eq!(score, pixel_delta(b, a));
+    }
 }
 
 const MANY_MASKS: [[u32; 4]; 5] = [
@@ -85,8 +138,10 @@ const MANY_MASKS: [[u32; 4]; 5] = [
 
 #[test]
 fn tiled_masks_match_the_legacy_pixels_at_half_open_and_partial_tile_edges() -> Result<()> {
-    let a = RgbImage::from_fn(35, 31, |x, y| image::Rgb([x as u8, y as u8, 210]));
-    let b = RgbImage::from_fn(35, 31, |x, y| image::Rgb([x as u8, 220, (x + y) as u8]));
+    let a = RgbaImage::from_fn(35, 31, |x, y| image::Rgba([x as u8, y as u8, 210, 255]));
+    let b = RgbaImage::from_fn(35, 31, |x, y| {
+        image::Rgba([x as u8, 220, (x + y) as u8, 100])
+    });
     let clipped = [
         [0, 0, 16, 16],
         [12, 5, 22, 14],
@@ -112,7 +167,7 @@ fn tiled_masks_match_the_legacy_pixels_at_half_open_and_partial_tile_edges() -> 
         similarity_pixels(&a, &b, &full).unwrap_err().to_string()
     );
     assert_eq!(
-        verified_similarity_pixels(&a, &RgbImage::new(1, 1), &clipped)?,
+        verified_similarity_pixels(&a, &RgbaImage::new(1, 1), &clipped)?,
         (0.0, 0.0)
     );
     Ok(())

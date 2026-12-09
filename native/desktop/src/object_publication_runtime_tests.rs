@@ -190,6 +190,22 @@ async fn publication_routes_accept_and_retain_history_without_redispatch() -> Re
     )
     .await?;
     assert_eq!(published["state"], "published");
+    let picker = json!({"projectId":"p","publicationRequestId":"publish"});
+    assert_eq!(
+        super::publication_frame_choices(&f.router, picker.clone()).await?,
+        json!({"schemaVersion":1,"status":"unverifiedChoices",
+            "projectId":"p","publicationRequestId":"publish",
+            "objectId":target["objectId"],"versionId":published["versionId"],"choices":[]})
+    );
+    assert!(
+        crate::business_catalog::validate("objectTask.publicationFrameChoices", &picker).is_err(),
+        "renderer-only metadata must not expand the business API"
+    );
+    let mut malformed = picker;
+    malformed["previewFrame"] = json!({"runId":"missing","frameId":"missing"});
+    assert!(super::publication_frame_choices(&f.router, malformed)
+        .await
+        .is_err());
     assert_eq!(
         call(
             &scheduler,

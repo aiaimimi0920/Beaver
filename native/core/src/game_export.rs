@@ -5,6 +5,7 @@ use crate::{
 };
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
@@ -18,30 +19,39 @@ pub struct Target {
     pub platform: String,
     pub entry: &'static str,
 }
-pub fn targets(config: &str) -> Vec<Target> {
+
+struct ConfiguredTarget<'a> {
+    section: &'a str,
+    target: Target,
+}
+
+fn configured_targets(config: &str) -> Vec<ConfiguredTarget<'_>> {
     let header = regex::Regex::new(r"^\[preset\.\d+\]$").unwrap();
     let mut rows = Vec::new();
-    let mut current: Option<(String, String)> = None;
+    let mut current: Option<(&str, String, String)> = None;
     for line in config.lines().chain(std::iter::once("[end]")) {
         let line = line.trim();
         if line.starts_with('[') {
-            if let Some((name, platform)) = current.take() {
+            if let Some((section, name, platform)) = current.take() {
                 let entry = match platform.as_str() {
                     "Windows Desktop" => "Game.exe",
                     "Linux" => "Game.x86_64",
                     "macOS" => "Game.zip",
                     _ => "",
                 };
-                rows.push(Target {
-                    name,
-                    platform,
-                    entry,
+                rows.push(ConfiguredTarget {
+                    section,
+                    target: Target {
+                        name,
+                        platform,
+                        entry,
+                    },
                 });
             }
             if header.is_match(line) {
-                current = Some((String::new(), String::new()));
+                current = Some((line, String::new(), String::new()));
             }
-        } else if let Some((name, platform)) = &mut current {
+        } else if let Some((_, name, platform)) = &mut current {
             if let Some((key, value)) = line.split_once('=') {
                 if let Ok(value) = serde_json::from_str::<String>(value.trim()) {
                     match key.trim() {
@@ -55,15 +65,39 @@ pub fn targets(config: &str) -> Vec<Target> {
     }
     rows
 }
-fn config(root: &Path) -> Result<String> {
+
+pub fn targets(config: &str) -> Vec<Target> {
+    configured_targets(config)
+        .into_iter()
+        .map(|preset| preset.target)
+        .collect()
+}
+
+fn unique_target<'a>(config: &'a str, name: &str) -> Result<Option<ConfiguredTarget<'a>>> {
+    let mut candidates = configured_targets(config)
+        .into_iter()
+        .filter(|preset| preset.target.name == name);
+    let selected = candidates.next();
+    // Godot exports the first matching name; the same name must not resolve
+    // to another preset's template or dependencies in Beaver.
+    anyhow::ensure!(
+        candidates.next().is_none(),
+        "Godot 导出预设重名，请为预设指定唯一名称：{name}"
+    );
+    Ok(selected)
+}
+
+fn config_bytes(source: impl Read) -> Result<Vec<u8>> {
+    const LIMIT: u64 = 4 * 1024 * 1024;
     let mut bytes = Vec::new();
-    fs::File::open(safe_path(root, "export_presets.cfg")?)?
-        .take(4 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > 4 * 1024 * 1024 {
-        bail!("导出预设文件过大");
-    }
-    String::from_utf8(bytes).context("导出预设不是 UTF-8")
+    source.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() as u64 <= LIMIT, "导出预设文件过大");
+    Ok(bytes)
+}
+
+fn config(root: &Path) -> Result<String> {
+    let file = fs::File::open(safe_path(root, "export_presets.cfg")?)?;
+    String::from_utf8(config_bytes(file)?).context("导出预设不是 UTF-8")
 }
 pub fn presets(root: &Path) -> Result<Vec<String>> {
     match config(root) {
@@ -111,29 +145,23 @@ impl Prepared {
     }
 }
 
-fn custom_template(config: &str, preset: &str) -> Result<Option<String>> {
+fn custom_template(config: &str, preset: &ConfiguredTarget<'_>) -> Result<Option<String>> {
+    let options = format!("{}.options]", preset.section.trim_end_matches(']'));
     let mut section = "";
     let mut selected = None;
-    let mut templates = std::collections::BTreeMap::new();
     for line in config.lines().map(str::trim) {
         if line.starts_with('[') {
             section = line;
         } else if let Some((key, value)) = line.split_once('=') {
-            if key.trim() == "name" && !section.ends_with(".options]") {
-                if serde_json::from_str::<String>(value.trim()).ok().as_deref() == Some(preset) {
-                    selected = Some(format!("{}.options]", section.trim_end_matches(']')));
+            if key.trim() == "custom_template/release" {
+                let path = serde_json::from_str::<String>(value.trim())?;
+                if section == options {
+                    selected = Some(path);
                 }
-            } else if key.trim() == "custom_template/release" {
-                templates.insert(
-                    section.to_owned(),
-                    serde_json::from_str::<String>(value.trim())?,
-                );
             }
         }
     }
-    Ok(selected
-        .and_then(|section| templates.remove(&section))
-        .filter(|path| !path.is_empty()))
+    Ok(selected.filter(|path| !path.is_empty()))
 }
 
 /// Caller holds the project write lock only while freezing this export snapshot.
@@ -149,24 +177,25 @@ pub fn prepare(
     prepare_snapshot(files, scratch, project, destination, preset, &snapshot)
 }
 
-pub fn snapshot_preset(files: &Files, snapshot: &Snapshot, preset: &str) -> Result<()> {
+fn snapshot_config(files: &Files, snapshot: &Snapshot) -> Result<String> {
     let hash = snapshot
         .get("export_presets.cfg")
         .context("发布候选缺少导出预设")?;
     let blob = files.blob(hash)?;
+    let bytes = config_bytes(fs::File::open(blob).context("导出预设快照损坏或缺失")?)?;
+    // Parse the same bounded bytes that were verified, not a later reopen.
     anyhow::ensure!(
-        crate::files::file_hash(&blob)?.as_ref() == Some(hash),
+        format!("{:x}", Sha256::digest(&bytes)) == *hash,
         "导出预设快照损坏"
     );
+    String::from_utf8(bytes).context("导出预设不是 UTF-8")
+}
+
+pub fn snapshot_preset(files: &Files, snapshot: &Snapshot, preset: &str) -> Result<()> {
+    let config = snapshot_config(files, snapshot)?;
     anyhow::ensure!(
-        fs::metadata(&blob)?.len() <= 4 * 1024 * 1024,
-        "导出预设文件过大"
-    );
-    let config = fs::read_to_string(blob)?;
-    anyhow::ensure!(
-        targets(&config)
-            .iter()
-            .any(|target| target.name == preset && !target.entry.is_empty()),
+        unique_target(&config, preset)?
+            .is_some_and(|configured| !configured.target.entry.is_empty()),
         "发布候选中没有对应的桌面导出预设"
     );
     Ok(())
@@ -189,20 +218,18 @@ pub fn prepare_snapshot(
     if parent.starts_with(&root) {
         bail!("导出目录必须位于项目外，避免把构建产物重新导入资源");
     }
+    let export_config = snapshot_config(files, snapshot)?;
+    let chosen = unique_target(&export_config, preset)?.context("Godot 导出预设不存在")?;
+    if chosen.target.entry.is_empty() {
+        bail!("首版导出仅支持 Windows、Linux、macOS 桌面预设");
+    }
+    let custom_template = custom_template(&export_config, &chosen)?;
     // After restoration, the job owns its copy and no longer needs the content store.
     let workspace = tempfile::Builder::new()
         .prefix("export-workspace-")
         .tempdir_in(scratch)?;
     files.restore_copy(snapshot, workspace.path())?;
-    let export_config = config(workspace.path())?;
-    let target = targets(&export_config)
-        .into_iter()
-        .find(|target| target.name == preset)
-        .context("Godot 导出预设不存在")?;
-    if target.entry.is_empty() {
-        bail!("首版导出仅支持 Windows、Linux、macOS 桌面预设");
-    }
-    let template_directory = custom_template(&export_config, preset)?
+    let template_directory = custom_template
         .map(|path| -> Result<PathBuf> {
             let path = if let Some(relative) = path.strip_prefix("res://") {
                 safe_path(workspace.path(), relative)?
@@ -221,7 +248,7 @@ pub fn prepare_snapshot(
     Ok(Prepared {
         workspace,
         parent,
-        target,
+        target: chosen.target,
         project: project["name"].as_str().unwrap_or("Game").to_owned(),
         template_directory,
         provenance: json!({"purpose":"internal"}),
@@ -455,12 +482,11 @@ mod tests {
     #[test]
     fn custom_template_belongs_to_selected_preset() -> Result<()> {
         let config = "[preset.0]\nname=\"One\"\n[preset.0.options]\ncustom_template/release=\"res://one.exe\"\n[preset.1]\nname=\"Two\"\n[preset.1.options]\ncustom_template/release=\"\"\n";
-        assert_eq!(
-            custom_template(config, "One")?,
-            Some("res://one.exe".into())
-        );
-        assert_eq!(custom_template(config, "Two")?, None);
-        assert_eq!(custom_template(config, "Missing")?, None);
+        let one = unique_target(config, "One")?.context("missing preset One")?;
+        let two = unique_target(config, "Two")?.context("missing preset Two")?;
+        assert_eq!(custom_template(config, &one)?, Some("res://one.exe".into()));
+        assert_eq!(custom_template(config, &two)?, None);
+        assert!(unique_target(config, "Missing")?.is_none());
         Ok(())
     }
 }

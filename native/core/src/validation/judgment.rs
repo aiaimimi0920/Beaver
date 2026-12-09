@@ -6,7 +6,14 @@ use crate::store::Store;
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeSet;
 
-pub const METHOD: &str = "pixel-tiles-and-event-keyframes-v1";
+pub const METHOD: &str = "pixel-tiles-alpha-and-event-keyframes-v2";
+pub(super) const LEGACY_METHOD: &str = "pixel-tiles-and-event-keyframes-v1";
+
+pub(super) fn is_legacy_automatic(run: &Run) -> bool {
+    run.judgments
+        .last()
+        .is_some_and(|j| j["method"] == LEGACY_METHOD)
+}
 
 pub fn human_complete(run: &Run) -> bool {
     let confirmed: BTreeSet<&str> = run
@@ -83,7 +90,7 @@ pub(super) fn green_and_baseline(store: &Store, run: &Run) -> Result<(bool, Opti
     let previous_digest = repository::digest(&previous.evidence)?;
     let passed = run.judgments.last().is_some_and(|j| {
         j["source"] == "automatic"
-            && j["method"] == METHOD
+            && (j["method"] == METHOD || j["method"] == LEGACY_METHOD)
             && j["verdict"] == "autoPassed"
             && j["runId"] == run.id
             && j["snapshotId"] == run.snapshot_id

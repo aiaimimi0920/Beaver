@@ -43,6 +43,9 @@ mod object_attempt_launch;
 #[path = "object_attempt_lifecycle_tests.rs"]
 mod object_attempt_lifecycle;
 #[cfg(windows)]
+#[path = "object_attempt_prelaunch_tests.rs"]
+mod object_attempt_prelaunch;
+#[cfg(windows)]
 #[path = "object_attempt_rpc_fixture.rs"]
 mod object_attempt_rpc_fixture;
 #[path = "object_attempt_scene_preview_tests.rs"]

@@ -38,6 +38,16 @@ fn publication_frame_picker_bounds_recent_history_but_old_references_still_resol
     assert_eq!(recent.len(), 8);
     assert_eq!(recent[0]["runId"], "preview-run-10");
     assert_eq!(recent[7]["runId"], "preview-run-3");
+    let (choices, reads) = followup::frames::observe_archive_loads(|| {
+        followup::frames::list_choices(&f.runtime, "project-1", "publish")
+    });
+    assert!(reads.is_empty());
+    let choices = choices?;
+    assert_eq!(choices.choices.len(), 8);
+    for (order, choice) in recent.iter().zip(choices.choices) {
+        assert_eq!(order["runId"], choice.reference.run_id);
+        assert_eq!(order["id"], choice.reference.frame_id);
+    }
     let request = attach(&op, &original);
     assert_eq!(
         followup::frames::list_exact(
@@ -49,6 +59,65 @@ fn publication_frame_picker_bounds_recent_history_but_old_references_still_resol
         vec![original]
     );
     assert_eq!(followup::create(&f.runtime, &request)?.request, request);
+    Ok(())
+}
+
+#[test]
+fn publication_frame_picker_choices_are_bounded_metadata_not_authority() -> Result<()> {
+    use followup::frames::{list_choices, list_exact, observe_archive_loads};
+
+    let f = fixture()?;
+    let op = publication::publish(&f.runtime, &ready(&f)?)?;
+    let archived = archive(&f, &op)?;
+    let request = attach(&op, &archived);
+    let reference = request.preview_frame.as_ref().unwrap();
+    let before = object_tasks::snapshot(&f.runtime, "project-1")?;
+    let (metadata, metadata_reads) =
+        observe_archive_loads(|| list_choices(&f.runtime, "project-1", "publish"));
+    let metadata = serde_json::to_value(metadata?)?;
+    assert!(metadata_reads.is_empty());
+    assert_eq!(
+        metadata,
+        json!({"schemaVersion":1,"status":"unverifiedChoices",
+            "projectId":"project-1","publicationRequestId":"publish",
+            "objectId":op.request.target.object_id,"versionId":op.version_id,
+            "choices":[{
+                "runId":reference.run_id,"frameId":reference.frame_id,
+                "savedAt":archived["savedAt"],"path":"scene.tscn","regionCount":2}]}),
+    );
+    assert!(list_choices(&f.runtime, "foreign", "publish").is_err());
+
+    let (result, exact_reads) =
+        observe_archive_loads(|| list_exact(&f.runtime, "project-1", "publish", Some(reference)));
+    assert_eq!(result?, vec![archived.clone()]);
+    assert_eq!(exact_reads.as_slice(), std::slice::from_ref(reference));
+
+    let mut corrupted = archived.clone();
+    corrupted["frame"]["dataUrl"] = json!("data:image/png;base64,dGFtcGVyZWQ=");
+    f.runtime.store().lock().unwrap().put(
+        "objectPreviewFrames",
+        "preview-run",
+        &json!([corrupted]),
+    )?;
+    // Unverified metadata intentionally cannot detect or certify PNG validity.
+    assert_eq!(
+        serde_json::to_value(list_choices(&f.runtime, "project-1", "publish")?)?,
+        metadata
+    );
+    assert!(list_exact(&f.runtime, "project-1", "publish", Some(reference)).is_err());
+    assert!(followup::create(&f.runtime, &request).is_err());
+    assert_eq!(object_tasks::snapshot(&f.runtime, "project-1")?, before);
+
+    f.runtime
+        .store()
+        .lock()
+        .unwrap()
+        .put("objectPreviewFrames", "preview-run", &json!([]))?;
+    assert!(list_choices(&f.runtime, "project-1", "publish")?
+        .choices
+        .is_empty());
+    assert!(list_exact(&f.runtime, "project-1", "publish", Some(reference)).is_err());
+    assert_eq!(object_tasks::snapshot(&f.runtime, "project-1")?, before);
     Ok(())
 }
 

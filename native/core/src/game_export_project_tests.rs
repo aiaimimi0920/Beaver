@@ -80,6 +80,101 @@ impl Fixture {
 }
 
 #[test]
+fn ambiguous_export_names_fail_before_preparing_a_workspace() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let files = fixture.runtime.files();
+    let missing_scratch = fixture._temp.path().join("must-not-create-workspace");
+    for platform in ["Windows Desktop", "Web"] {
+        let config = format!("{PRESETS}[preset.1]\nname=\"Desktop\"\nplatform=\"{platform}\"\n");
+        fs::write(fixture.root.join("export_presets.cfg"), &config)?;
+        let snapshot = files.capture(&fixture.root)?;
+        let preflight = snapshot_preset(&files, &snapshot, "Desktop")
+            .err()
+            .context("ambiguous frozen preset passed preflight")?;
+        assert!(preflight.to_string().contains("预设重名"));
+        let error = prepare_snapshot(
+            &files,
+            &missing_scratch,
+            &fixture.project(),
+            &fixture.destination,
+            "Desktop",
+            &snapshot,
+        )
+        .err()
+        .context("ambiguous preset prepared an execution copy")?;
+        assert_eq!(error.to_string(), preflight.to_string());
+        assert!(!missing_scratch.exists());
+        assert!(fs::read_dir(&fixture.destination)?.next().is_none());
+        assert_eq!(
+            fs::read_to_string(files.blob(&snapshot["export_presets.cfg"])?)?,
+            config
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unique_export_uses_only_its_exact_options_section() -> Result<()> {
+    let fixture = Fixture::new()?;
+    for name in ["chosen", "other"] {
+        fs::create_dir(fixture.root.join(name))?;
+        fs::write(
+            fixture.root.join(name).join("template.exe"),
+            "fixture template",
+        )?;
+    }
+    let config = format!(
+        "{PRESETS}[preset.0.options]\ncustom_template/release=\"res://chosen/template.exe\"\n\
+         [irrelevant]\nname=\"Desktop\"\n[irrelevant.options]\ncustom_template/release=\"res://other/template.exe\"\n"
+    );
+    fs::write(fixture.root.join("export_presets.cfg"), &config)?;
+    let files = fixture.runtime.files();
+    let snapshot = files.capture(&fixture.root)?;
+    snapshot_preset(&files, &snapshot, "Desktop")?;
+    let job = fixture.prepare(&snapshot)?;
+    assert_eq!(job.target.entry, "Game.exe");
+    assert_eq!(
+        job.template_directory,
+        Some(fs::canonicalize(job.workspace.path().join("chosen"))?)
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("export_presets.cfg"))?,
+        config
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_and_non_desktop_names_remain_distinct_prepare_errors() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.root.join("export_presets.cfg"),
+        format!("{PRESETS}[preset.1]\nname=\"Web target\"\nplatform=\"Web\"\n"),
+    )?;
+    let files = fixture.runtime.files();
+    let snapshot = files.capture(&fixture.root)?;
+    for (name, message) in [
+        ("Missing", "预设不存在"),
+        ("Web target", "仅支持 Windows、Linux、macOS"),
+    ] {
+        assert!(snapshot_preset(&files, &snapshot, name).is_err());
+        let error = prepare_snapshot(
+            &files,
+            &fixture.scratch,
+            &fixture.project(),
+            &fixture.destination,
+            name,
+            &snapshot,
+        )
+        .err()
+        .context("invalid preset unexpectedly prepared")?;
+        assert!(error.to_string().contains(message));
+    }
+    assert!(fs::read_dir(&fixture.destination)?.next().is_none());
+    Ok(())
+}
+
+#[test]
 fn internal_export_freezes_project_content_in_separate_scratch() -> Result<()> {
     let fixture = Fixture::new()?;
     fs::create_dir(fixture.root.join("templates"))?;

@@ -1,12 +1,14 @@
 use crate::{
     executor::Control,
-    object_attempt::{self, Lease, State},
+    files::Files,
+    object_attempt::{self, Attempt, Lease, State},
     object_attempt_launch::{Factory, Launch},
     object_attempt_rpc,
     object_run_preparation::PreparationClaim,
     project_runtime::ProjectRuntime,
     rpc::Rpc,
 };
+use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -53,7 +55,15 @@ pub(crate) async fn execute_lease(
     .map_err(|_| "OBJECT_ATTEMPT_LAUNCH_WORKER_FAILED")?;
     let result = match launch {
         Ok(Some(launch)) if !cancelled.load(Ordering::SeqCst) => {
-            run(&runtime, &mut lease, launch, &cancelled, &mut controls).await?
+            run_with_preflight(
+                &runtime,
+                &mut lease,
+                launch,
+                &cancelled,
+                &mut controls,
+                workspace_input_matches,
+            )
+            .await?
         }
         Ok(_) => (
             State::Interrupted,
@@ -72,28 +82,39 @@ pub(crate) async fn execute_lease(
     .map_err(|error| error.to_string())
 }
 
-async fn run(
+pub(crate) fn workspace_input_matches(files: &Files, record: &Attempt) -> anyhow::Result<bool> {
+    let path = files.resolve_workspace(
+        &record.preparation.run.id,
+        Path::new(&record.preparation.workspace),
+    )?;
+    Ok(files.capture(&path)? == record.input)
+}
+
+pub(crate) async fn run_with_preflight(
     runtime: &ProjectRuntime,
     lease: &mut Lease,
     launch: Launch,
     cancelled: &AtomicBool,
     controls: &mut mpsc::Receiver<Control>,
+    verify_input: impl FnOnce(&Files, &Attempt) -> anyhow::Result<bool> + Send + 'static,
 ) -> Result<(State, Option<String>), String> {
     object_attempt::validate(runtime, lease).map_err(|error| error.to_string())?;
     let files = runtime.files();
     let record = lease.record().clone();
-    let matches_input = tokio::task::spawn_blocking(move || {
-        let path = files.resolve_workspace(
-            &record.preparation.run.id,
-            std::path::Path::new(&record.preparation.workspace),
-        )?;
-        Ok::<_, anyhow::Error>(files.capture(&path)? == record.input)
-    })
-    .await
-    .map_err(|_| "OBJECT_ATTEMPT_INPUT_WORKER_FAILED")?
-    .map_err(|error| error.to_string())?;
+    let matches_input = tokio::task::spawn_blocking(move || verify_input(&files, &record))
+        .await
+        .map_err(|_| "OBJECT_ATTEMPT_INPUT_WORKER_FAILED")?
+        .map_err(|error| error.to_string())?;
     if !matches_input {
         return Ok((State::Failed, Some("OBJECT_ATTEMPT_INPUT_CHANGED".into())));
+    }
+    // Input verification can spend time hashing a large workspace. A stop
+    // accepted in that interval needs no process tree, only normal finalization.
+    if cancelled.load(Ordering::SeqCst) {
+        return Ok((
+            State::Interrupted,
+            Some("OBJECT_ATTEMPT_INTERRUPTED".into()),
+        ));
     }
     let Launch {
         command,

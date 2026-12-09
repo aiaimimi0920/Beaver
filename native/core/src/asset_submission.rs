@@ -53,7 +53,7 @@ pub fn submit(
     if reference.project_id != state.project_id {
         bail!("Reference belongs to another project");
     }
-    asset_reference::read(files, &reference)?;
+    asset_reference::verify(files, &reference)?;
     if !delivered {
         if state.session_id.as_deref() != Some(reference.frame.session_id.as_str()) {
             bail!("Preview session changed; capture a new reference");

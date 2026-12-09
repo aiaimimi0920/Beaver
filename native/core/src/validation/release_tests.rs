@@ -8,6 +8,9 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::fs;
 
+#[path = "release_alpha_tests.rs"]
+mod alpha;
+
 fn start(fixture: &mut Fixture, request: &str) -> Result<Release> {
     let result = release::start(
         &mut fixture.store,

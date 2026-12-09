@@ -234,11 +234,19 @@ pub fn authorize(store: &Store, files: &Files, input: &Value) -> Result<Release>
     for id in &release.run_ids {
         let run: Run = repository::get(store, "validationRun", id)?;
         if run.kind == "visual" {
-            evidence::validate(files, &run)?;
             if run.verdict == "autoPassed" {
-                let (_, baseline) = super::comparison::baseline_run(store, &run)?
+                let baseline = super::comparison::baseline_run(store, &run)?
                     .context("Comparison baseline missing")?;
-                evidence::validate(files, &baseline)?;
+                if super::judgment::is_legacy_automatic(&run) {
+                    // A historical green display is not a new v2 verdict.
+                    // Re-scoring authenticates both images; do not pre-read them.
+                    super::comparison::recheck_legacy_export(files, &run, &baseline)?;
+                } else {
+                    evidence::validate(files, &run)?;
+                    evidence::validate(files, &baseline.1)?;
+                }
+            } else {
+                evidence::validate(files, &run)?;
             }
         } else {
             super::code::validate(files, &run)?;

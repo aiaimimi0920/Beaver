@@ -160,17 +160,21 @@ impl<'a> Capture<'a> {
         (self.definition.config.width, self.definition.config.height)
     }
 
-    pub(super) fn rgb(&self, evidence: &Evidence, held_pixels: u64) -> Result<image::RgbImage> {
+    pub(super) fn rgba(
+        &self,
+        evidence: &Evidence,
+        retained_bytes: u64,
+    ) -> Result<image::RgbaImage> {
         ensure!(
             evidence.kind == "image",
             "Only PNG evidence has comparison pixels"
         );
-        png_receipt::rgb(
+        png_receipt::rgba(
             &safe_path(&self.directory, &evidence.file)?,
             &evidence.sha256,
             self.size(),
             &evidence.point,
-            held_pixels,
+            retained_bytes,
         )
     }
 

@@ -1,14 +1,18 @@
 use crate::{
     asset_task::{self, Annotation, Frame, Reference},
-    files::Files,
+    files::{copy_with_digest, Files},
     store::Store,
 };
 use anyhow::{bail, Context, Result};
 use image::{ImageEncoder, Rgba, RgbaImage};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Read};
+use std::{
+    fs,
+    io::{self, Read},
+};
 
 pub const MAX_IMAGE: usize = 4 * 1024 * 1024;
+const INTEGRITY_ERROR: &str = "Reference image integrity check failed";
 
 pub fn capture(
     store: &Store,
@@ -93,20 +97,31 @@ pub fn get(store: &Store, task_id: &str, id: &str) -> Result<Reference> {
     Ok(reference)
 }
 
-pub fn read(files: &Files, reference: &Reference) -> Result<Vec<u8>> {
+fn open_reference(files: &Files, reference: &Reference) -> Result<io::Take<fs::File>> {
     let path = files.resolve_observer_reference(
         &reference.task_id,
         &reference.id,
         &reference.image_path,
     )?;
+    Ok(fs::File::open(path)?.take((MAX_IMAGE + 1) as u64))
+}
+
+pub fn read(files: &Files, reference: &Reference) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take((MAX_IMAGE + 1) as u64)
-        .read_to_end(&mut bytes)?;
+    open_reference(files, reference)?.read_to_end(&mut bytes)?;
     if bytes.len() > MAX_IMAGE || format!("{:x}", Sha256::digest(&bytes)) != reference.sha256 {
-        bail!("Reference image integrity check failed");
+        bail!("{INTEGRITY_ERROR}");
     }
     Ok(bytes)
+}
+
+pub(crate) fn verify(files: &Files, reference: &Reference) -> Result<()> {
+    let mut source = open_reference(files, reference)?;
+    let (bytes, hash) = copy_with_digest(&mut source, &mut io::sink(), None)?;
+    if bytes > MAX_IMAGE as u64 || hash != reference.sha256 {
+        bail!("{INTEGRITY_ERROR}");
+    }
+    Ok(())
 }
 
 pub fn same_scene(reference: &Frame, current: &Frame) -> Result<()> {
@@ -249,3 +264,7 @@ fn line(image: &mut RgbaImage, a: [i32; 2], b: [i32; 2]) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "asset_reference_verify_tests.rs"]
+mod verify_tests;

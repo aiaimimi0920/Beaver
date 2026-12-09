@@ -1,7 +1,7 @@
 use anyhow::{anyhow, ensure, Context, Result};
 use image::{
     codecs::png::PngDecoder, error::LimitErrorKind, DynamicImage, ImageDecoder, ImageError, Limits,
-    RgbImage,
+    RgbaImage,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -53,22 +53,27 @@ pub(super) fn verify(
     read_verified(path, expected_hash, expected_size, point, 0).map(drop)
 }
 
-pub(super) fn rgb(
+pub(super) fn rgba(
     path: &Path,
     expected_hash: &str,
     expected_size: (u32, u32),
     point: &str,
-    held_pixels: u64,
-) -> Result<RgbImage> {
-    // The pair is charged for its retained first RGB frame during the second
-    // decoding pass, and for source + RGB pixels while converting.
+    retained_bytes: u64,
+) -> Result<RgbaImage> {
+    check_pair_budget(expected_size, retained_bytes)?;
+    read_verified(path, expected_hash, expected_size, point, retained_bytes)
+        .map(DynamicImage::into_rgba8)
+}
+
+fn check_pair_budget(expected_size: (u32, u32), retained_bytes: u64) -> Result<()> {
+    // Conversion can briefly hold the first RGBA8 frame, decoded RGBA16
+    // source, and new RGBA8 frame together. The decoder has its own limit.
     let pixels = u64::from(expected_size.0) * u64::from(expected_size.1);
     ensure!(
-        held_pixels.saturating_add(pixels.saturating_mul(8 + 3)) <= MAX_DECODE,
+        retained_bytes.saturating_add(pixels.saturating_mul(8 + 4)) <= MAX_DECODE,
         "PNG evidence pair exceeds decoded size limit"
     );
-    read_verified(path, expected_hash, expected_size, point, held_pixels)
-        .map(DynamicImage::into_rgb8)
+    Ok(())
 }
 
 fn read_verified(

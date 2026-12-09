@@ -68,17 +68,32 @@ fn replaced_png_of_the_same_dimensions_never_matches_the_old_receipt() -> Result
         "Evidence is missing or has changed: before"
     );
     verify(&path, &digest(&replacement), (64, 64), "before")?;
-    let pixels = rgb(
+    let pixels = rgba(
         &path,
         &digest(&replacement),
         (64, 64),
         "before",
-        64 * 64 * 3,
+        64 * 64 * 4,
     )?;
-    assert_eq!(pixels.get_pixel(0, 0).0, [21, 71, 107]);
-    let error = rgb(&path, &digest(&replacement), (64, 64), "before", MAX_DECODE).unwrap_err();
+    assert_eq!(pixels.get_pixel(0, 0).0, [21, 71, 107, 255]);
+    let error = rgba(&path, &digest(&replacement), (64, 64), "before", MAX_DECODE).unwrap_err();
     assert_eq!(
         error.to_string(),
+        "PNG evidence pair exceeds decoded size limit"
+    );
+    Ok(())
+}
+
+#[test]
+fn rgba_pair_budget_includes_the_retained_first_frame_at_4k() -> Result<()> {
+    let size = (3840, 2160);
+    let pixels = u64::from(size.0) * u64::from(size.1);
+    check_pair_budget(size, 4 * pixels)?;
+    check_pair_budget(size, MAX_DECODE - 12 * pixels)?;
+    assert_eq!(
+        check_pair_budget(size, MAX_DECODE - 12 * pixels + 1)
+            .unwrap_err()
+            .to_string(),
         "PNG evidence pair exceeds decoded size limit"
     );
     Ok(())

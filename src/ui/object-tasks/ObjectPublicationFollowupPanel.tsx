@@ -53,6 +53,7 @@ export function ObjectPublicationFollowupPanel({
         disabled={
           state.busy ||
           state.recoveryBlocked ||
+          !session.canCreateWithCurrentFrame() ||
           (!state.retry &&
             [
               state.draft.title,
