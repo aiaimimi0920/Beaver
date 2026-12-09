@@ -267,4 +267,6 @@ test("commit validates its receipt and retains the submitted plan read-only", as
     "objectTask.getDraft",
   ]);
   assert.equal(await workspace.commit(), false);
+  await workspace.notified();
+  assert.strictEqual(workspace.getSnapshot(), state);
 });

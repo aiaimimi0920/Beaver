@@ -10,7 +10,7 @@ export function useObjectTasks(projectId: string) {
   const state = useSyncExternalStore(query.subscribe, query.getSnapshot);
   useEffect(() => {
     const unsubscribe = window.beaver.subscribe(() => {
-      void query.refresh();
+      void query.notified();
     });
     void query.refresh();
     return () => {

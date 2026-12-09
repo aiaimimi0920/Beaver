@@ -5,6 +5,7 @@ import {
   type ObjectTaskPlan,
   type ObjectTaskSnapshot,
 } from "../../shared/object-tasks";
+import { sameObjectTaskContent } from "./object-task-content";
 
 export type ObjectTaskWorkspaceState =
   | { kind: "loading" }
@@ -43,6 +44,13 @@ export function conflictKind(message: string): "draft" | "plan" | null {
   return null;
 }
 
+export function workspaceIsWriting(state: ObjectTaskWorkspaceState): boolean {
+  return (
+    state.kind === "ready" &&
+    ["saving", "committing", "unlocking"].includes(state.operation)
+  );
+}
+
 export function workspaceFromRemote(
   snapshot: ObjectTaskSnapshot,
   draft: ObjectTaskDraft | null,
@@ -68,4 +76,43 @@ export function workspaceFromRemote(
     error: null,
     receipt: null,
   };
+}
+
+export function refreshedWorkspace(
+  current: ObjectTaskWorkspaceState,
+  snapshot: ObjectTaskSnapshot,
+  draft: ObjectTaskDraft | null,
+  keepLocal: boolean,
+): ObjectTaskWorkspaceState {
+  if (!keepLocal || current.kind !== "ready")
+    return workspaceFromRemote(snapshot, draft);
+  const planConflict = snapshot.planRevision !== current.planRevision;
+  const draftConflict =
+    !planConflict && (draft?.revision ?? 0) !== current.draftRevision;
+  return {
+    ...current,
+    snapshot,
+    operation: "idle",
+    conflict: planConflict ? "plan" : draftConflict ? "draft" : null,
+    error:
+      planConflict || draftConflict
+        ? "远端草稿或计划版本已变化；本地编辑仍保留。"
+        : null,
+  };
+}
+
+export function retainUnchangedNotification(
+  current: ObjectTaskWorkspaceState,
+  next: ObjectTaskWorkspaceState,
+): ObjectTaskWorkspaceState {
+  if (
+    current.kind === "ready" &&
+    next.kind === "ready" &&
+    current.receipt &&
+    current.committedRequestId === next.committedRequestId &&
+    current.draftRevision === next.draftRevision
+  ) {
+    next = { ...next, receipt: current.receipt };
+  }
+  return sameObjectTaskContent(current, next) ? current : next;
 }

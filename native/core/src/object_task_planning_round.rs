@@ -73,6 +73,13 @@ pub fn context(runtime: &ProjectRuntime, key: &RoundKey) -> Result<Value> {
     wire::compact(prompt)
 }
 
+/// Check the same durable round owner as context(), without building a prompt.
+pub(crate) fn require_active(runtime: &ProjectRuntime, key: &RoundKey) -> Result<()> {
+    repository::transact(runtime, &key.project_id, |db| {
+        repository::active(db, &key.project_id, &key.session_id, &key.round_id).map(|_| ())
+    })
+}
+
 pub fn bind(
     runtime: &ProjectRuntime,
     key: &RoundKey,

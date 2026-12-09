@@ -1,7 +1,7 @@
 //! Bounded local sidecar checks for published, authored textual glTF 2.0 models.
 use super::{Preview, Source};
 use crate::{
-    files::{excluded_snapshot_name, linked, safe_path, Snapshot},
+    files::{excluded_snapshot_name, linked, safe_path, Change, Snapshot},
     object_version_manifest::valid_asset_path,
     project_runtime::ProjectRuntime,
 };
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     io::{ErrorKind, Read},
     path::Path,
@@ -122,8 +122,23 @@ fn read_model(runtime: &ProjectRuntime, hash: &str) -> Result<Option<Document>> 
         .then_some(document))
 }
 
-fn available_len(runtime: &ProjectRuntime, output: &Snapshot, path: &str) -> Result<Option<u64>> {
-    if let Some(hash) = output.get(path) {
+fn available_len(
+    runtime: &ProjectRuntime,
+    output: &Snapshot,
+    path: &str,
+    revision: Option<&Change>,
+) -> Result<Option<u64>> {
+    // A replacement or removal overrides live project bytes, including case aliases
+    // on case-insensitive volumes. Its frozen `after` hash is the planned state.
+    let hash = if let Some(revision) = revision {
+        let Some(hash) = &revision.after else {
+            return Ok(None);
+        };
+        Some(hash)
+    } else {
+        output.get(path)
+    };
+    if let Some(hash) = hash {
         return regular_file_len(&runtime.files().blob(hash)?);
     }
     // No contents/user credentials are read from the project fallback, only regular-file size.
@@ -137,11 +152,11 @@ pub(super) fn check(runtime: &ProjectRuntime, source: &Source, preview: &Preview
         .as_ref()
         .and_then(|attempt| attempt.output.as_ref())
         .context("OBJECT_CHECK_OUTPUT_REQUIRED")?;
-    let removed: BTreeSet<_> = preview
+    let revisions: BTreeMap<_, _> = preview
         .paths
         .iter()
-        .filter(|change| change.before.is_some() && change.after.is_none())
-        .map(|change| change.path.to_lowercase())
+        .filter(|change| change.before != change.after)
+        .map(|change| (change.path.to_lowercase(), change))
         .collect();
     let mut sizes = BTreeMap::new();
     for model in &preview.paths {
@@ -150,7 +165,7 @@ pub(super) fn check(runtime: &ProjectRuntime, source: &Source, preview: &Preview
         if !Path::new(&model.path)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("gltf"))
-            || (!changed && removed.is_empty())
+            || (!changed && revisions.is_empty())
         {
             continue;
         }
@@ -181,21 +196,20 @@ pub(super) fn check(runtime: &ProjectRuntime, source: &Source, preview: &Preview
                     return Err(error).with_context(|| format!("{UNSAFE_PATH}: {}", model.path))
                 }
             };
-            let deleted = removed.contains(&dependency.to_lowercase());
-            if !changed && !deleted {
+            let revision = revisions.get(&dependency.to_lowercase()).copied();
+            if !changed && revision.is_none() {
                 continue;
             }
-            let len = if deleted {
-                None
-            } else if let Some(size) = sizes.get(&dependency) {
+            let len = if let Some(size) = sizes.get(&dependency) {
                 *size
             } else {
-                let size = available_len(runtime, output, &dependency).with_context(|| {
-                    format!(
-                        "{UNSAFE_PATH}: 无法确认 {} 引用的 {dependency} 为项目内普通文件",
-                        model.path
-                    )
-                })?;
+                let size =
+                    available_len(runtime, output, &dependency, revision).with_context(|| {
+                        format!(
+                            "{UNSAFE_PATH}: 无法确认 {} 引用的 {dependency} 为项目内普通文件",
+                            model.path
+                        )
+                    })?;
                 sizes.insert(dependency.clone(), size);
                 size
             };

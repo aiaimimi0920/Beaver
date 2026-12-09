@@ -135,3 +135,48 @@ async fn cancellation_closes_a_hung_handshake_and_late_round_cannot_spawn() -> R
     assert!(!late_output.path().join("lease").exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn prepared_prompt_cannot_spawn_after_its_round_is_replaced() -> Result<()> {
+    let f = Fixture::new()?;
+    let first = planning::start(&f.runtime, &fixture::input())?.session;
+    let key = RoundKey::from(&first);
+    let prompt = round::context(&f.runtime, &key)?;
+    let output = tempfile::tempdir()?;
+    let launch = fake::launch(output.path(), "proposal", prompt)?;
+    let scratch = launch.cwd.clone();
+    round::questions(
+        &f.runtime,
+        &key,
+        &json!({"questions":[fixture::question("style", 90)]}),
+    )?;
+    let waiting = fixture::session(&f.runtime)?;
+    let current = planning::answer(
+        &f.runtime,
+        &planning::AnswerRequest {
+            project_id: waiting.project_id,
+            session_id: waiting.id,
+            request_id: "answer-after-prepare".into(),
+            expected_revision: waiting.revision,
+            answers: [("style".into(), "Owner's newest decision".into())].into(),
+        },
+    )?
+    .session;
+    let after_answer = fixture::session(&f.runtime)?;
+    let (_stop, receiver) = watch::channel(false);
+    assert_eq!(
+        run(&f.runtime, &key, launch, receiver, &fake::notify())
+            .await
+            .unwrap_err(),
+        "OBJECT_PLANNING_STALE_ROUND"
+    );
+    assert!(!output.path().join("lease").exists());
+    assert!(!scratch.exists());
+    assert_eq!(fixture::session(&f.runtime)?, after_answer);
+    assert_eq!(after_answer, current);
+    let prompt = round::context(&f.runtime, &RoundKey::from(&current))?;
+    assert_eq!(prompt["goal"], first.input.goal);
+    assert_eq!(prompt["acceptance"], first.input.acceptance);
+    assert_eq!(prompt["decisions"][0]["answer"], "Owner's newest decision");
+    Ok(())
+}

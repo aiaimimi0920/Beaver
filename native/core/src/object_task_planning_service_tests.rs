@@ -164,3 +164,57 @@ async fn preparation_failure_and_recovery_do_not_relaunch_without_a_new_command(
     service.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn queued_round_replaced_in_the_same_session_cannot_prepare_a_model() -> Result<()> {
+    let project = Fixture::new()?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let factory_calls = calls.clone();
+    let service = Service::new(
+        Arc::new(move |_, _| {
+            factory_calls.fetch_add(1, Ordering::SeqCst);
+            anyhow::bail!("a stale round reached the factory")
+        }),
+        fake::notify(),
+        1,
+    );
+    let started = planning::start(&project.runtime, &fixture::input())?.session;
+    let queued_key = RoundKey::from(&started);
+    let (release_previous, previous_release) = tokio::sync::oneshot::channel::<()>();
+    let previous = tokio::spawn(async move { previous_release.await.unwrap() });
+    let (_stop, stopped) = watch::channel(false);
+    let queued = tokio::spawn(work(
+        service.0.clone(),
+        project.runtime.clone(),
+        queued_key.clone(),
+        stopped,
+        Some(previous),
+    ));
+
+    round::questions(
+        &project.runtime,
+        &queued_key,
+        &serde_json::json!({"questions":[fixture::question("style", 90)]}),
+    )?;
+    let waiting = fixture::session(&project.runtime)?;
+    let newer = planning::answer(
+        &project.runtime,
+        &AnswerRequest {
+            project_id: waiting.project_id,
+            session_id: waiting.id,
+            request_id: "replace-queued-round".into(),
+            expected_revision: waiting.revision,
+            answers: [("style".into(), "Realistic".into())].into(),
+        },
+    )?
+    .session;
+    assert_eq!(newer.id, started.id);
+    assert_eq!(newer.status, Status::Running);
+    assert_ne!(newer.round_id, started.round_id);
+    release_previous.send(()).unwrap();
+    queued.await?;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture::session(&project.runtime)?, newer);
+    assert_eq!(project.count("object_task")?, 0);
+    Ok(())
+}

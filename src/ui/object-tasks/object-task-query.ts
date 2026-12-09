@@ -1,39 +1,12 @@
 import { parseObjectTaskSnapshot } from "../../shared/object-task-snapshot";
 import type { ObjectTaskSnapshot } from "../../shared/object-tasks";
+import { sameObjectTaskContent } from "./object-task-content";
 
 export type ObjectTaskQueryState =
   | { kind: "loading" }
   | { kind: "ready"; snapshot: ObjectTaskSnapshot }
   | { kind: "error"; message: string };
 type Api = (method: string, input: unknown) => Promise<unknown>;
-
-// Compare the validated JSON structure without serializing entire task histories.
-function sameSnapshotValue(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) return true;
-  if (Array.isArray(left) || Array.isArray(right))
-    return (
-      Array.isArray(left) &&
-      Array.isArray(right) &&
-      left.length === right.length &&
-      left.every((item, index) => sameSnapshotValue(item, right[index]))
-    );
-  if (
-    left === null ||
-    right === null ||
-    typeof left !== "object" ||
-    typeof right !== "object"
-  )
-    return false;
-  const a = left as Record<string, unknown>;
-  const b = right as Record<string, unknown>;
-  const keys = Object.keys(a);
-  return (
-    keys.length === Object.keys(b).length &&
-    keys.every(
-      (key) => Object.hasOwn(b, key) && sameSnapshotValue(a[key], b[key]),
-    )
-  );
-}
 
 export class ObjectTaskQuery {
   private state: ObjectTaskQueryState = { kind: "loading" };
@@ -73,7 +46,7 @@ export class ObjectTaskQuery {
       const snapshot = parseObjectTaskSnapshot(result, this.projectId);
       if (
         this.state.kind === "ready" &&
-        sameSnapshotValue(this.state.snapshot, snapshot)
+        sameObjectTaskContent(this.state.snapshot, snapshot)
       )
         return;
       this.set({ kind: "ready", snapshot });

@@ -145,14 +145,15 @@ fn publication_gltf_rechecks_existing_project_sidecar_before_writes_and_commit()
     Ok(())
 }
 
-#[test]
-fn publication_gltf_does_not_resolve_a_planned_deletion_to_its_old_live_file() -> Result<()> {
-    let f = fixture()?;
+fn seed_accepted_triangle(f: &Fixture, with_buffer: bool) -> Result<()> {
     write_triangle(f.temp.path(), URI, false)?;
-    write_buffer(f.temp.path(), &triangle_buffer())?;
+    if with_buffer {
+        write_buffer(f.temp.path(), &triangle_buffer())?;
+    }
     let mut update = update_request(&f.object("hero")?, "existing-triangle");
     update.files = [MODEL, BUFFER]
         .into_iter()
+        .filter(|&path| with_buffer || path == MODEL)
         .map(|path| ObjectFile {
             path: path.into(),
             role: "resource".into(),
@@ -161,26 +162,66 @@ fn publication_gltf_does_not_resolve_a_planned_deletion_to_its_old_live_file() -
     let object = object_registration::update(&f.runtime, &update)?.object;
     let captured =
         object_version_capture::capture(&f.runtime, &capture_request(&object, "capture-triangle"))?;
-    run_fixture::accept(&f, "hero", captured.version_id.as_deref().unwrap())?;
+    run_fixture::accept(f, "hero", captured.version_id.as_deref().unwrap())?;
     mutate(
-        &f,
+        f,
         "object_task",
         "head",
         "/identity/baseline",
         json!({"basePolicy":"latestAccepted"}),
     )?;
+    Ok(())
+}
+
+#[test]
+fn publication_gltf_checks_removed_and_short_replacements_of_an_unchanged_models_buffer(
+) -> Result<()> {
+    for replacement in [None, Some(vec![]), Some(vec![1, 2, 3])] {
+        let f = fixture()?;
+        seed_accepted_triangle(&f, true)?;
+        let before = f.object("hero")?;
+        let candidate = final_output_with(&f, |root| {
+            if let Some(bytes) = &replacement {
+                write_buffer(root, bytes)?;
+            } else {
+                fs::remove_file(root.join(BUFFER))?;
+            }
+            Ok(())
+        })?;
+        let report = candidate::prepare(&f.runtime, &candidate)?;
+        assert!(report
+            .files
+            .iter()
+            .any(|file| file.path == MODEL && file.before.is_some() && file.before == file.after));
+        let error = publication::preview(&f.runtime, &review_target(&candidate))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(MISSING) && error.contains(BUFFER), "{error}");
+        assert_eq!(f.object("hero")?, before);
+        assert_eq!(fs::read(f.temp.path().join(BUFFER))?, triangle_buffer());
+    }
+    Ok(())
+}
+
+#[test]
+fn publication_gltf_does_not_block_an_unrelated_edit_on_a_legacy_missing_buffer() -> Result<()> {
+    let f = fixture()?;
+    // Older, directly accepted versions may already lack a sidecar. A publication
+    // which leaves both that model and its sidecar untouched must not rewrite them.
+    seed_accepted_triangle(&f, false)?;
     let before = f.object("hero")?;
     let candidate = final_output_with(&f, |root| {
-        fs::remove_file(root.join(BUFFER))?;
+        fs::write(root.join("notes.txt"), "An unrelated note")?;
         Ok(())
     })?;
-    candidate::prepare(&f.runtime, &candidate)?;
-    let error = publication::preview(&f.runtime, &review_target(&candidate))
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains(MISSING) && error.contains(BUFFER), "{error}");
-    assert_eq!(f.object("hero")?, before);
-    assert_eq!(fs::read(f.temp.path().join(BUFFER))?, triangle_buffer());
+    let approved = publication::publish(&f.runtime, &request(&f, &candidate)?)?;
+    assert_eq!(approved.state, State::Published);
+    assert!(!f.temp.path().join(BUFFER).exists());
+    assert_eq!(
+        fs::read_to_string(f.temp.path().join("notes.txt"))?,
+        "An unrelated note"
+    );
+    assert_eq!(f.object("hero")?.versions.first(), before.versions.first());
     Ok(())
 }
 

@@ -90,12 +90,11 @@ test("production approval binds checks, next definition and note before explicit
     prepareStageAdvance(session, { ...attempt, taskRevision: 2 }, "Reviewed"),
     false,
   );
-  assert.match(
-    renderToStaticMarkup(
-      createElement(ObjectStageAdvancePanel, { session, attempt }),
-    ),
-    /Review movement/,
+  const stage = renderToStaticMarkup(
+    createElement(ObjectStageAdvancePanel, { session, attempt }),
   );
+  assert.match(stage, /Review movement/);
+  assert.doesNotMatch(stage, /最终接受与发布/);
   assert.equal(prepareStageAdvance(session, attempt, "Reviewed"), true);
   assert.equal(sent.length, 0);
   assert.match(
@@ -112,6 +111,44 @@ test("production approval binds checks, next definition and note before explicit
   assert.equal(request.advance?.nextFineTaskId, "fine-next");
   assert.equal(request.advance?.acceptanceNote, "Reviewed");
   assert.equal(request.advance?.checkRequestId, "request-1");
+});
+
+test("the final stage guides explicit publication in the displayed order without submitting", async () => {
+  const methods: string[] = [];
+  const session = new ObjectTaskExecution(
+    "p",
+    objectTaskSnapshot(),
+    "medium",
+    async (method) => {
+      methods.push(method);
+      assert.equal(method, "objectTask.recovery");
+      return verifiedView();
+    },
+    async () => true,
+    () => "unused",
+  );
+  const attempt = {
+    ...execution("awaitingGate").attempt,
+    taskRevision: verifiedView().target.taskRevision,
+  };
+  await session.recovery.refresh();
+  const html = renderToStaticMarkup(
+    createElement(ObjectStageAdvancePanel, { session, attempt }),
+  );
+  assert.match(
+    html,
+    /技术检查通过后.*生成整体候选审阅记录.*最终接受与发布.*手动确认发布/,
+  );
+  assert.match(html, /不会自动接受或发布/);
+  assert.doesNotMatch(html, /尚未开放|预览接受并推进/);
+  const stale = renderToStaticMarkup(
+    createElement(ObjectStageAdvancePanel, {
+      session,
+      attempt: { ...attempt, taskRevision: attempt.taskRevision - 1 },
+    }),
+  );
+  assert.equal(stale, "");
+  assert.deepEqual(methods, ["objectTask.recovery"]);
 });
 
 test("pending advance restores without execution, exact retry uses advance API, late closed response is ignored", async () => {

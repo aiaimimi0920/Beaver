@@ -19,8 +19,12 @@ import {
   samePlan,
   errorMessage,
   conflictKind,
+  workspaceIsWriting,
   workspaceFromRemote,
+  refreshedWorkspace,
+  retainUnchangedNotification,
 } from "./object-task-workspace-state";
+import { workspaceNotifications } from "./object-task-workspace-notifications";
 type Api = (method: string, input: unknown) => Promise<unknown>;
 
 export class ObjectTaskWorkspace {
@@ -28,6 +32,12 @@ export class ObjectTaskWorkspace {
   private generation = 0;
   private editVersion = 0;
   private listeners = new Set<() => void>();
+  private notifications = workspaceNotifications(
+    () =>
+      this.state.kind === "error" ||
+      (this.state.kind === "ready" && this.state.operation === "idle"),
+    () => this.refreshState(true),
+  );
 
   constructor(
     readonly projectId: string,
@@ -47,11 +57,14 @@ export class ObjectTaskWorkspace {
   };
   cancel = () => {
     this.generation++;
+    this.notifications.cancel();
   };
+  notified = this.notifications.notified;
 
   private set(state: ObjectTaskWorkspaceState) {
     this.state = state;
     for (const listener of this.listeners) listener();
+    this.notifications.stateChanged();
   }
 
   private async readRemote() {
@@ -74,54 +87,34 @@ export class ObjectTaskWorkspace {
     return { snapshot, draft };
   }
 
-  refresh = async (): Promise<boolean> => {
-    if (
-      this.state.kind === "ready" &&
-      (this.state.operation === "saving" ||
-        this.state.operation === "committing" ||
-        this.state.operation === "unlocking")
-    ) {
-      return false;
-    }
+  refresh = () => this.refreshState(false);
+
+  private async refreshState(notification: boolean): Promise<boolean> {
+    if (workspaceIsWriting(this.state)) return false;
     const generation = ++this.generation;
     const previous = this.state;
     const editVersion = this.editVersion;
-    this.set(
-      previous.kind === "ready"
-        ? { ...previous, operation: "refreshing", error: null }
-        : { kind: "loading" },
-    );
+    if (!notification)
+      this.set(
+        previous.kind === "ready"
+          ? { ...previous, operation: "refreshing", error: null }
+          : { kind: "loading" },
+      );
     try {
       const remote = await this.readRemote();
       if (generation !== this.generation) return false;
       const latest = this.state;
-      if (latest.kind !== "ready") {
-        this.set(workspaceFromRemote(remote.snapshot, remote.draft));
-        return true;
-      }
       const keepLocal =
         (previous.kind === "ready" && previous.dirty) ||
-        latest.dirty ||
+        (latest.kind === "ready" && latest.dirty) ||
         editVersion !== this.editVersion;
-      if (keepLocal) {
-        const planConflict =
-          remote.snapshot.planRevision !== latest.planRevision;
-        const draftConflict =
-          !planConflict &&
-          (remote.draft?.revision ?? 0) !== latest.draftRevision;
-        this.set({
-          ...latest,
-          snapshot: remote.snapshot,
-          operation: "idle",
-          conflict: planConflict ? "plan" : draftConflict ? "draft" : null,
-          error:
-            planConflict || draftConflict
-              ? "远端草稿或计划版本已变化；本地编辑仍保留。"
-              : null,
-        });
-        return true;
-      }
-      this.set(workspaceFromRemote(remote.snapshot, remote.draft));
+      const refreshed = refreshedWorkspace(
+        latest,
+        remote.snapshot,
+        remote.draft,
+        keepLocal,
+      );
+      this.setRefreshResult(refreshed, notification);
       return true;
     } catch (error: unknown) {
       if (generation !== this.generation) return false;
@@ -132,28 +125,39 @@ export class ObjectTaskWorkspace {
           latest.dirty ||
           editVersion !== this.editVersion)
       ) {
-        this.set({ ...latest, operation: "idle", error: errorMessage(error) });
+        this.setRefreshResult(
+          { ...latest, operation: "idle", error: errorMessage(error) },
+          notification,
+        );
       } else {
-        this.set({ kind: "error", message: errorMessage(error) });
+        this.setRefreshResult(
+          { kind: "error", message: errorMessage(error) },
+          notification,
+        );
       }
       return false;
     }
-  };
+  }
+
+  private setRefreshResult(
+    next: ObjectTaskWorkspaceState,
+    notification: boolean,
+  ) {
+    const result = notification
+      ? retainUnchangedNotification(this.state, next)
+      : next;
+    if (result !== this.state) this.set(result);
+  }
 
   async reloadDiscardingLocal(): Promise<void> {
-    if (
-      this.state.kind === "ready" &&
-      (this.state.operation === "saving" ||
-        this.state.operation === "committing" ||
-        this.state.operation === "unlocking")
-    ) {
-      return;
-    }
+    if (workspaceIsWriting(this.state)) return;
     const generation = ++this.generation;
     const previous = this.state;
-    if (previous.kind === "ready") {
-      this.set({ ...previous, operation: "refreshing", error: null });
-    }
+    this.set(
+      previous.kind === "ready"
+        ? { ...previous, operation: "refreshing", error: null }
+        : { kind: "loading" },
+    );
     try {
       const remote = await this.readRemote();
       if (generation === this.generation) {

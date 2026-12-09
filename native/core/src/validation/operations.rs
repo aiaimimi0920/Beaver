@@ -11,6 +11,8 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{io::Read, path::Path};
 
+mod run_list;
+
 pub fn string<'a>(input: &'a Value, key: &str) -> Result<&'a str> {
     input[key]
         .as_str()
@@ -36,20 +38,7 @@ pub fn owned_run(store: &Store, input: &Value) -> Result<Run> {
 
 pub fn list(store: &Store, project: &str) -> Result<Value> {
     repository::project(store, project)?;
-    let mut runs = store.list::<Run>("validationRun")?;
-    runs.retain(|r| r.project_id == project && r.kind != "objectPreview");
-    runs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-    let runs: Result<Vec<_>> = runs
-        .into_iter()
-        .take(200)
-        .map(|r| {
-            let mut value = public_run(&r)?;
-            value["log"] = json!("");
-            value["evidenceCount"] = json!(r.evidence.len());
-            value["evidence"] = json!([]);
-            Ok(value)
-        })
-        .collect();
+    let runs = run_list::for_project(store.list("validationRun")?, project);
     let selected = |kind| -> Result<Vec<Value>> {
         Ok(store
             .list::<Value>(kind)?
@@ -58,7 +47,7 @@ pub fn list(store: &Store, project: &str) -> Result<Value> {
             .collect())
     };
     Ok(
-        json!({"flows":repository::flows(store, project)?,"runs":runs?,"coverage":selected("validationCoverage")?,
+        json!({"flows":repository::flows(store, project)?,"runs":runs,"coverage":selected("validationCoverage")?,
         "feedback":selected("validationFeedback")?,"repairDecisions":selected("validationRepairDecision")?,"settings":super::settings::read(store, project)?}),
     )
 }

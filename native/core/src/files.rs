@@ -2,7 +2,7 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::{self, File, Metadata},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -13,6 +13,8 @@ use std::{
 mod blob_io;
 #[path = "files_capture.rs"]
 mod capture;
+#[path = "files_diff.rs"]
+mod diff;
 #[path = "files_task_paths.rs"]
 mod task_paths;
 
@@ -202,18 +204,7 @@ impl Files {
         Ok(())
     }
     pub fn changes(before: &Snapshot, after: &Snapshot) -> Vec<Change> {
-        before
-            .keys()
-            .chain(after.keys())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .filter(|name| before.get(*name) != after.get(*name))
-            .map(|name| Change {
-                path: name.clone(),
-                before: before.get(name).cloned(),
-                after: after.get(name).cloned(),
-            })
-            .collect()
+        diff::changes(before, after)
     }
     pub fn conflicts(&self, project: &Path, changes: &[Change]) -> Result<Vec<String>> {
         let mut conflicts = Vec::new();

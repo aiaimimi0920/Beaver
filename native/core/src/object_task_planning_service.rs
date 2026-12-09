@@ -209,7 +209,7 @@ async fn work(
     let prepared_stop = stop.clone();
     let prepared = tokio::task::spawn_blocking(move || {
         anyhow::ensure!(!*prepared_stop.borrow(), "OBJECT_PLANNING_INTERRUPTED");
-        round::context(&prepared_runtime, &prepared_key)?;
+        round::require_active(&prepared_runtime, &prepared_key)?;
         factory(&prepared_runtime, &prepared_key)
     })
     .await;

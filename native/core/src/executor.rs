@@ -17,6 +17,9 @@ use tokio::{
     time::{timeout, Instant},
 };
 
+#[path = "executor_delivery_probe.rs"]
+mod delivery_probe;
+
 pub enum Control {
     Interrupt,
     Steer {
@@ -315,7 +318,7 @@ impl Execution {
             };
             tokio::select! {
                 _ = heartbeat.tick() => {
-                    if self.task()?["waitingDelivery"].is_string() {
+                    if delivery_probe::waiting(&self.store, &self.task_id)? {
                         interrupt(rpc, &thread_id, &turn_id).await;
                         return Ok(Outcome::AwaitingInput);
                     }

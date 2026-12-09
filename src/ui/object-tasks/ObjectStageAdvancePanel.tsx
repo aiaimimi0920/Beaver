@@ -32,7 +32,7 @@ export function ObjectStageAdvancePanel({
   if (!next)
     return (
       <p>
-        当前已是最后细任务，可审阅整体候选；最终人工接受与版本发布尚未开放。
+        当前已是最后细任务。技术检查通过后，在下方选择“生成整体候选审阅记录”并展开记录。在“最终接受与发布”中核对文件与反馈，再手动确认发布。生成或打开审阅不会自动接受或发布。
       </p>
     );
   const report = state.reports.at(-1);
