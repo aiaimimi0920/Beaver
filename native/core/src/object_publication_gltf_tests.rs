@@ -217,18 +217,21 @@ fn publication_gltf_rejects_a_linked_project_fallback() -> Result<()> {
     let bytes = triangle_buffer();
     let outside_file = outside.path().join("tri mesh.bin");
     fs::write(&outside_file, &bytes)?;
-    let alias = f.temp.path().join("models/shared");
+    let alias = f.temp.path().join("models").join("shared");
     fs::create_dir_all(alias.parent().unwrap())?;
     #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path(), &alias)?;
     #[cfg(windows)]
     {
         let status = std::process::Command::new("cmd.exe")
-            .args(["/C", "mklink", "/J"])
+            .args(["/D", "/C", "mklink", "/J"])
             .arg(&alias)
             .arg(outside.path())
             .output()?;
-        anyhow::ensure!(status.status.success(), "Fixture junction creation failed");
+        anyhow::ensure!(
+            status.status.success(),
+            "Fixture junction creation failed: {status:?}"
+        );
     }
     let result = publication::preview(&f.runtime, &review_target(&candidate));
     #[cfg(unix)]
