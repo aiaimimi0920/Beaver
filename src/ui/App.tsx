@@ -17,7 +17,7 @@ import { CreateProjectDialog } from "./CreateProjectDialog";
 import { ProjectRegistrationDialog } from "./ProjectRegistrationDialog";
 import { MigrationDialog } from "./MigrationDialog";
 import { ProjectBlueprintView } from "./ProjectBlueprintView";
-import type { BlueprintDraft } from "../shared/project-blueprint";
+import { BlueprintDraftWorkspace } from "./blueprint-draft-workspace";
 import type { OverviewDraft } from "../shared/project-overview";
 import { ProjectOverviewView } from "./ProjectOverviewView";
 import { StudioPreview } from "./StudioPreview";
@@ -45,9 +45,7 @@ export function App() {
   const [create, setCreate] = useState(false);
   const [registration, setRegistration] = useState<Project>();
   const [migration, setMigration] = useState(false);
-  const [blueprintDrafts, setBlueprintDrafts] = useState<
-    Record<string, BlueprintDraft>
-  >({});
+  const [blueprintDrafts] = useState(() => new BlueprintDraftWorkspace());
   const [overviewDrafts, setOverviewDrafts] = useState<
     Record<string, OverviewDraft>
   >({});
@@ -287,17 +285,7 @@ export function App() {
             <ProjectBlueprintView
               key={project.id}
               project={project}
-              draft={blueprintDrafts[project.id]}
-              changeDraft={(draft) =>
-                setBlueprintDrafts((old) => ({ ...old, [project.id]: draft }))
-              }
-              clearDraft={() =>
-                setBlueprintDrafts((old) => {
-                  const next = { ...old };
-                  delete next[project.id];
-                  return next;
-                })
-              }
+              drafts={blueprintDrafts}
               features={state.features}
               openOverview={() => setPage("overview")}
               run={run}
@@ -344,17 +332,7 @@ export function App() {
               key={project.id}
               features={state.features}
               project={project}
-              draft={blueprintDrafts[project.id]}
-              changeDraft={(draft) =>
-                setBlueprintDrafts((old) => ({ ...old, [project.id]: draft }))
-              }
-              clearDraft={() =>
-                setBlueprintDrafts((old) => {
-                  const next = { ...old };
-                  delete next[project.id];
-                  return next;
-                })
-              }
+              drafts={blueprintDrafts}
               run={run}
               queued={() => setPage("tasks")}
             />

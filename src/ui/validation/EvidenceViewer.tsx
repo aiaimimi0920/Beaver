@@ -52,6 +52,7 @@ function Media({
         <img
           src={url}
           alt={`采集点 ${item.point}`}
+          title="棋盘格表示透明区域，仅用于预览，不改变原图。"
           draggable={false}
           onError={() => setError(true)}
         />

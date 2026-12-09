@@ -7,11 +7,11 @@ import {
 } from "../shared/game-design";
 import { call, type Run } from "./api";
 import { Icon } from "./Icon";
+import { suggestedBlueprintFeatures } from "../shared/project-blueprint";
 import {
-  suggestedBlueprintFeatures,
-  defaultBlueprint,
-  type BlueprintDraft,
-} from "../shared/project-blueprint";
+  useBlueprintDraft,
+  type BlueprintDraftWorkspace,
+} from "./blueprint-draft-workspace";
 import { BlueprintActions } from "./BlueprintActions";
 import { PlannedFeatures } from "./PlannedFeatures";
 import { NprPackagePanel } from "./NprPackagePanel";
@@ -21,21 +21,16 @@ export function FeaturesView({
   project,
   run,
   queued,
-  draft,
-  changeDraft,
-  clearDraft,
+  drafts,
 }: {
   features: Feature[];
   project: Project;
   run: Run;
   queued: () => void;
-  draft?: BlueprintDraft;
-  changeDraft: (draft: BlueprintDraft) => void;
-  clearDraft: () => void;
+  drafts: BlueprintDraftWorkspace;
 }) {
   const [view, setView] = useState("planning");
-  const value =
-    draft?.value ?? project.blueprint ?? defaultBlueprint(project.design);
+  const editor = useBlueprintDraft(project, drafts);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("");
   const [recommendedOnly, setRecommendedOnly] = useState(false);
@@ -89,21 +84,11 @@ export function FeaturesView({
       >
         {view === "planning" ? (
           <>
-            <BlueprintActions
-              project={project}
-              draft={draft}
-              clearDraft={clearDraft}
-              run={run}
-            />
+            <BlueprintActions editor={editor} run={run} />
             <PlannedFeatures
-              value={value}
+              value={editor.value}
               features={features}
-              change={(next) =>
-                changeDraft({
-                  value: next,
-                  revision: draft?.revision ?? project.blueprintRevision ?? 0,
-                })
-              }
+              change={editor.edit}
             />
           </>
         ) : (

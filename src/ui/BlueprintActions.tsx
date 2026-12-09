@@ -1,59 +1,52 @@
 import { useState } from "react";
 import type { Project } from "../shared/types";
-import {
-  blueprintProblems,
-  defaultBlueprint,
-  type BlueprintDraft,
-} from "../shared/project-blueprint";
 import { call, type Run } from "./api";
+import type { BlueprintDraftControls } from "./blueprint-draft-workspace";
 import { Dialog } from "./components";
 
 export function BlueprintActions({
-  project,
-  draft,
-  clearDraft,
+  editor,
   run,
 }: {
-  project: Project;
-  draft?: BlueprintDraft;
-  clearDraft: () => void;
+  editor: BlueprintDraftControls;
   run: Run;
 }) {
   const [discard, setDiscard] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const value =
-    draft?.value ?? project.blueprint ?? defaultBlueprint(project.design);
-  const problems = blueprintProblems(value);
-  const stale = draft && draft.revision !== (project.blueprintRevision ?? 0);
+  const { saving, hasDraft, saved, stale, problems } = editor;
   return (
     <>
       <div className="blueprint-toolbar">
         <span className="prototype-label">交互原型 · 仅保存规划</span>
         <span className="muted" role="status">
-          {draft ? "未保存" : project.blueprint ? "规划已保存" : "尚未保存规划"}
+          {saving
+            ? "正在保存提交时的规划 · 可继续编辑"
+            : hasDraft
+              ? "未保存"
+              : saved
+                ? "规划已保存"
+                : "尚未保存规划"}
         </span>
-        <button onClick={() => setDiscard(true)} disabled={!draft || saving}>
+        <button onClick={() => setDiscard(true)} disabled={!hasDraft || saving}>
           重新载入
         </button>
         <button
           className="primary"
           disabled={
-            saving ||
-            !!problems.length ||
-            !!stale ||
-            (!draft && !!project.blueprint)
+            saving || !!problems.length || !!stale || (!hasDraft && saved)
           }
           onClick={() => {
-            setSaving(true);
+            const intent = editor.begin();
+            if (!intent) return;
             void run(async () => {
-              await call("project.blueprint.save", {
-                id: project.id,
-                blueprint: value,
-                expectedRevision:
-                  draft?.revision ?? project.blueprintRevision ?? 0,
+              const receipt = await call<Project>("project.blueprint.save", {
+                id: intent.id,
+                blueprint: intent.blueprint,
+                expectedRevision: intent.expectedRevision,
               });
-              clearDraft();
-            }, "规划已保存，未执行业务操作").finally(() => setSaving(false));
+              editor.confirm(intent, receipt);
+            }, "已保存所提交的规划，未执行业务操作").finally(() =>
+              editor.finish(intent),
+            );
           }}
         >
           保存规划
@@ -78,8 +71,9 @@ export function BlueprintActions({
             <button onClick={() => setDiscard(false)}>取消</button>
             <button
               className="danger"
+              disabled={saving}
               onClick={() => {
-                clearDraft();
+                editor.discard();
                 setDiscard(false);
               }}
             >

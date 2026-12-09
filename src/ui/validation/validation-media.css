@@ -39,6 +39,18 @@
   background: #000;
 }
 
+.validation-media-grid img {
+  /* Reveal missing opacity without recoloring opaque pixels or authored bars. */
+  background-color: #202830;
+  background-image: conic-gradient(
+    #2e3944 25%,
+    #202830 0 50%,
+    #2e3944 0 75%,
+    #202830 0
+  );
+  background-size: 16px 16px;
+}
+
 .validation-canvas {
   position: relative;
   line-height: 0;

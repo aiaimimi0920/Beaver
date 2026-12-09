@@ -1,13 +1,11 @@
 import { useState } from "react";
 import type { Feature, Project } from "../shared/types";
 import { campaignChoices, phases } from "../shared/blueprint-catalog";
+import type { CampaignKey, PriorityKey } from "../shared/project-blueprint";
 import {
-  defaultBlueprint,
-  type BlueprintDraft,
-  type CampaignKey,
-  type PriorityKey,
-  type ProjectBlueprint,
-} from "../shared/project-blueprint";
+  useBlueprintDraft,
+  type BlueprintDraftWorkspace,
+} from "./blueprint-draft-workspace";
 import { PlannedFeatures } from "./PlannedFeatures";
 import { BlueprintActions } from "./BlueprintActions";
 import { Dialog, Field } from "./components";
@@ -15,23 +13,19 @@ import type { Run } from "./api";
 
 export function ProjectBlueprintView({
   project,
-  draft,
-  changeDraft,
-  clearDraft,
+  drafts,
   features,
   run,
   openOverview,
 }: {
   project: Project;
-  draft?: BlueprintDraft;
-  changeDraft: (draft: BlueprintDraft) => void;
-  clearDraft: () => void;
+  drafts: BlueprintDraftWorkspace;
   features: Feature[];
   run: Run;
   openOverview: () => void;
 }) {
-  const value =
-    draft?.value ?? project.blueprint ?? defaultBlueprint(project.design);
+  const editor = useBlueprintDraft(project, drafts);
+  const { value, edit } = editor;
   const [tab, setTab] = useState("basics");
   const [selected, setSelected] = useState<PriorityKey>("story");
   const [preview, setPreview] = useState(false);
@@ -40,11 +34,6 @@ export function ProjectBlueprintView({
     notes: "",
     channels: [] as string[],
   });
-  const edit = (next: ProjectBlueprint) =>
-    changeDraft({
-      value: next,
-      revision: draft?.revision ?? project.blueprintRevision ?? 0,
-    });
   const phase = phases.find((p) => p.id === tab);
   const metric =
     phase?.metrics.find((m) => m.id === selected) ?? phase?.metrics[0];
@@ -56,12 +45,7 @@ export function ProjectBlueprintView({
   const action = campaignChoices.find((c) => c.id === campaign);
   return (
     <section className="blueprint-page">
-      <BlueprintActions
-        project={project}
-        draft={draft}
-        clearDraft={clearDraft}
-        run={run}
-      />
+      <BlueprintActions editor={editor} run={run} />
       <div className="blueprint-tabs" role="tablist" aria-label="项目规划阶段">
         {tabs.map((item, i) => (
           <button

@@ -33,10 +33,10 @@ mod storage;
 use super::super::transact;
 pub(crate) use glb::inspect_checked as inspect_preview_glb;
 pub(crate) use gltf::local_path as relative_model_resource;
-pub(crate) use history::published_task;
 pub(crate) use history::retained_attempt;
+pub(crate) use history::{recovery_publication, RecoveryPublication};
 pub(crate) use model_document::Document as GltfModelDocument;
-pub(crate) use storage::{blocked, require_task_idle, task_pending};
+pub(crate) use storage::{blocked, require_task_idle};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

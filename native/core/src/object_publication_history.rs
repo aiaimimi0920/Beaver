@@ -6,7 +6,7 @@ use crate::{
     object_task_storage as store,
 };
 use anyhow::{ensure, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 
 pub(super) fn list(db: &Connection, project: &str, task: &str) -> Result<Vec<Operation>> {
     let task_record: Option<crate::object_task_types::TaskRecord> =
@@ -24,8 +24,8 @@ pub(super) fn list(db: &Connection, project: &str, task: &str) -> Result<Vec<Ope
     Ok(entries)
 }
 
-fn published(db: &Connection, project: &str, task: &str) -> Result<Option<Stored>> {
-    let mut entries = storage::all(db, project)?.into_iter().filter(|saved| {
+fn checked_published(db: &Connection, entries: Vec<Stored>, task: &str) -> Result<Option<Stored>> {
+    let mut entries = entries.into_iter().filter(|saved| {
         saved.operation.request.target.task_id == task && saved.operation.state == State::Published
     });
     let saved = entries.next();
@@ -47,14 +47,37 @@ fn published(db: &Connection, project: &str, task: &str) -> Result<Option<Stored
     Ok(saved)
 }
 
-pub(crate) fn published_task(db: &Connection, project: &str, task: &str) -> Result<bool> {
-    Ok(published(db, project, task)?.is_some())
+#[derive(PartialEq, Eq)]
+pub(crate) enum RecoveryPublication {
+    Absent,
+    Pending,
+    Published,
+}
+
+/// The recovery view can reuse one verified scan only within its read transaction.
+/// Mutating callers still verify publication independently before acting.
+pub(crate) fn recovery_publication(
+    db: &Transaction<'_>,
+    project: &str,
+    task: &str,
+) -> Result<RecoveryPublication> {
+    let entries = storage::all(db, project)?;
+    let pending = entries
+        .iter()
+        .any(|saved| saved.operation.pending() && saved.operation.request.target.task_id == task);
+    Ok(if checked_published(db, entries, task)?.is_some() {
+        RecoveryPublication::Published
+    } else if pending {
+        RecoveryPublication::Pending
+    } else {
+        RecoveryPublication::Absent
+    })
 }
 
 pub(crate) fn retained_attempt(db: &Connection, attempt: &Attempt) -> Result<Option<View>> {
-    let Some(saved) = published(
+    let Some(saved) = checked_published(
         db,
-        &attempt.preparation.project_id,
+        storage::all(db, &attempt.preparation.project_id)?,
         &attempt.preparation.medium.id,
     )?
     else {

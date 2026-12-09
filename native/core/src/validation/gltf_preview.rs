@@ -17,8 +17,8 @@ mod dependencies;
 mod stage;
 
 pub(crate) const PROJECT_CONFIG: &str = "gltf-static-v1";
-const RUNNER: &str = "beaver-gltf-static-v3";
-const CAMERA: &str = "projected-bounds-v2";
+const RUNNER: &str = "beaver-gltf-static-v4";
+const CAMERA: &str = "projected-visible-bounds-v3";
 const MAX_RECEIPT_BYTES: u64 = 16 * 1024;
 
 pub(crate) fn is_model_path(path: &str) -> bool {
@@ -204,3 +204,7 @@ mod framing_tests;
 #[cfg(test)]
 #[path = "gltf_preview/contrast_tests.rs"]
 mod contrast_tests;
+
+#[cfg(test)]
+#[path = "gltf_preview/opacity_framing_tests.rs"]
+mod opacity_framing_tests;

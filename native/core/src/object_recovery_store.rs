@@ -1,5 +1,6 @@
 //! Atomic verifier claims and immutable receipts; no filesystem or process work.
 use super::{
+    candidate::publication::{recovery_publication, RecoveryPublication},
     records::{self, Records},
     Operation, Report, Target, VerifyRequest, View, MAX_GENERATION,
 };
@@ -7,7 +8,7 @@ use crate::{
     object_task_storage as store, object_task_types::valid_id, project_runtime::ProjectRuntime,
 };
 use anyhow::{ensure, Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -141,11 +142,16 @@ pub(super) fn latest(
     Ok(Some(saved))
 }
 
-pub(super) fn view(connection: &Connection, project: &str, task: &str) -> Result<Option<View>> {
+pub(super) fn view(
+    connection: &Transaction<'_>,
+    project: &str,
+    task: &str,
+) -> Result<Option<View>> {
     if let Some(view) = super::disposition::retained_view(connection, project, task)? {
         return Ok(Some(view));
     }
-    if super::candidate::publication::published_task(connection, project, task)? {
+    let publication = recovery_publication(connection, project, task)?;
+    if publication == RecoveryPublication::Published {
         return Ok(None);
     }
     let Some(records) = records::read(connection, project, task)? else {
@@ -158,7 +164,7 @@ pub(super) fn view(connection: &Connection, project: &str, task: &str) -> Result
     let operation = saved.map(|saved| saved.operation);
     let disposition = super::disposition::latest(connection, project, task)?;
     let resume = super::resume::latest(connection, project, task)?;
-    let can_dispose = !super::candidate::publication::task_pending(connection, project, task)?
+    let can_dispose = publication == RecoveryPublication::Absent
         && resume.as_ref().is_none_or(|op| op.result.is_some())
         && report_matches_records
         && super::disposition::permits_new(

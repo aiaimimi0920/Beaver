@@ -3,9 +3,13 @@ const PATH_BYTES: usize = 256;
 const TRAILING_LINES: usize = 8;
 const FALLBACK_CHARS: usize = 600;
 
+pub(super) fn reports_error(text: &str) -> bool {
+    text.contains("SCRIPT ERROR") || text.contains("ERROR:")
+}
+
 pub(super) fn failure_detail(code: i32, text: &str) -> Option<String> {
     // Keep the existing failure gate. Only the diagnostic shown to the user changes.
-    if code == 0 && !text.contains("SCRIPT ERROR") && !text.contains("ERROR:") {
+    if code == 0 && !reports_error(text) {
         return None;
     }
 

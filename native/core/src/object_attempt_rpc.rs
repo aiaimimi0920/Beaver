@@ -32,9 +32,23 @@ pub(crate) async fn conversation(
     object_attempt::bind(runtime, lease, &thread, None).map_err(|error| error.to_string())?;
     let context = crate::object_attempt_callback::context(runtime, lease)
         .map_err(|error| error.to_string())?;
-    let turn = handshake(rpc.request("turn/start", json!({
-        "threadId":thread,"input":[{"type":"text","text":context.to_string(),"text_elements":[]}]
-    })), rpc, events, &mut pending).await?;
+    let turn = handshake(
+        rpc.request(
+            "turn/start",
+            json!({
+                "threadId": thread,
+                "input": [{
+                    "type": "text",
+                    "text": serde_json::to_string(&context).map_err(|error| error.to_string())?,
+                    "text_elements": []
+                }]
+            }),
+        ),
+        rpc,
+        events,
+        &mut pending,
+    )
+    .await?;
     let turn = identifier(&turn, "turn")?;
     object_attempt::bind(runtime, lease, &thread, Some(&turn))
         .map_err(|error| error.to_string())?;

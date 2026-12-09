@@ -127,7 +127,10 @@ fn gltf_static_preview_real_projected_framing_keeps_authored_extremes() -> Resul
 #[test]
 fn gltf_static_preview_legacy_receipts_remain_viewable_without_acceptance() -> Result<()> {
     check_legacy_receipt("beaver-gltf-static-v1", "automatic-bounds-v1")?;
-    check_legacy_receipt("beaver-gltf-static-v2", CAMERA)
+    for runner in ["beaver-gltf-static-v2", "beaver-gltf-static-v3"] {
+        check_legacy_receipt(runner, "projected-bounds-v2")?;
+    }
+    Ok(())
 }
 
 fn check_legacy_receipt(runner_version: &str, camera: &str) -> Result<()> {

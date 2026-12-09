@@ -2,9 +2,9 @@ use super::{
     flow::Action,
     model::{Evidence, Run},
     repository,
-    sandbox::{check_output, engine_path, Sandbox},
+    sandbox::{check_output, engine_path, reports_engine_error, Sandbox},
 };
-use crate::files::file_hash;
+use crate::{files::file_hash, process::Output};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::{fs, path::Path, sync::atomic::AtomicBool, thread, time::Duration};
@@ -97,7 +97,7 @@ pub fn execute(
     fs::write(sandbox.output.join("visual.log"), &output.text)?;
     run.log.push_str(&output.text);
     let record = record::finish(&sandbox.output, run)?;
-    check_output(&output)?;
+    check_render_exit(&output, record.as_ref(), flow.definition.steps.len())?;
     let record = record.context("Final visual capture record missing")?;
     if record["complete"] != true
         || record["completedSteps"].as_u64() != Some(flow.definition.steps.len() as u64)
@@ -125,6 +125,44 @@ pub fn execute(
         )?;
     }
     Ok(())
+}
+
+/// A controlled Godot exit already failed. Prefer its validated terminal
+/// replay reason over a startup banner, never over an actual engine error.
+fn check_render_exit(output: &Output, record: Option<&Value>, expected_steps: usize) -> Result<()> {
+    let Err(engine_error) = check_output(output) else {
+        return Ok(());
+    };
+    if output.code == 2 && !reports_engine_error(&output.text) {
+        if let Some(reason) = terminal_failure_reason(record, expected_steps) {
+            bail!("Visual flow incomplete: {reason}");
+        }
+    }
+    Err(engine_error)
+}
+
+fn terminal_failure_reason(record: Option<&Value>, expected_steps: usize) -> Option<String> {
+    let record = record?;
+    // Only finish() writes duration; intermediate progress is not terminal.
+    if record["complete"].as_bool() != Some(false)
+        || !record["duration"]
+            .as_f64()
+            .is_some_and(|seconds| seconds.is_finite() && seconds >= 0.0)
+        || !record["completedSteps"]
+            .as_u64()
+            .is_some_and(|completed| completed <= expected_steps as u64)
+    {
+        return None;
+    }
+    let bounded: String = record["error"]
+        .as_str()?
+        .chars()
+        .take(480)
+        .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
+        .filter(|ch| !ch.is_control())
+        .collect();
+    let bounded = bounded.trim();
+    (!bounded.is_empty()).then(|| bounded.to_owned())
 }
 
 pub fn collect(sandbox: &Sandbox, run: &mut Run) -> Result<()> {
@@ -224,3 +262,7 @@ fn encode(
 #[cfg(test)]
 #[path = "visual/encode_tests.rs"]
 mod encode_tests;
+
+#[cfg(test)]
+#[path = "visual/exit_tests.rs"]
+mod exit_tests;

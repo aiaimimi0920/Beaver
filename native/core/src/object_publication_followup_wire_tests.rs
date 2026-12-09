@@ -205,15 +205,17 @@ async fn publication_followup_owner_text_is_lossless_on_model_rpc() -> Result<()
         .filter(|frame| frame["method"] == "turn/start");
     let start = starts.next().unwrap();
     assert!(starts.next().is_none());
-    let sent: Value = serde_json::from_str(start["params"]["input"][0]["text"].as_str().unwrap())?;
+    let sent_text = start["params"]["input"][0]["text"].as_str().unwrap();
+    assert_eq!(sent_text.as_bytes(), preview.to_string().as_bytes());
+    let sent: Value = serde_json::from_str(sent_text)?;
     assert_eq!(sent, preview);
     assert_eq!(expand(sent)?, expected);
     let feedback = frames.iter().find(|frame| frame["id"] == 101).unwrap();
-    let repeat: Value = serde_json::from_str(
-        feedback["result"]["contentItems"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )?;
+    let repeat_text = feedback["result"]["contentItems"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert_eq!(repeat_text.as_bytes(), sent_text.as_bytes());
+    let repeat: Value = serde_json::from_str(repeat_text)?;
     assert_eq!(repeat, preview);
     assert_eq!(expand(repeat)?, expected);
     let thread = frames

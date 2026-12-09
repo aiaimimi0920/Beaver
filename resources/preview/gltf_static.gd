@@ -3,7 +3,7 @@ extends SceneTree
 const MAX_NODES := 16000
 const MIN_SIZE := 0.00005
 const MAX_COORDINATE := 1000000.0
-const CAMERA_ALGORITHM := "projected-bounds-v2"
+const CAMERA_ALGORITHM := "projected-visible-bounds-v3"
 const FRAME_FORMAT := "rgba8-premultiplied-v1"
 var config: Dictionary
 
@@ -28,10 +28,43 @@ func receipt(status: String, mesh_count := 0) -> void:
 	quit(0 if status == "complete" else 2)
 
 
+func definitely_transparent(mesh: MeshInstance3D) -> bool:
+	if mesh.material_overlay != null:
+		return false
+	for index in mesh.mesh.get_surface_count():
+		var active := mesh.get_active_material(index)
+		if not active is StandardMaterial3D:
+			return false
+		var material := active as StandardMaterial3D
+		var alpha_mix := (
+			material.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA
+			or material.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS
+		)
+		if (
+			not alpha_mix
+			or material.blend_mode != BaseMaterial3D.BLEND_MODE_MIX
+			or material.albedo_color.a != 0.0
+			or material.albedo_texture != null
+			or material.vertex_color_use_as_albedo
+			or material.emission_enabled
+			or material.refraction_enabled
+			or material.next_pass != null
+		):
+			return false
+	return true
+
+
+func invalid_bounds(bounds: AABB) -> bool:
+	return bounds.get_center().abs().length() > MAX_COORDINATE or bounds.size.length() > MAX_COORDINATE
+
+
 func bounds_for(scene: Node) -> Dictionary:
 	var deferred: Array[Node] = [scene]
 	var bounds := AABB()
 	var count := 0
+	var filtering := false
+	var framed_bounds := AABB()
+	var framed_count := 0
 	var visited := 0
 	while not deferred.is_empty():
 		var node: Node = deferred.pop_back()
@@ -48,14 +81,29 @@ func bounds_for(scene: Node) -> Dictionary:
 				axes.sort()
 				# Godot's zero-area meshes may have a tiny injected bound on each axis.
 				if axes[1] > MIN_SIZE:
+					if definitely_transparent(mesh):
+						if not filtering:
+							# Until the first exclusion, both boxes are identical.
+							filtering = true
+							framed_bounds = bounds
+							framed_count = count
+					elif filtering:
+						framed_bounds = box if framed_count == 0 else framed_bounds.merge(box)
+						framed_count += 1
 					bounds = box if count == 0 else bounds.merge(box)
 					count += 1
 		for child in node.get_children():
 			deferred.push_back(child)
 	if count == 0:
 		return {"error": "PREVIEW_GLTF_NO_VISIBLE_GEOMETRY"}
-	if bounds.get_center().abs().length() > MAX_COORDINATE or bounds.size.length() > MAX_COORDINATE:
+	# The original geometry still has to pass every range check.
+	if invalid_bounds(bounds):
 		return {"error": "PREVIEW_GLTF_INVALID_BOUNDS"}
+	if filtering:
+		if framed_count == 0:
+			return {"error": "PREVIEW_GLTF_EMPTY_FRAME"}
+		if not invalid_bounds(framed_bounds):
+			return {"bounds": framed_bounds, "meshCount": framed_count}
 	return {"bounds": bounds, "meshCount": count}
 
 

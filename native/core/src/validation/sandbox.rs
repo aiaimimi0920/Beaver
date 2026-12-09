@@ -154,6 +154,10 @@ impl Sandbox {
     }
 }
 
+pub(super) fn reports_engine_error(text: &str) -> bool {
+    godot_diagnostics::reports_error(text)
+}
+
 pub fn check_output(output: &process::Output) -> Result<()> {
     if let Some(detail) = godot_diagnostics::failure_detail(output.code, &output.text) {
         bail!("Godot failed (exit {}): {detail}", output.code);

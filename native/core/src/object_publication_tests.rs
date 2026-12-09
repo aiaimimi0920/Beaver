@@ -146,6 +146,40 @@ fn publication_pending_excludes_capture_and_recovery_but_allows_completed_captur
 }
 
 #[test]
+fn recovery_view_reuses_publication_scan_without_skipping_pending_or_damaged_receipts() -> Result<()>
+{
+    let f = fixture()?;
+    let request = ready(&f)?;
+    let verify = super::object_recovery_verification::request(&f, "before-publish")?;
+    recovery::verify(&f.runtime, &verify, false)?;
+    let mut expected = recovery::get(&f.runtime, "project-1", "head")?.unwrap();
+    assert!(expected.report_matches_records && expected.can_dispose);
+    let pending = fail_at(&f, &request, "prepared")?;
+    assert_eq!(pending.state, State::Applying);
+
+    expected.can_resume = false;
+    expected.can_dispose = false;
+    assert_eq!(
+        recovery::get(&f.runtime, "project-1", "head")?,
+        Some(expected)
+    );
+    assert_eq!(
+        publication::list(&f.runtime, "project-1", "head")?,
+        vec![pending]
+    );
+
+    // Sort after the valid pending receipt: it cannot end the integrity scan.
+    f.runtime.store().lock().unwrap().put(
+        "object_publication",
+        "zz-damaged-receipt",
+        &json!({"unexpectedReceiptField":true}),
+    )?;
+    let error = recovery::get(&f.runtime, "project-1", "head").unwrap_err();
+    assert!(error.to_string().contains("unexpectedReceiptField"));
+    Ok(())
+}
+
+#[test]
 fn publication_rejects_corrupt_write_journal_without_claiming_files() -> Result<()> {
     let f = fixture()?;
     let request = multiple_files(&f)?;
