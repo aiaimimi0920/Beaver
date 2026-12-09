@@ -3,6 +3,8 @@ use crate::files::{file_hash, safe_path, Files};
 use anyhow::{bail, ensure, Context, Result};
 use std::{collections::BTreeSet, io::Read};
 
+mod png_receipt;
+
 pub fn media_path(files: &Files, run: &Run, evidence_id: &str) -> Result<std::path::PathBuf> {
     let evidence = run
         .evidence
@@ -59,20 +61,20 @@ pub fn validate_capture(files: &Files, run: &Run) -> Result<()> {
             "Invalid evidence timeline"
         );
         let path = safe_path(&directory, &evidence.file)?;
-        ensure!(
-            file_hash(&path)?.as_ref() == Some(&evidence.sha256),
-            "Evidence is missing or has changed: {}",
-            evidence.point
-        );
+        if evidence.kind != "image" {
+            ensure!(
+                file_hash(&path)?.as_ref() == Some(&evidence.sha256),
+                "Evidence is missing or has changed: {}",
+                evidence.point
+            );
+        }
         match evidence.kind.as_str() {
-            "image" => {
-                let image = image::ImageReader::open(path)?.decode()?;
-                ensure!(
-                    image.width() == flow.definition.config.width
-                        && image.height() == flow.definition.config.height,
-                    "Evidence resolution changed"
-                );
-            }
+            "image" => png_receipt::verify(
+                &path,
+                &evidence.sha256,
+                (flow.definition.config.width, flow.definition.config.height),
+                &evidence.point,
+            )?,
             "video" => {
                 let mut file = std::fs::File::open(path)?;
                 let mut header = [0u8; 4];

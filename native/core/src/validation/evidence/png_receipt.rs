@@ -1,0 +1,122 @@
+use anyhow::{anyhow, ensure, Context, Result};
+use image::{codecs::png::PngDecoder, error::LimitErrorKind, ImageDecoder, ImageError, Limits};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{self, BufReader, Read, Seek, SeekFrom, Take},
+    path::Path,
+};
+
+// 3840 × 2160 × 8 bytes plus compression and metadata overhead. The
+// decoded frame and PNG decoder have a separate, combined allocation budget.
+const MAX_COMPRESSED: u64 = 80 * 1024 * 1024;
+const MAX_DECODE: u64 = 128 * 1024 * 1024;
+
+struct ReceiptInput<R> {
+    source: Take<R>,
+    bytes: u64,
+    sha256: Sha256,
+}
+
+impl<R: Read> Read for ReceiptInput<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let length = self.source.read(buffer)?;
+        self.bytes += length as u64;
+        self.sha256.update(&buffer[..length]);
+        Ok(length)
+    }
+}
+
+impl<R> Seek for ReceiptInput<R> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        // The pinned PNG decoder works forward-only. Allow position queries,
+        // never a rewind that could hash different bytes from the same offset.
+        match position {
+            SeekFrom::Current(0) => Ok(self.bytes),
+            _ => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "PNG receipt stream cannot rewind",
+            )),
+        }
+    }
+}
+
+pub(super) fn verify(
+    path: &Path,
+    expected_hash: &str,
+    expected_size: (u32, u32),
+    point: &str,
+) -> Result<()> {
+    let file =
+        File::open(path).with_context(|| format!("Evidence is missing or has changed: {point}"))?;
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "PNG evidence is not a regular file");
+    ensure!(
+        metadata.len() <= MAX_COMPRESSED,
+        "PNG evidence exceeds compressed size limit"
+    );
+    verify_stream(file, MAX_COMPRESSED, expected_hash, expected_size, point)
+}
+
+fn verify_stream(
+    source: impl Read,
+    byte_limit: u64,
+    expected_hash: &str,
+    expected_size: (u32, u32),
+    point: &str,
+) -> Result<()> {
+    let mut input = ReceiptInput {
+        source: source.take(byte_limit.saturating_add(1)),
+        bytes: 0,
+        sha256: Sha256::new(),
+    };
+    let decoded = decode_png(&mut input, expected_size);
+    // BufReader read-ahead was already hashed below the decoder, even if its
+    // bytes were not used. Hash the rest from the same stream through EOF.
+    io::copy(&mut input, &mut io::sink())?;
+    ensure!(
+        input.bytes <= byte_limit,
+        "PNG evidence exceeds compressed size limit"
+    );
+    ensure!(
+        format!("{:x}", input.sha256.finalize()) == expected_hash,
+        "Evidence is missing or has changed: {point}"
+    );
+    decoded
+}
+
+fn decode_png(input: &mut ReceiptInput<impl Read>, expected: (u32, u32)) -> Result<()> {
+    let maximum_pixels = u64::from(expected.0)
+        .saturating_mul(u64::from(expected.1))
+        .saturating_mul(8);
+    let decoder_budget = MAX_DECODE
+        .checked_sub(maximum_pixels)
+        .context("PNG evidence exceeds decoded size limit")?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(expected.0);
+    limits.max_image_height = Some(expected.1);
+    limits.max_alloc = Some(decoder_budget);
+    let decoder = PngDecoder::with_limits(BufReader::new(input), limits).map_err(|error| {
+        if matches!(&error, ImageError::Limits(limit) if matches!(limit.kind(), LimitErrorKind::DimensionError))
+        {
+            anyhow!("Evidence resolution changed")
+        } else {
+            error.into()
+        }
+    })?;
+    ensure!(
+        decoder.dimensions() == expected,
+        "Evidence resolution changed"
+    );
+    ensure!(
+        decoder.total_bytes() <= maximum_pixels,
+        "PNG evidence exceeds decoded size limit"
+    );
+    // Read every pixel, not only IHDR: a valid header and hash do not make a
+    // truncated or corrupt IDAT stream valid evidence.
+    image::DynamicImage::from_decoder(decoder)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
