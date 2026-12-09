@@ -65,5 +65,12 @@ if (native && !window.beaver) {
     subscribe: createNativeChangeFeed((listener) =>
       listen("beaver:changed", listener),
     ),
+    onPlanningChange: (projectId, listener) =>
+      native.event.listen<{ projectId?: string } | null>(
+        "beaver:planning-changed",
+        ({ payload }) => {
+          if (payload?.projectId === projectId) listener();
+        },
+      ),
   };
 }

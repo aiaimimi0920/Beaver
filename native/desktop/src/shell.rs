@@ -97,6 +97,8 @@ pub(crate) fn run() {
                 Arc::new({
                     let app = app.handle().clone();
                     move |project_id| {
+                        let _ =
+                            app.emit("beaver:planning-changed", json!({"projectId": project_id}));
                         let _ = app.emit("beaver:changed", json!({"projectId": project_id}));
                     }
                 }),

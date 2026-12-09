@@ -2,13 +2,18 @@ import { useEffect, useState } from "react";
 import type { Asset, Reference } from "../shared/types";
 import { call, type Run } from "./api";
 import { Dialog, Field } from "./components";
+import {
+  beginDocumentRead,
+  editSelectedDocument,
+  finishDocumentRead,
+  selectCachedDocument,
+  type DocumentContents,
+  type DocumentEditorState,
+  type DocumentReadIntent,
+} from "./document-read-intent";
+import { errorMessage } from "./notification-state";
 import { z } from "zod";
 
-interface Document {
-  path: string;
-  text: string;
-  revision: string | null;
-}
 const savedDrafts = z.record(
   z.string(),
   z.object({
@@ -38,19 +43,21 @@ export function DocumentsView({
   addReference: (ref: Reference) => void;
 }) {
   const [files, setFiles] = useState<string[]>([]);
-  const [selected, setSelected] = useState("");
   const storageKey = `beaver.document-drafts.v1.${projectId}`;
-  const [initial] = useState(() => loadDrafts(storageKey));
-  const [documents, setDocuments] = useState<Record<string, Document>>(() =>
-    Object.fromEntries(
-      Object.entries(initial).map(([key, value]) => [key, value.base]),
-    ),
-  );
-  const [drafts, setDrafts] = useState<Record<string, string>>(() =>
-    Object.fromEntries(
-      Object.entries(initial).map(([key, value]) => [key, value.text]),
-    ),
-  );
+  const [editor, setEditor] = useState<DocumentEditorState>(() => {
+    const entries = Object.entries(loadDrafts(storageKey));
+    return {
+      selected: "",
+      documents: Object.fromEntries(
+        entries.map(([key, value]) => [key, value.base]),
+      ),
+      drafts: Object.fromEntries(
+        entries.map(([key, value]) => [key, value.text]),
+      ),
+      read: null,
+    };
+  });
+  const { selected, documents, drafts, read } = editor;
   const [storageError, setStorageError] = useState(false);
   useEffect(() => {
     try {
@@ -79,7 +86,7 @@ export function DocumentsView({
   const [query, setQuery] = useState("");
   const [newPath, setNewPath] = useState("docs/world/世界观.md");
   const [creating, setCreating] = useState(false);
-  const [reload, setReload] = useState(false);
+  const [reload, setReload] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const doc = documents[selected];
   const text = drafts[selected] ?? doc?.text ?? "";
@@ -91,24 +98,38 @@ export function DocumentsView({
   useEffect(() => {
     void run(refresh);
   }, [projectId]);
-  async function open(file: string, force = false) {
-    if (!documents[file] || force) {
-      const value = await call<Document>("document.read", {
-        id: projectId,
-        path: file,
-      });
-      setDocuments((old) => ({ ...old, [file]: value }));
-      if (force)
-        setDrafts((old) => {
-          const next = { ...old };
-          delete next[file];
-          return next;
-        });
+  function open(file: string, force = false) {
+    setReload(null);
+    if (!force && Object.hasOwn(documents, file)) {
+      setEditor((state) => selectCachedDocument(state, file));
+      return;
     }
-    setSelected(file);
+    if (read?.status === "reading" && selected === file) return;
+    const intent: DocumentReadIntent = { path: file, reload: force };
+    setEditor((state) => beginDocumentRead(state, intent));
+    // This read owns only its exact editor intent. Its completion never
+    // changes the selection or reloads the surrounding project.
+    void (async () => {
+      try {
+        const document = await call<DocumentContents>("document.read", {
+          id: projectId,
+          path: file,
+        });
+        setEditor((state) => finishDocumentRead(state, intent, { document }));
+      } catch (error) {
+        const message = errorMessage(error);
+        setEditor((state) => finishDocumentRead(state, intent, { message }));
+      }
+    })();
   }
   function save() {
-    if (!doc || busy) return;
+    if (
+      !doc ||
+      busy ||
+      read?.status === "reading" ||
+      (!dirty && doc.revision !== null)
+    )
+      return;
     const submitted = text;
     const file = selected;
     setBusy(true);
@@ -119,15 +140,23 @@ export function DocumentsView({
         text: submitted,
         revision: doc.revision,
       });
-      const value = await call<Document>("document.read", {
+      const value = await call<DocumentContents>("document.read", {
         id: projectId,
         path: file,
       });
-      setDocuments((old) => ({ ...old, [file]: value }));
-      setDrafts((old) => {
-        const next = { ...old };
-        if (next[file] === submitted) delete next[file];
-        return next;
+      setEditor((state) => {
+        const nextDrafts = { ...state.drafts };
+        if (nextDrafts[file] === submitted) delete nextDrafts[file];
+        return {
+          ...state,
+          documents: { ...state.documents, [file]: value },
+          drafts: nextDrafts,
+          read:
+            state.selected === file &&
+            state.read?.status === "editedDuringReload"
+              ? null
+              : state.read,
+        };
       });
       await refresh();
     }).finally(() => setBusy(false));
@@ -157,7 +186,8 @@ export function DocumentsView({
             <button
               className={selected === file ? "selected" : ""}
               key={file}
-              onClick={() => void run(() => open(file))}
+              aria-current={selected === file ? "true" : undefined}
+              onClick={() => open(file)}
             >
               {file}
               {drafts[file] !== undefined &&
@@ -168,6 +198,17 @@ export function DocumentsView({
           ))}
       </aside>
       <section>
+        {read?.status === "reading" && (
+          <p role="status">正在读取资料：{selected}</p>
+        )}
+        {read?.status === "editedDuringReload" && (
+          <p role="status">重新读取期间有新编辑，已保留草稿与原版本。</p>
+        )}
+        {read?.status === "error" && (
+          <p role="alert">
+            无法读取 {selected}：{read.message}
+          </p>
+        )}
         {doc ? (
           <>
             <header>
@@ -176,15 +217,19 @@ export function DocumentsView({
                 {dirty ? " *" : ""}
               </strong>
               <button
-                disabled={busy}
+                disabled={busy || read?.status === "reading"}
                 onClick={() =>
-                  dirty ? setReload(true) : void run(() => open(selected, true))
+                  dirty ? setReload(selected) : open(selected, true)
                 }
               >
                 重新读取
               </button>
               <button
-                disabled={busy || (!dirty && doc.revision !== null)}
+                disabled={
+                  busy ||
+                  read?.status === "reading" ||
+                  (!dirty && doc.revision !== null)
+                }
                 onClick={save}
               >
                 保存
@@ -196,19 +241,25 @@ export function DocumentsView({
                     note: "请先读取这份资料，依据我的目标修改或补充。",
                   })
                 }
-                disabled={doc.revision === null || dirty}
+                disabled={
+                  doc.revision === null || dirty || read?.status === "reading"
+                }
               >
                 交给 AI
               </button>
             </header>
             <textarea
+              key={selected}
               className="document-source"
               aria-label="资料正文"
               spellCheck={false}
               value={text}
-              onChange={(e) =>
-                setDrafts((old) => ({ ...old, [selected]: e.target.value }))
-              }
+              onChange={(e) => {
+                const next = e.target.value;
+                setEditor((state) =>
+                  editSelectedDocument(state, selected, next),
+                );
+              }}
               onKeyDown={(e) => {
                 if ((e.ctrlKey || e.metaKey) && e.key === "s") {
                   e.preventDefault();
@@ -217,9 +268,9 @@ export function DocumentsView({
               }}
             />
           </>
-        ) : (
+        ) : !selected ? (
           <div className="muted">选择资料</div>
-        )}
+        ) : null}
       </section>
       <aside className="document-outline">
         {text
@@ -242,13 +293,18 @@ export function DocumentsView({
               disabled={!newPath.endsWith(".md")}
               onClick={() => {
                 if (files.includes(newPath) || documents[newPath]) {
-                  void run(() => open(newPath));
+                  open(newPath);
                 } else {
-                  setDocuments((old) => ({
-                    ...old,
-                    [newPath]: { path: newPath, text: "", revision: null },
+                  setReload(null);
+                  setEditor((state) => ({
+                    ...state,
+                    selected: newPath,
+                    read: null,
+                    documents: {
+                      ...state.documents,
+                      [newPath]: { path: newPath, text: "", revision: null },
+                    },
                   }));
-                  setSelected(newPath);
                 }
                 setCreating(false);
               }}
@@ -259,17 +315,14 @@ export function DocumentsView({
         </Dialog>
       )}
       {reload && (
-        <Dialog title="放弃当前草稿？" close={() => setReload(false)}>
+        <Dialog title="放弃当前草稿？" close={() => setReload(null)}>
+          <p>{reload}</p>
           <footer>
-            <button onClick={() => setReload(false)}>保留草稿</button>
+            <button onClick={() => setReload(null)}>保留草稿</button>
             <button
               className="danger"
-              onClick={() =>
-                void run(async () => {
-                  await open(selected, true);
-                  setReload(false);
-                })
-              }
+              disabled={busy || reload !== selected}
+              onClick={() => open(reload, true)}
             >
               重新读取
             </button>

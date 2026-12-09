@@ -9,6 +9,7 @@ import {
   type PlanningProposalSession,
 } from "./ObjectTaskPlanningProposal";
 import { ObjectPlanningQuestions } from "./ObjectPlanningQuestions";
+import { watchPlanningState } from "./object-task-planning-refresh";
 import {
   clarificationAnswers,
   clarificationScope,
@@ -36,6 +37,7 @@ type Session = PlanningProposalSession & {
   status: PlanningStatus;
   questions: PlanningQuestion[];
   error?: string | null;
+  input: PlanningProposalSession["input"] & { draftId?: string };
 };
 type Props = {
   projectId: string;
@@ -69,6 +71,7 @@ function ProjectPlanningPanel({ projectId, state }: Props) {
   >("loading");
   const [submitting, setSubmitting] = useState(false);
   const requests = useRef({ submitting: false, reading: false, generation: 0 });
+  const watch = useRef<ReturnType<typeof watchPlanningState> | null>(null);
   const resumeIntent = useRef<{
     sessionId: string;
     expectedRevision: number;
@@ -78,15 +81,20 @@ function ProjectPlanningPanel({ projectId, state }: Props) {
     Boolean(state.committedRequestId) ||
     state.operation !== "idle" ||
     Boolean(state.conflict);
-  const active =
-    session?.status === "running" || session?.status === "awaitingInput";
+  const status = session?.status;
+  const active = status === "running" || status === "awaitingInput";
   const confirmed = readState === "ready";
   const scope = clarificationScope(projectId, session);
   const payload = clarificationAnswers(answers, scope);
   const acceptSession = useCallback(
     (next: Session | null) => {
-      if (next && next.projectId !== projectId)
-        throw Error("规划状态与当前项目不一致");
+      if (
+        next &&
+        (next.projectId !== projectId ||
+          (next.input.draftId !== undefined &&
+            next.input.draftId !== OBJECT_TASK_DRAFT_ID))
+      )
+        throw Error("规划状态与当前项目或草稿不一致");
       const nextScope = clarificationScope(projectId, next);
       if (
         resumeIntent.current &&
@@ -122,16 +130,33 @@ function ProjectPlanningPanel({ projectId, state }: Props) {
       }
     } finally {
       requests.current.reading = false;
+      watch.current?.settled();
     }
   }, [projectId, acceptSession]);
   useEffect(() => {
     void refresh();
   }, [refresh]);
   useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => void refresh(), 1200);
-    return () => window.clearInterval(timer);
-  }, [active, refresh]);
+    if (status !== "running" && status !== "awaitingInput") return;
+    const current = watchPlanningState({
+      projectId,
+      status,
+      subscribe: window.beaver.onPlanningChange,
+      every: (notify, milliseconds) => {
+        const timer = window.setInterval(notify, milliseconds);
+        return () => window.clearInterval(timer);
+      },
+      canRead: () => !requests.current.reading && !requests.current.submitting,
+      read: refresh,
+    });
+    watch.current = current;
+    window.addEventListener("focus", current.invalidate);
+    return () => {
+      if (watch.current === current) watch.current = null;
+      window.removeEventListener("focus", current.invalidate);
+      current.close();
+    };
+  }, [projectId, status, refresh]);
   const run = async (
     operation: () => Promise<Session>,
     settled?: (next: Session) => void,
@@ -152,6 +177,7 @@ function ProjectPlanningPanel({ projectId, state }: Props) {
     } finally {
       requests.current.submitting = false;
       setSubmitting(false);
+      watch.current?.settled();
     }
   };
   const start = () => {

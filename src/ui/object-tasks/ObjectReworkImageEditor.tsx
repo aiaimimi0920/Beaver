@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   normalizedRegion,
   objectReworkImageSchema,
@@ -11,34 +18,61 @@ import type { FeedbackImageDraft } from "./object-candidate-feedback-draft";
 import { RegionContextThumbnail } from "../object-preview/RegionContextThumbnail";
 
 type Change = (image: ObjectReworkImage | undefined, pending: boolean) => void;
+type ImageSource = Pick<FeedbackImageDraft, "path" | "sha256">;
 
-export function ObjectReworkImageEditor({
-  viewer,
-  report,
-  onChange,
-  disabled,
-  draft,
-  onDraftChange,
-}: {
+type Props = {
   viewer: ObjectAttemptFile;
   report: ObjectCandidateReport;
   onChange: Change;
   disabled: boolean;
   draft?: FeedbackImageDraft;
   onDraftChange?: (draft: FeedbackImageDraft | undefined) => void;
-}) {
-  const [path, setPath] = useState(draft?.path ?? "");
-  const [restored] = useState(draft);
-  useEffect(() => {
-    if (!restored) return;
-    onChange(undefined, true);
-    if (
-      report.files.some(
-        (file) => file.path === restored.path && file.after === restored.sha256,
-      )
+};
+
+export function currentReworkImageSource(
+  files: ObjectCandidateReport["files"],
+  selected: ImageSource | undefined,
+): ImageSource | undefined {
+  if (
+    selected &&
+    /\.png$/i.test(selected.path) &&
+    files.some(
+      (file) => file.path === selected.path && file.after === selected.sha256,
     )
-      void viewer.open("output", restored.path, restored.sha256);
-  }, [viewer, restored, report]);
+  )
+    return selected;
+}
+
+export function ObjectReworkImageEditor(props: Props) {
+  return (
+    <ReworkImageEditor key={JSON.stringify(props.report.request)} {...props} />
+  );
+}
+
+function ReworkImageEditor({
+  viewer,
+  report,
+  onChange,
+  disabled,
+  draft,
+  onDraftChange,
+}: Props) {
+  const [selected, setSelected] = useState<ImageSource | undefined>(() =>
+    draft ? { path: draft.path, sha256: draft.sha256 } : undefined,
+  );
+  const path = selected?.path ?? "";
+  const current = currentReworkImageSource(report.files, selected);
+  const attached = !!selected;
+  const reportChange = useEffectEvent(onChange);
+  useLayoutEffect(() => {
+    // Follow the current user selection, not the attachment restored at mount.
+    // A compatible refresh preserves its identity; a stale member is blocked
+    // before paint, with the original local draft left intact.
+    reportChange(undefined, attached);
+    if (!current) return;
+    void viewer.open("output", current.path, current.sha256);
+    return viewer.cancel;
+  }, [viewer, current, attached]);
   const state = useSyncExternalStore(
     viewer.subscribe,
     viewer.getSnapshot,
@@ -47,11 +81,11 @@ export function ObjectReworkImageEditor({
   const files = report.files.filter(
     (file) => file.after && /\.png$/i.test(file.path),
   );
-  const hash = files.find((file) => file.path === path)?.after;
   const response = state.response;
   const content =
-    response?.request.path === path &&
-    response.request.sha256 === hash &&
+    current &&
+    response?.request.path === current.path &&
+    response.request.sha256 === current.sha256 &&
     response.request.checkpoint === "output"
       ? response.content
       : null;
@@ -62,28 +96,20 @@ export function ObjectReworkImageEditor({
         aria-label="反馈图片"
         value={path}
         onChange={(event) => {
-          const selected = event.target.value;
-          setPath(selected);
-          onDraftChange?.(
-            selected
-              ? {
-                  path: selected,
-                  sha256: files.find((file) => file.path === selected)!.after!,
-                  regions: [],
-                }
-              : undefined,
-          );
-          onChange(undefined, !!selected);
-          if (selected)
-            void viewer.open(
-              "output",
-              selected,
-              files.find((file) => file.path === selected)!.after!,
-            );
-          else viewer.cancel();
+          const file = files.find((file) => file.path === event.target.value);
+          const next = file?.after
+            ? { path: file.path, sha256: file.after }
+            : undefined;
+          setSelected(next);
+          onDraftChange?.(next ? { ...next, regions: [] } : undefined);
         }}
       >
         <option value="">仅文字反馈</option>
+        {path && !files.some((file) => file.path === path) && (
+          <option value={path} disabled>
+            {path}（已不在当前候选中，保留原稿）
+          </option>
+        )}
         {files.map((file) => (
           <option key={file.path} value={file.path}>
             {file.path}
@@ -98,23 +124,25 @@ export function ObjectReworkImageEditor({
       )}
       {path && state.loading && <p role="status">正在读取冻结图片…</p>}
       {path && state.error && <p role="alert">{state.error}</p>}
-      {path && (!hash || (draft?.path === path && draft.sha256 !== hash)) && (
+      {path && !current && (
         <p role="alert">
-          草稿图片与此审阅不一致，请重新选择；未自动改用新图片。
+          草稿图片与此审阅不一致，请重新选择；已保留原稿，未自动改用新图片。
         </p>
       )}
       {path &&
         content &&
-        (content.kind === "image" && content.mime === "image/png" && hash ? (
+        (content.kind === "image" && content.mime === "image/png" && current ? (
           <RegionCanvas
-            key={`${path}:${hash}`}
+            key={JSON.stringify(current)}
             path={path}
-            sha256={hash}
+            sha256={current.sha256}
             base64={content.base64}
             onChange={onChange}
             disabled={disabled}
             initialRegions={
-              draft?.path === path && draft.sha256 === hash ? draft.regions : []
+              draft?.path === path && draft.sha256 === current.sha256
+                ? draft.regions
+                : []
             }
             onDraftChange={onDraftChange}
           />

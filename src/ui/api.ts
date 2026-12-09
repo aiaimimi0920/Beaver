@@ -7,6 +7,10 @@ declare global {
       onWindowState(listener: (state: WindowState) => void): () => void;
       call(method: string, input?: unknown): Promise<unknown>;
       subscribe(listener: () => void): () => void;
+      onPlanningChange?(
+        projectId: string,
+        listener: () => void,
+      ): Promise<() => void>;
     };
   }
 }

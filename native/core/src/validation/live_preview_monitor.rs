@@ -182,7 +182,19 @@ fn read_frame(
         image.width() == width && image.height() == height,
         "PREVIEW_FRAME_DIMENSIONS"
     );
+    // Dimensions are the last use of the decoded pixels.
+    drop(image);
     frame["sha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
-    frame["dataUrl"] = json!(format!("data:image/png;base64,{}", STANDARD.encode(bytes)));
+    const PNG_PREFIX: &str = "data:image/png;base64,";
+    let encoded_len = base64::encoded_len(bytes.len(), true)
+        .expect("integer overflow when calculating buffer size");
+    let mut data_url = String::with_capacity(PNG_PREFIX.len() + encoded_len);
+    data_url.push_str(PNG_PREFIX);
+    STANDARD.encode_string(bytes, &mut data_url);
+    frame["dataUrl"] = Value::String(data_url);
     Ok(frame)
 }
+
+#[cfg(test)]
+#[path = "live_preview_frame_wire_tests.rs"]
+mod frame_wire_tests;
