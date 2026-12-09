@@ -71,6 +71,27 @@ static func compose_window(image: Image, content: Rect2i, window_size: Vector2i)
 	return output
 
 
+static func presentation_pixel(coordinate: float) -> int:
+	var nearest := roundf(coordinate)
+	# Godot attaches an integer-pixel rectangle; remove only the tiny noise
+	# from cancelling the canvas transforms, not real layout differences.
+	return int(nearest) if absf(coordinate - nearest) <= 1.0 / 256.0 else int(coordinate)
+
+
+static func window_content(window: Window, texture_size: Vector2i) -> Rect2i:
+	# Viewport textures omit window letterboxing (and may use a design resolution).
+	# Remove canvas transforms to recover the actual texture-to-window presentation.
+	var canvas := window.get_stretch_transform() * window.global_canvas_transform
+	var presentation := window.get_final_transform() * canvas.affine_inverse()
+	var rect := presentation * Rect2(Vector2.ZERO, Vector2(texture_size))
+	return Rect2i(
+		presentation_pixel(rect.position.x),
+		presentation_pixel(rect.position.y),
+		presentation_pixel(rect.size.x),
+		presentation_pixel(rect.size.y)
+	)
+
+
 func capture(step: Dictionary, suffix: String) -> String:
 	last_record_committed = false
 	await RenderingServer.frame_post_draw
@@ -79,11 +100,7 @@ func capture(step: Dictionary, suffix: String) -> String:
 	if image == null or image.is_empty():
 		record.error = "Renderer returned an empty image"
 		return record.error
-	# Viewport textures omit window letterboxing (and may use a design resolution).
-	# Remove canvas transforms to recover the actual texture-to-window presentation.
-	var canvas := window.get_stretch_transform() * window.global_canvas_transform
-	var presentation := window.get_final_transform() * canvas.affine_inverse()
-	var content := Rect2i(presentation * Rect2(Vector2.ZERO, Vector2(image.get_size())))
+	var content := window_content(window, image.get_size())
 	var layout := {
 		"window": [window.size.x, window.size.y],
 		"viewport": [image.get_width(), image.get_height()],

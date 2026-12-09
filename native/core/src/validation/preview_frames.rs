@@ -78,8 +78,10 @@ pub(super) fn call(
             .is_some_and(|hash| source["target"]["sha256"] == *hash),
         "PREVIEW_SOURCE_HASH_MISMATCH"
     );
-    let mut item = json!({"projectId":project,"runId":run.id,"snapshotId":run.snapshot_id,
-        "source":source,"savedAt":repository::now(),"frame":frame});
+    let mut item = json!({"projectId":project,"runId":run.id,"snapshotId":run.snapshot_id});
+    item["source"] = source;
+    item["savedAt"] = Value::String(repository::now());
+    item["frame"] = frame;
     if let Some(selection) = input.get("selection") {
         item["selection"] = selection.clone();
     }
@@ -89,7 +91,7 @@ pub(super) fn call(
         serde_json::to_vec(&saved)?.len() <= MAX_BYTES,
         "PREVIEW_SAVED_STORAGE_LIMIT"
     );
-    let result = request.finish(&mut store, item, vec![(KIND, run.id, json!(saved))])?;
+    let result = request.finish(&mut store, item, vec![(KIND, run.id, Value::Array(saved))])?;
     Ok(Some(result))
 }
 
@@ -140,3 +142,7 @@ fn validate_frame(frame: &Value) -> Result<()> {
 #[cfg(test)]
 #[path = "preview_frames_list_tests.rs"]
 mod list_tests;
+
+#[cfg(test)]
+#[path = "preview_frames_capture_tests.rs"]
+mod capture_tests;

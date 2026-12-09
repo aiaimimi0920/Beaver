@@ -44,6 +44,18 @@ export class ModelPreviewPaint {
 export const modelPreviewPixelRatio = (value: number) =>
   Math.min(value > 0 ? value : 1, 2);
 
+export const modelPreviewDefaultNear = 0.01;
+
+export function modelPreviewNearPlane(boxDiagonal: number) {
+  // The initial camera is farther from the center than one diagonal. A
+  // half-diagonal near plane keeps tiny scenes inside the view without
+  // changing the projection precision of ordinary-sized models.
+  const scaled = boxDiagonal * 0.5;
+  return scaled > 0 && scaled < modelPreviewDefaultNear
+    ? scaled
+    : modelPreviewDefaultNear;
+}
+
 export function modelPreviewViewport(
   width: number,
   measuredHeight: number,

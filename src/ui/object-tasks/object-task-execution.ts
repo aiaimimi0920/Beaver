@@ -12,6 +12,7 @@ import { ObjectAttemptChecks } from "./object-attempt-checks";
 import { ObjectCandidateReview } from "./object-candidate-review";
 import { ObjectPublication } from "./object-publication";
 import { ObjectAttemptFile } from "./object-attempt-file";
+import { workspaceNotifications } from "./object-task-workspace-notifications";
 import type { ObjectCandidateReport } from "../../shared/object-candidate-review";
 import type {
   ObjectTaskRecord,
@@ -50,6 +51,13 @@ export class ObjectTaskExecution {
     error: "",
     receipt: null,
   };
+  private readonly notifications = workspaceNotifications(
+    () =>
+      !this.state.receipt &&
+      !this.state.refreshing &&
+      this.state.phase !== "submitting",
+    () => this.refresh(),
+  );
 
   constructor(
     readonly projectId: string,
@@ -182,8 +190,14 @@ export class ObjectTaskExecution {
     this.state = { ...this.state, ...patch };
     for (const listener of this.listeners) listener();
   }
+  notified = () =>
+    this.state.receipt || this.state.phase === "submitting"
+      ? Promise.resolve()
+      : this.notifications.notified();
+
   cancel = () => {
     this.generation++;
+    this.notifications.cancel();
     this.recovery.cancel();
     for (const session of this.files.values()) session.cancel();
     for (const session of this.traces.values()) session.cancel();
@@ -235,6 +249,8 @@ export class ObjectTaskExecution {
       if (generation !== this.generation) return false;
       this.set({ phase: "failed", refreshing: false, error: String(error) });
       return false;
+    } finally {
+      if (generation === this.generation) this.notifications.stateChanged();
     }
   };
 
@@ -265,6 +281,9 @@ export class ObjectTaskExecution {
         expectedTaskRevision: execution.attempt.taskRevision,
       });
     }
+    // A submitted interruption owns the exact request and its receipt. Do not
+    // resume a passive query that was deferred before this explicit operation.
+    this.notifications.cancel();
     const generation = ++this.generation;
     this.set({ phase: "submitting", error: "", retryAvailable: false });
     if (generation !== this.generation) return null;

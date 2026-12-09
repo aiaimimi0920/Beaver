@@ -44,7 +44,7 @@ export function ObjectTaskExecutionDialog({
   const interruptBlocked = session.recovery.blocksInterrupt();
   useEffect(() => {
     const unsubscribe = window.beaver.subscribe(() => {
-      if (!session.getSnapshot().receipt) void session.refresh();
+      void session.notified();
     });
     void session.refresh();
     return () => {

@@ -4,6 +4,8 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 import {
+  modelPreviewDefaultNear,
+  modelPreviewNearPlane,
   ModelPreviewPaint,
   modelPreviewPixelRatio,
   modelPreviewViewport,
@@ -39,7 +41,12 @@ export function ModelPreview({
     const light = new THREE.DirectionalLight(0xffffff, 3);
     light.position.set(3, 5, 4);
     scene.add(light);
-    const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 10000);
+    const camera = new THREE.PerspectiveCamera(
+      45,
+      1,
+      modelPreviewDefaultNear,
+      10000,
+    );
     camera.position.set(3, 2, 3);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -125,6 +132,7 @@ export function ModelPreview({
       camera.position
         .copy(center)
         .add(new THREE.Vector3(extent, extent * 0.6, extent));
+      camera.near = modelPreviewNearPlane(extent);
       camera.far = extent * 100 + 100;
       camera.updateProjectionMatrix();
       controls.update();

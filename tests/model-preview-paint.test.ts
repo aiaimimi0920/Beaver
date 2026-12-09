@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { PerspectiveCamera, Vector3 } from "three";
 import {
+  modelPreviewDefaultNear,
+  modelPreviewNearPlane,
   ModelPreviewPaint,
   modelPreviewPixelRatio,
   modelPreviewViewport,
@@ -126,4 +129,48 @@ test("a collapsed host can't replace the viewport; fit, fixed mode and DPR stay 
   });
   assert.equal(modelPreviewPixelRatio(1.5), 1.5);
   assert.equal(modelPreviewPixelRatio(3), 2);
+});
+
+test("small model bounds stay in front of the near plane, not behind the default metre scale", () => {
+  const side = 0.001;
+  const extent = new Vector3(side, side, side).length();
+  const center = new Vector3(1.25, -0.4, 0.8);
+  const camera = new PerspectiveCamera(
+    45,
+    4 / 3,
+    modelPreviewDefaultNear,
+    extent * 100 + 100,
+  );
+  camera.position.copy(center).add(new Vector3(extent, extent * 0.6, extent));
+  camera.lookAt(center);
+  camera.updateMatrixWorld();
+  const corners = [-1, 1].flatMap((x) =>
+    [-1, 1].flatMap((y) =>
+      [-1, 1].map((z) =>
+        new Vector3(x, y, z).multiplyScalar(side / 2).add(center),
+      ),
+    ),
+  );
+  assert(corners.every((point) => point.clone().project(camera).z < -1));
+  camera.near = modelPreviewNearPlane(extent);
+  camera.updateProjectionMatrix();
+  const depths = corners.map((point) => point.clone().project(camera).z);
+  assert(depths.every((depth) => depth > -1 && depth < 1));
+});
+
+test("ordinary extent and invalid or underflowing bounds keep the existing positive near plane", () => {
+  for (const extent of [
+    0.02,
+    1,
+    400,
+    0,
+    -1,
+    Number.MIN_VALUE,
+    Number.NaN,
+    Number.NEGATIVE_INFINITY,
+    Number.POSITIVE_INFINITY,
+  ]) {
+    assert.equal(modelPreviewNearPlane(extent), modelPreviewDefaultNear);
+  }
+  assert.equal(modelPreviewNearPlane(0.003), 0.0015);
 });

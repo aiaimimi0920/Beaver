@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Project, Reference, ToolStatus } from "../shared/types";
-import { call, type Run, type State } from "./api";
+import { call } from "./api";
+import {
+  AppStateRefreshCancelled,
+  useAppStateRefresh,
+} from "./app-state-refresh";
 import { Dialog } from "./components";
 import { TasksView } from "./TasksView";
 import { SettingsView } from "./SettingsView";
@@ -34,8 +38,7 @@ import "./object-tasks/object-task-revisions.css";
 
 export function App() {
   const notify = useNotify();
-  const [state, setState] = useState<State>();
-  const [projectId, setProjectId] = useState("");
+  const { state, projectId, selectProject, refresh } = useAppStateRefresh();
   const [page, setPage] = useState<Page>("objects");
   const [busy, setBusy] = useState(0);
   const [refs, setRefs] = useState<Reference[]>([]);
@@ -63,36 +66,22 @@ export function App() {
     useState<ObjectAttemptCheckRequest>();
   const [missingTools, setMissingTools] = useState<ToolStatus[]>([]);
   const [setup, setSetup] = useState(false);
-  const refresh = useCallback(async () => {
-    const next = await call<State>("state");
-    setState(next);
-    setProjectId((id) =>
-      next.projects.some((p) => p.id === id)
-        ? id
-        : (next.projects[0]?.id ?? ""),
-    );
-  }, []);
-  const run: Run = useCallback(
-    async (work, message) => {
+  const run = useCallback(
+    async (work?: () => Promise<unknown>, message?: string) => {
       setBusy((n) => n + 1);
       try {
-        await work();
+        if (work) await work();
         await refresh();
         if (message) notify({ tone: "success", text: message });
       } catch (e) {
-        notify({ tone: "error", text: errorMessage(e) });
+        if (!(e instanceof AppStateRefreshCancelled))
+          notify({ tone: "error", text: errorMessage(e) });
       } finally {
         setBusy((n) => n - 1);
       }
     },
     [refresh, notify],
   );
-  useEffect(() => {
-    const onError = (error: unknown) =>
-      notify({ tone: "error", text: errorMessage(error) });
-    void refresh().catch(onError);
-    return window.beaver.subscribe(() => void refresh().catch(onError));
-  }, [refresh, notify]);
   useEffect(() => {
     setRefs([]);
     setTaskFocus("");
@@ -138,7 +127,7 @@ export function App() {
         navigate={setPage}
         projects={state?.projects ?? []}
         projectId={projectId}
-        selectProject={setProjectId}
+        selectProject={selectProject}
         createProject={() => setCreate(true)}
         manageProject={
           "__TAURI__" in window ? () => setRegistration(project) : undefined
@@ -148,12 +137,12 @@ export function App() {
             const dir = await call<string | null>("chooseDirectory");
             if (dir) {
               const p = await call<Project>("project.import", { path: dir });
-              setProjectId(p.id);
+              selectProject(p.id);
               setPage("overview");
             }
           })
         }
-        refresh={() => void run(refresh)}
+        refresh={() => void run()}
         busy={busy > 0}
         running={running}
         ready={!!state}
@@ -377,7 +366,7 @@ export function App() {
           close={() => setMigration(false)}
           openProject={async (id) => {
             await refresh();
-            setProjectId(id);
+            selectProject(id);
             setPage("overview");
             setMigration(false);
           }}
@@ -389,7 +378,7 @@ export function App() {
           features={state?.features ?? []}
           run={run}
           created={(project) => {
-            setProjectId(project.id);
+            selectProject(project.id);
             setCreate(false);
             setPage("overview");
           }}

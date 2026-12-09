@@ -205,6 +205,30 @@ fn export_blob(files: &Files, hash: &str) -> Result<(PathBuf, u64)> {
     Ok((blob, metadata.len()))
 }
 
+fn create_export_file(target: &Path, relative: &str) -> Result<fs::File> {
+    let output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|error| {
+            let message = if error.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("导出路径在目标文件系统上重名：{relative}")
+            } else {
+                format!("无法创建导出文件：{relative}")
+            };
+            anyhow::Error::new(error).context(message)
+        })?;
+    // A case-insensitive directory can also merge differently named ancestors
+    // without either leaf being overwritten. Compare the actual stored path.
+    let actual = fs::canonicalize(target)
+        .with_context(|| format!("无法确认导出文件的实际路径：{relative}"))?;
+    ensure!(
+        actual == target,
+        "目标文件系统无法保留导出文件的原始路径：{relative}"
+    );
+    Ok(output)
+}
+
 pub fn export_snapshot(files: &Files, snapshot: &Snapshot) -> Result<std::path::PathBuf> {
     // Check the union before staging. Digest the exact CAS bytes being copied
     // below, rather than doing another full input read before staging.
@@ -231,7 +255,7 @@ pub fn export_snapshot(files: &Files, snapshot: &Snapshot) -> Result<std::path::
         // nothing is retained or returned until the entire batch verifies.
         let (copied, actual_hash) = copy_with_digest(
             &mut fs::File::open(blob)?.take(limit + 1),
-            &mut fs::File::create(&target)?,
+            &mut create_export_file(&target, path)?,
             None,
         )?;
         ensure!(
