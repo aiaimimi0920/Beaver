@@ -123,7 +123,7 @@ pub fn prepare(target: &Mutex<Store>, request: &Request) -> Result<Preparation> 
         request_id: request.request_id.clone(),
         request_digest: layout_version.request_digest(request)?,
         target_project_id: request.target_project_id.clone(),
-        source: request.snapshot.clone(),
+        source: current,
         groups: request.groups.clone(),
         identity_map,
         ready_to_commit: false,
@@ -310,6 +310,71 @@ pub fn get(store: &Store, id: &str) -> Result<Option<Preparation>> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn directory_preparation_preserves_receipt_bytes_and_rejects_new_source_drift() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("素材");
+        fs::create_dir_all(source.join("nested"))?;
+        fs::write(source.join("nested/resource.txt"), b"input")?;
+        fs::write(source.join("notes.txt"), b"first")?;
+        let scan = object_import_file_source::inspect(std::slice::from_ref(&source))?;
+        let store = Mutex::new(Store::open(&temp.path().join("target"))?);
+        store
+            .lock()
+            .unwrap()
+            .put("project", "target-1", &serde_json::json!({"id":"target-1"}))?;
+        let request = Request {
+            request_id: "grouped-import".into(),
+            target_project_id: "target-1".into(),
+            groups: vec![FileImportGroup {
+                id: "assets".into(),
+                name: "制作资源".into(),
+                paths: scan.files.iter().map(|item| item.path.clone()).collect(),
+            }],
+            snapshot: scan,
+        };
+        let receipt = prepare(&store, &request)?;
+        assert_eq!(receipt.source, request.snapshot);
+        assert_eq!(receipt.groups, request.groups);
+        assert_eq!(receipt.layout_version, FileLayout::GroupedModelTreeV3);
+        assert_eq!(
+            receipt.request_digest,
+            receipt.layout_version.request_digest(&request)?
+        );
+        let raw: String = store.lock().unwrap().connection.query_row(
+            "SELECT value FROM entities WHERE kind=? AND id=?",
+            params![PREPARATION_KIND, receipt.preparation_id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(raw, serde_json::to_string(&receipt)?);
+
+        let changed = source.join("notes.txt");
+        let mtime = fs::metadata(&changed)?.modified()?;
+        fs::write(&changed, b"other")?;
+        fs::File::options()
+            .write(true)
+            .open(&changed)?
+            .set_times(fs::FileTimes::new().set_modified(mtime))?;
+        assert_eq!(prepare(&store, &request)?, receipt);
+        let mut stale = request.clone();
+        stale.request_id = "new-observation".into();
+        assert_eq!(
+            prepare(&store, &stale).unwrap_err().to_string(),
+            "IMPORT_SOURCE_CHANGED: inspect again"
+        );
+        let mut wrong = request;
+        wrong.snapshot.files[0].relative_path = "not-the-selected-path".into();
+        assert_eq!(
+            prepare(&store, &wrong).unwrap_err().to_string(),
+            "IMPORT_REQUEST_CONFLICT"
+        );
+        assert_eq!(
+            get(&store.lock().unwrap(), &receipt.preparation_id)?,
+            Some(receipt)
+        );
+        Ok(())
+    }
 
     #[test]
     fn prepares_and_replays_without_writing_source_files() -> Result<()> {

@@ -93,7 +93,9 @@ def run():
             x=command["width"], y=command["height"],
             scale_x=scene.render.pixel_aspect_x, scale_y=scene.render.pixel_aspect_y)
         matrix = observer.matrix_world
-        meshes = FrozenMeshes(scene, observer, projection)
+        # Normal view frames still publish the same coverage, but only frozen
+        # frames may serve picks and need world-space triangle copies.
+        meshes = FrozenMeshes(scene, observer, projection, copy_geometry=command["frozen"])
         digest = hashlib.sha256(Path(scene.render.filepath).read_bytes()).hexdigest()
         frame = {"sessionId": session, "sequence": sequence,
                  "revision": command["revision"], "frozen": command["frozen"],

@@ -12,6 +12,7 @@ import type {
 } from "../../shared/asset-task";
 import { assetUrl } from "../api";
 import { AnnotationOverlay } from "./AnnotationOverlay";
+import { ReferenceAnnotationPreview } from "./reference-annotation-preview";
 import { imagePoint } from "./preview-controls";
 import { shouldCommitReferenceAnnotation } from "./reference-annotation-gesture";
 
@@ -21,6 +22,7 @@ interface AnnotationDrag {
   pointerId: number;
   surface: HTMLDivElement;
   mark: AssetAnnotation;
+  visibility?: ResizeObserver;
 }
 
 export function ReferenceEditor({
@@ -39,23 +41,33 @@ export function ReferenceEditor({
   clear?: () => void;
 }) {
   const [tool, setTool] = useState<AssetAnnotation["kind"]>("box");
-  const [drawing, setDrawing] = useState<AssetAnnotation | null>(null);
+  const draftLayer = useRef<SVGGElement>(null);
+  const [preview] = useState(
+    () => new ReferenceAnnotationPreview(() => draftLayer.current),
+  );
   const [error, setError] = useState("");
   const drag = useRef<AnnotationDrag | null>(null);
   const { frame, pick } = reference;
   const count = annotations.reduce((sum, mark) => sum + mark.points.length, 0);
-  const stop = useCallback((pointerId?: number, clearPreview = true) => {
-    const active = drag.current;
-    if (!active || (pointerId !== undefined && active.pointerId !== pointerId))
-      return false;
-    drag.current = null;
-    if (clearPreview) setDrawing(null);
-    if (active.surface.hasPointerCapture(active.pointerId))
-      active.surface.releasePointerCapture(active.pointerId);
-    return true;
-  }, []);
+  const stop = useCallback(
+    (pointerId?: number) => {
+      const active = drag.current;
+      if (
+        !active ||
+        (pointerId !== undefined && active.pointerId !== pointerId)
+      )
+        return false;
+      drag.current = null;
+      active.visibility?.disconnect();
+      preview.clear();
+      if (active.surface.hasPointerCapture(active.pointerId))
+        active.surface.releasePointerCapture(active.pointerId);
+      return true;
+    },
+    [preview],
+  );
   useLayoutEffect(() => {
-    setDrawing(null);
+    preview.clear();
     if (locked) return;
     const onEscape = (event: KeyboardEvent) => {
       if (
@@ -80,11 +92,12 @@ export function ReferenceEditor({
       window.removeEventListener("keydown", onEscape, true);
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      stop(undefined, false);
+      stop();
     };
   }, [
     frame.id,
     locked,
+    preview,
     reference.id,
     reference.projectId,
     reference.sha256,
@@ -179,12 +192,27 @@ export function ReferenceEditor({
           }
           if (!surface.hasPointerCapture(event.pointerId)) return;
           const mark: AssetAnnotation = { kind: tool, points: [p, p] };
-          drag.current = { surface, pointerId: event.pointerId, mark };
-          setDrawing({ ...mark, points: [...mark.points] });
+          const active: AnnotationDrag = {
+            surface,
+            pointerId: event.pointerId,
+            mark,
+          };
+          const visibility = new ResizeObserver(([entry]) => {
+            if (
+              drag.current === active &&
+              entry &&
+              (entry.contentRect.width <= 0 || entry.contentRect.height <= 0)
+            )
+              stop(active.pointerId);
+          });
+          active.visibility = visibility;
+          drag.current = active;
+          visibility.observe(surface);
+          preview.draw(mark, frame.width, frame.height);
         }}
         onPointerMove={(event) => {
           const mark = updateStroke(event);
-          if (mark) setDrawing({ ...mark, points: [...mark.points] });
+          if (mark) preview.draw(mark, frame.width, frame.height);
         }}
         onPointerCancel={(event) => stop(event.pointerId)}
         onLostPointerCapture={(event) => stop(event.pointerId)}
@@ -196,6 +224,10 @@ export function ReferenceEditor({
             active.surface !== event.currentTarget
           )
             return;
+          if (active.surface.getClientRects().length === 0) {
+            stop(event.pointerId);
+            return;
+          }
           updateStroke(event);
           const { mark } = active;
           stop(event.pointerId);
@@ -218,7 +250,7 @@ export function ReferenceEditor({
           height={frame.height}
           pick={pick}
           annotations={annotations}
-          drawing={drawing}
+          draftLayer={draftLayer}
         />
       </div>
       {error && <p role="alert">{error}</p>}

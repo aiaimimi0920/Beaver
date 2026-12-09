@@ -226,3 +226,79 @@ fn validate_reference(reference: &Reference) -> Result<()> {
     }
     Ok(())
 }
+
+pub(super) const LOCALE_RUNNER: &str = "beaver-validation-3-startup-locale";
+
+/// Preserve the default and nonstandard legacy settings. Pass only a language,
+/// optionally followed by a script and/or region, to Godot's startup CLI.
+pub(super) fn startup_locale(configured: &str) -> Option<&str> {
+    if configured.eq_ignore_ascii_case("en") || configured.len() > 40 {
+        return None;
+    }
+    let mut parts = configured.split(['-', '_']);
+    let language = parts.next()?;
+    if !(2..=3).contains(&language.len())
+        || !language.bytes().all(|byte| byte.is_ascii_alphabetic())
+    {
+        return None;
+    }
+
+    let script =
+        |value: &str| value.len() == 4 && value.bytes().all(|byte| byte.is_ascii_alphabetic());
+    let region = |value: &str| match value.len() {
+        2 => value.bytes().all(|byte| byte.is_ascii_alphabetic()),
+        3 => value.bytes().all(|byte| byte.is_ascii_digit()),
+        _ => false,
+    };
+    match (parts.next(), parts.next(), parts.next()) {
+        (None, None, None) => Some(configured),
+        (Some(value), None, None) if script(value) || region(value) => Some(configured),
+        (Some(a), Some(b), None) if script(a) && region(b) => Some(configured),
+        _ => None,
+    }
+}
+
+pub(super) fn visual_runner_version(configured: &str) -> &'static str {
+    if startup_locale(configured).is_some() {
+        LOCALE_RUNNER
+    } else {
+        super::RUNNER_VERSION
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validated_startup_locale_is_explicit_and_never_a_cli_flag() {
+        for locale in ["ja", "ja_JP", "zh-Hant", "es_419", "fil_PH", "sr-Latn-RS"] {
+            assert_eq!(startup_locale(locale), Some(locale));
+            assert_eq!(visual_runner_version(locale), LOCALE_RUNNER);
+        }
+        for locale in [
+            "",
+            "en",
+            "EN",
+            "--help",
+            "ja --script",
+            "ja\nJP",
+            "ja\0x",
+            "ja__",
+            "ja-",
+            "ja/JP",
+            "abcd",
+            "zh_日本",
+            "sr@latin",
+            "ja-9a",
+            "ja-abcdef",
+            "ja-1",
+            "ja-1234",
+            "ja-JP-x-foo",
+            "es_419_AAAAAAAA_BBBBBBBB_CCCCCCCC_DDDDDDDD",
+        ] {
+            assert_eq!(startup_locale(locale), None);
+            assert_eq!(visual_runner_version(locale), super::super::RUNNER_VERSION);
+        }
+    }
+}

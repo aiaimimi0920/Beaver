@@ -86,6 +86,19 @@ fn exercise(mode: &str) -> Result<()> {
         let first = wait(&service, &read, 0)?;
         assert_eq!(first["width"], 960);
         assert_eq!(first["picking"]["capability"], "frozen-static-mesh-ray");
+        if mode == "picking" {
+            let live_pick = json!({
+                "projectId": target.project_id, "sessionId": opened["sessionId"],
+                "requestId": "unfrozen-point", "revision": first["revision"],
+                "sequence": first["sequence"], "sha256": first["sha256"],
+                "point": {"x": 0.5, "y": 0.5}
+            });
+            assert!(service
+                .preview("validation.preview.pick", &live_pick)
+                .unwrap_err()
+                .to_string()
+                .contains("PREVIEW_PICK_FRAME_MISMATCH"));
+        }
         let mut view = read.clone();
         view["revision"] = json!(1);
         view["width"] = json!(960);
@@ -99,6 +112,7 @@ fn exercise(mode: &str) -> Result<()> {
         let moved = wait(&service, &read, 1)?;
         assert_ne!(moved["sha256"], first["sha256"]);
         assert_ne!(moved["camera"]["transform"], first["camera"]["transform"]);
+        assert_eq!(moved["picking"], first["picking"]);
         {
             use base64::{engine::general_purpose::STANDARD, Engine};
             let bytes = STANDARD.decode(
@@ -157,6 +171,7 @@ fn exercise(mode: &str) -> Result<()> {
         service.preview("validation.preview.view", &view)?;
         let frozen = wait(&service, &read, 6)?;
         assert_eq!(frozen["frozen"], true);
+        assert_eq!(frozen["picking"], first["picking"]);
         assert_eq!(frozen["sha256"], reset["sha256"]);
         std::thread::sleep(Duration::from_secs(2));
         assert_eq!(

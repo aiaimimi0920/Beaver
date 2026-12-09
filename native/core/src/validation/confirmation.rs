@@ -44,23 +44,28 @@ pub fn confirm(
     let mut records = vec![];
     if super::judgment::human_complete(&run) {
         let flow = run.flow.as_ref().context("Missing flow")?;
-        let baseline = Baseline {
-            id: repository::id(),
-            project_id: run.project_id.clone(),
-            flow_id: flow.id.clone(),
-            signature: flow.definition.signature()?,
-            run_id: run.id.clone(),
-            snapshot_id: run.snapshot_id.clone(),
-            evidence_ids: run.evidence.iter().map(|e| e.id.clone()).collect(),
-            confirmed_at: repository::now(),
-            source: "user".into(),
-            previous_id: repository::baseline(store, flow)?.map(|b| b.id),
-        };
-        records.push((
-            "validationBaseline",
-            baseline.id.clone(),
-            serde_json::to_value(baseline)?,
-        ));
+        let expected = super::flow::visual_runner_version(&flow.definition.config.locale);
+        // A user can still review old media, but the old initialization order
+        // cannot replace the current flow's active baseline.
+        if expected == super::RUNNER_VERSION || run.runner_version == expected {
+            let baseline = Baseline {
+                id: repository::id(),
+                project_id: run.project_id.clone(),
+                flow_id: flow.id.clone(),
+                signature: flow.definition.signature()?,
+                run_id: run.id.clone(),
+                snapshot_id: run.snapshot_id.clone(),
+                evidence_ids: run.evidence.iter().map(|e| e.id.clone()).collect(),
+                confirmed_at: repository::now(),
+                source: "user".into(),
+                previous_id: repository::baseline(store, flow)?.map(|b| b.id),
+            };
+            records.push((
+                "validationBaseline",
+                baseline.id.clone(),
+                serde_json::to_value(baseline)?,
+            ));
+        }
         run.verdict = "userPassed".into();
     }
     records.push(("validationRun", run.id.clone(), serde_json::to_value(&run)?));

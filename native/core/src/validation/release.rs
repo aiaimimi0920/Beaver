@@ -147,13 +147,17 @@ pub(super) fn inspect_receipts(
                 && run.project_id == release.project_id
                 && run.release_id.as_deref() == Some(&release.id)
                 && run.snapshot_id == release.snapshot_id
-                && run.snapshot == release.snapshot
-                && run.runner_version == super::RUNNER_VERSION,
+                && run.snapshot == release.snapshot,
             "Run does not belong to the frozen release candidate"
         );
         let version = engine_version.get_or_insert_with(|| run.engine_version.clone());
         same_engine &= !version.is_empty() && *version == run.engine_version;
+        let mut stale_locale = false;
         let (passed, baseline) = if run.kind == "code" {
+            ensure!(
+                run.runner_version == super::RUNNER_VERSION,
+                "Run does not belong to the frozen release candidate"
+            );
             code_count += 1;
             (super::code::green(&run), None)
         } else {
@@ -166,10 +170,29 @@ pub(super) fn inspect_receipts(
                         && f.definition == flow.definition),
                 "Unexpected visual scope"
             );
-            super::judgment::green_and_baseline(store, &run)?
+            let expected = if run.kind == "visual" {
+                super::flow::visual_runner_version(&flow.definition.config.locale)
+            } else {
+                super::RUNNER_VERSION
+            };
+            stale_locale =
+                expected != super::RUNNER_VERSION && run.runner_version == super::RUNNER_VERSION;
+            ensure!(
+                run.runner_version == expected || stale_locale,
+                "Run does not belong to the frozen release candidate"
+            );
+            if stale_locale {
+                (false, None)
+            } else {
+                super::judgment::green_and_baseline(store, &run)?
+            }
         };
+        let display_error = run.error.as_deref().or_else(|| {
+            (stale_locale && run.status == "completed")
+                .then_some("请重跑该流程，确认语言在启动时生效。")
+        });
         green &= passed;
-        items.push(json!({"runId":id,"kind":run.kind,"flowId":run.flow.as_ref().map(|f| &f.id),"status":run.status,"phase":run.phase,"verdict":run.verdict,"passed":passed,"error":run.error}));
+        items.push(json!({"runId":id,"kind":run.kind,"flowId":run.flow.as_ref().map(|f| &f.id),"status":run.status,"phase":run.phase,"verdict":run.verdict,"passed":passed,"error":display_error}));
         if passed {
             passed_receipt(id, run, baseline);
         }

@@ -12,6 +12,9 @@ use std::{collections::HashSet, fs, path::Path, sync::atomic::AtomicBool, thread
 mod initial_saves;
 mod record;
 
+#[cfg(test)]
+mod startup_locale_tests;
+
 pub fn execute(
     engine: &Path,
     ffmpeg: Option<&Path>,
@@ -78,6 +81,15 @@ pub fn execute(
         &fps,
         "--disable-vsync",
     ];
+    if run.kind == "visual" {
+        // Bind the receipt to the locale decision actually used for this
+        // frozen run, not an identity stored before it reached the renderer.
+        let locale = &flow.definition.config.locale;
+        run.runner_version = super::flow::visual_runner_version(locale).into();
+        if let Some(locale) = super::flow::startup_locale(locale) {
+            args.extend(["--language", locale]);
+        }
+    }
     if flow.definition.video {
         args.extend(["--write-movie", &movie]);
     }

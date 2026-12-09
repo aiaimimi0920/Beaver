@@ -4,10 +4,11 @@ from mathutils.geometry import intersect_ray_tri
 
 
 class FrozenMeshes:
-    def __init__(self, scene, camera, projection):
+    def __init__(self, scene, camera, projection, copy_geometry=True):
         self.matrix = projection @ camera.matrix_world.inverted()
         self.inverse = self.matrix.inverted()
         self.meshes = []
+        self.copy_geometry = copy_geometry
         self.triangles = 0
         self.skipped = 0
         objects = {}
@@ -33,19 +34,21 @@ class FrozenMeshes:
                 continue
             mesh = obj.data
             mesh.calc_loop_triangles()
-            if self.triangles + len(mesh.loop_triangles) > 100000:
+            count = len(mesh.loop_triangles)
+            if self.triangles + count > 100000:
                 self.skipped += 1
                 continue
-            faces = [tuple(obj.matrix_world @ mesh.vertices[i].co for i in tri.vertices)
-                     for tri in mesh.loop_triangles]
+            faces = ([tuple(obj.matrix_world @ mesh.vertices[i].co for i in tri.vertices)
+                      for tri in mesh.loop_triangles] if copy_geometry else None)
             # JSON pointer escaping gives a stable, unambiguous object identity.
             name = obj.name.replace("~", "~0").replace("/", "~1")
             path = "/objects/" + name
             if len(path.encode("utf-8")) > 4096:
                 self.skipped += 1
                 continue
-            self.meshes.append((path, faces))
-            self.triangles += len(faces)
+            if faces is not None:
+                self.meshes.append((path, faces))
+            self.triangles += count
 
     def metadata(self):
         return {"capability": "frozen-static-mesh-ray",
@@ -56,6 +59,8 @@ class FrozenMeshes:
         return v.to_3d() / v.w
 
     def pick(self, point, rectangle=None):
+        if not self.copy_geometry:
+            raise RuntimeError("BLENDER_PREVIEW_PICK_NOT_FROZEN")
         result = self.metadata()
         result["hit"] = None
         if rectangle is not None:

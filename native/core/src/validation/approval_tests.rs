@@ -199,3 +199,70 @@ fn restart_preserves_partial_evidence_and_does_not_resume_an_incomplete_run() ->
     assert_eq!(again.finished_at, interrupted.finished_at);
     Ok(())
 }
+
+#[test]
+fn reviewing_legacy_localized_capture_does_not_replace_current_baseline() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    let initial = fixture.flow()?;
+    let mut definition = initial.definition;
+    definition.config.locale = "ja".into();
+    let flow = repository::save_flow(&mut fixture.store, "p", definition, initial.revision)?;
+    let ids = |run: &Run| {
+        run.evidence
+            .iter()
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // Keep a real v2 approval and baseline as they would already exist.
+    let mut old = fixture.visual(&flow)?;
+    old.verdict = "userPassed".into();
+    old.confirmations.push(serde_json::json!({
+        "runId":old.id,"snapshotId":old.snapshot_id,"evidenceIds":ids(&old),"source":"user",
+    }));
+    fixture.save(&old)?;
+    let archived = Baseline {
+        id: repository::id(),
+        project_id: old.project_id.clone(),
+        flow_id: flow.id.clone(),
+        signature: flow.definition.signature()?,
+        run_id: old.id.clone(),
+        snapshot_id: old.snapshot_id.clone(),
+        evidence_ids: ids(&old),
+        confirmed_at: "2026-01-01T00:00:00Z".into(),
+        source: "user".into(),
+        previous_id: None,
+    };
+    fixture
+        .store
+        .put("validationBaseline", &archived.id, &archived)?;
+
+    let mut current = fixture.visual(&flow)?;
+    current.runner_version = super::flow::LOCALE_RUNNER.into();
+    comparison::compare(&fixture.files, &fixture.store, &mut current)?;
+    assert_eq!(current.verdict, "stale");
+    fixture.save(&current)?;
+    assert!(!judgment::green(&fixture.store, &current)?);
+    confirm(&mut fixture, &current, &ids(&current), "review-current")?;
+    let active = repository::baseline(&fixture.store, &flow)?.unwrap();
+    assert_eq!(active.run_id, current.id);
+    assert_eq!(active.previous_id.as_deref(), Some(archived.id.as_str()));
+
+    let reviewed = confirm(&mut fixture, &old, &ids(&old), "review-archived")?;
+    assert_eq!(reviewed.confirmations.len(), 2);
+    assert_eq!(reviewed.runner_version, super::RUNNER_VERSION);
+    assert_eq!(
+        repository::baseline(&fixture.store, &flow)?.unwrap().id,
+        active.id
+    );
+    assert_eq!(
+        fixture.store.list::<Baseline>("validationBaseline")?.len(),
+        2
+    );
+
+    let mut next = fixture.visual(&flow)?;
+    next.runner_version = super::flow::LOCALE_RUNNER.into();
+    comparison::compare(&fixture.files, &fixture.store, &mut next)?;
+    assert_eq!(next.verdict, "autoPassed");
+    Ok(())
+}

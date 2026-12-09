@@ -254,3 +254,50 @@ fn shared_baseline_is_verified_again_between_prepared_release_results() -> Resul
         .all(|prepared| prepared.finish(&fixture.files)["ready"] == false));
     Ok(())
 }
+
+#[test]
+fn localized_release_rejects_legacy_startup_evidence_without_invalidating_default_checks(
+) -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    let original = fixture.flow()?;
+    let mut definition = original.definition;
+    definition.config.locale = "ja".into();
+    repository::save_flow(&mut fixture.store, "p", definition, original.revision)?;
+
+    let old = start(&mut fixture, "localized-legacy")?;
+    finish_runs(&mut fixture, &old)?;
+    let display = release::inspect(&fixture.store, &old)?;
+    assert_eq!(display["ready"], false);
+    assert_eq!(display["items"][0]["kind"], "code");
+    assert_eq!(display["items"][0]["passed"], true);
+    assert_eq!(display["items"][1]["kind"], "visual");
+    assert_eq!(display["items"][1]["status"], "completed");
+    assert_eq!(display["items"][1]["verdict"], "userPassed");
+    assert_eq!(display["items"][1]["passed"], false);
+    assert!(display["items"][1]["error"]
+        .as_str()
+        .unwrap()
+        .contains("语言在启动时生效"));
+    assert!(release::authorize(&fixture.store, &fixture.files, &export_input(&old)).is_err());
+
+    let current = start(&mut fixture, "localized-current")?;
+    let id = &current.run_ids[1];
+    let mut visual: Run = repository::get(&fixture.store, "validationRun", id)?;
+    visual.runner_version = super::flow::LOCALE_RUNNER.into();
+    fixture.save(&visual)?;
+    finish_runs(&mut fixture, &current)?;
+    assert_eq!(release::inspect(&fixture.store, &current)?["ready"], true);
+    release::authorize(&fixture.store, &fixture.files, &export_input(&current))?;
+    let mut visual: Run = repository::get(&fixture.store, "validationRun", id)?;
+    visual.runner_version = "unknown-visual-runner".into();
+    fixture.save(&visual)?;
+    assert!(release::inspect(&fixture.store, &current).is_err());
+
+    let mut control = Fixture::new()?;
+    control.flow()?;
+    let default = start(&mut control, "default-language")?;
+    finish_runs(&mut control, &default)?;
+    assert_eq!(release::inspect(&control.store, &default)?["ready"], true);
+    release::authorize(&control.store, &control.files, &export_input(&default))?;
+    Ok(())
+}

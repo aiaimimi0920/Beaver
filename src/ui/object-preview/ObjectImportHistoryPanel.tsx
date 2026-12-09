@@ -268,6 +268,7 @@ export function ObjectImportHistoryPanel({
           projectId={state.receipt.targetProjectId}
           preparationId={state.receipt.preparationId}
           sourceKind={state.receipt.kind}
+          receipt={state.receipt}
           openObject={openObject}
         />
       )}

@@ -1,15 +1,106 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import type { ImportHistoryReceipt } from "../../shared/object-import-history";
 import { call } from "../api";
 import { FileImportSession } from "./object-file-import";
+
+type ResultLabel = {
+  kind: "root" | "dependency" | "group" | "file";
+  name: string;
+  source: string;
+};
+
+function mappedId(mapping: Record<string, string>, source: string) {
+  return Object.hasOwn(mapping, source) ? mapping[source] : undefined;
+}
+
+export function labelImportedObjects(
+  projectId: string,
+  preparationId: string,
+  sourceKind: ImportHistoryReceipt["kind"],
+  ids: readonly string[],
+  receipt?: ImportHistoryReceipt,
+) {
+  const labels = new Map<string, ResultLabel>();
+  if (
+    !ids.length ||
+    !receipt ||
+    receipt.targetProjectId !== projectId ||
+    receipt.preparationId !== preparationId ||
+    receipt.kind !== sourceKind
+  )
+    return labels;
+
+  const targets = new Set(ids);
+  const ambiguous = new Set<string>();
+  const remember = (id: string | undefined, label: ResultLabel) => {
+    if (!id || !targets.has(id) || ambiguous.has(id)) return;
+    if (labels.has(id)) {
+      labels.delete(id);
+      ambiguous.add(id);
+    } else labels.set(id, label);
+  };
+  if (receipt.kind === "project") {
+    const chosen = receipt.versions.find(
+      (version) =>
+        version.objectId === receipt.sourceObjectId &&
+        version.versionId === receipt.acceptedVersionId,
+    );
+    if (chosen) {
+      remember(mappedId(receipt.identityMap.objects, chosen.objectId), {
+        kind: "root",
+        name: chosen.name,
+        source: chosen.objectId + "/" + chosen.versionId,
+      });
+    }
+    const seen = new Set([receipt.sourceObjectId]);
+    for (const version of receipt.versions) {
+      if (seen.has(version.objectId)) continue;
+      seen.add(version.objectId);
+      remember(mappedId(receipt.identityMap.objects, version.objectId), {
+        kind: "dependency",
+        name: version.name,
+        source: version.objectId + "/" + version.versionId,
+      });
+    }
+  } else {
+    const grouped = new Set<string>();
+    for (const group of receipt.groups) {
+      for (const path of group.paths) grouped.add(path);
+      remember(mappedId(receipt.identityMap.groups, group.id), {
+        kind: "group",
+        name: group.name,
+        source: group.id,
+      });
+    }
+    for (const file of receipt.source.files) {
+      if (grouped.has(file.path)) continue;
+      remember(mappedId(receipt.identityMap.files, file.path), {
+        kind: "file",
+        name: file.relativePath,
+        source: file.path,
+      });
+    }
+  }
+  return labels;
+}
+
+const sourceLabels: Record<ResultLabel["kind"], string> = {
+  root: "根对象",
+  dependency: "固定依赖",
+  group: "文件分组",
+  file: "来源文件",
+};
 
 export function ObjectFileImportPanel({
   projectId,
   preparationId,
+  receipt,
   openObject,
   sourceKind = "files",
 }: {
   projectId: string;
   preparationId: string;
+  receipt?: ImportHistoryReceipt;
   openObject?: (projectId: string, objectId: string) => void;
   sourceKind?: "files" | "project";
 }) {
@@ -28,6 +119,19 @@ export function ObjectFileImportPanel({
   }, [session]);
   const operation = state.operation;
   const status = operation?.state;
+  const labels = useMemo(
+    () =>
+      labelImportedObjects(
+        projectId,
+        preparationId,
+        sourceKind,
+        operation?.state === "importedPendingValidation"
+          ? operation.objectIds
+          : [],
+        receipt,
+      ),
+    [projectId, preparationId, sourceKind, operation, receipt],
+  );
   return (
     <section
       aria-label={sourceKind === "files" ? "正式文件导入" : "正式项目对象导入"}
@@ -114,26 +218,68 @@ export function ObjectFileImportPanel({
       {operation?.state === "importedPendingValidation" && (
         <>
           <p role="status">导入完成，待验证。重复请求不会再创建对象。</p>
-          <ul>
-            {operation.objectIds.map((id) => (
-              <li key={id}>
-                <code>{id}</code>
-                {openObject && (
-                  <button
-                    type="button"
-                    onClick={() => openObject(projectId, id)}
-                  >
-                    打开导入对象
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
+          <ImportedObjects
+            ids={operation.objectIds}
+            labels={labels}
+            openObject={
+              openObject ? (id) => openObject(projectId, id) : undefined
+            }
+          />
         </>
       )}
       {(state.error || operation?.error) && (
         <p role="alert">{state.error || operation?.error}</p>
       )}
     </section>
+  );
+}
+
+function ImportedObjects({
+  ids,
+  labels,
+  openObject,
+}: {
+  ids: string[];
+  labels: ReadonlyMap<string, ResultLabel>;
+  openObject?: (id: string) => void;
+}) {
+  const root = ids.find((id) => labels.get(id)?.kind === "root");
+  const order = root ? [root, ...ids.filter((id) => id !== root)] : ids;
+  const counts = new Map<string, number>();
+  for (const id of ids) {
+    const label = labels.get(id);
+    if (label) counts.set(label.name, (counts.get(label.name) ?? 0) + 1);
+  }
+  return (
+    <ul aria-label="已导入的目标对象">
+      {order.map((id) => {
+        const label = labels.get(id);
+        const duplicate = !!label && (counts.get(label.name) ?? 0) > 1;
+        return (
+          <li key={id} style={{ overflowWrap: "anywhere" }}>
+            {label && (
+              <span title={label.source}>
+                {sourceLabels[label.kind]}：{label.name} ·{" "}
+              </span>
+            )}
+            {duplicate && <small>来源：{label?.source} · </small>}
+            <code>{id}</code>
+            {openObject && (
+              <button
+                type="button"
+                aria-label={
+                  duplicate && label
+                    ? `打开导入对象：${label.name}（${label.source}，${id}）`
+                    : undefined
+                }
+                onClick={() => openObject(id)}
+              >
+                {label ? `打开导入对象：${label.name}` : "打开导入对象"}
+              </button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }

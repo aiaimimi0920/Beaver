@@ -1,4 +1,4 @@
-import { memo, useId } from "react";
+import { memo, useId, type RefObject } from "react";
 import type { AssetAnnotation, AssetPick } from "../../shared/asset-task";
 
 interface Coordinates {
@@ -46,13 +46,13 @@ export function AnnotationOverlay({
   width,
   height,
   annotations,
-  drawing,
+  draftLayer,
   pick,
 }: {
   width: number;
   height: number;
   annotations: readonly AssetAnnotation[];
-  drawing?: AssetAnnotation | null;
+  draftLayer?: RefObject<SVGGElement | null>;
   pick?: AssetPick | null;
 }) {
   const arrowId = useId().replace(/:/g, "");
@@ -83,7 +83,16 @@ export function AnnotationOverlay({
         strokeLinecap="round"
       >
         <CommittedAnnotations annotations={annotations} {...coordinates} />
-        {drawing && <AnnotationShape mark={drawing} {...coordinates} />}
+        {draftLayer && (
+          <g ref={draftLayer} data-draft-layer="" visibility="hidden">
+            <rect data-draft-box="" display="none" />
+            <polyline
+              data-draft-line=""
+              data-arrow-marker={"url(#" + arrowId + ")"}
+              display="none"
+            />
+          </g>
+        )}
         {pick && (
           <g
             transform={`translate(${pick.point[0] * width},${pick.point[1] * height})`}
