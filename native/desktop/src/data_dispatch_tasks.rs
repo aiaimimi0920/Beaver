@@ -8,6 +8,10 @@ use std::{
     sync::{atomic::AtomicBool, Arc, Mutex},
 };
 
+#[cfg(test)]
+#[path = "data_dispatch_event_history_tests.rs"]
+mod event_history_tests;
+
 pub(super) fn create_project_task(
     router: &ProjectStorageRouter,
     input: Option<Value>,
@@ -348,6 +352,13 @@ pub(super) fn task_events(
         .store
         .lock()
         .map_err(|_| anyhow::anyhow!("数据库锁不可用"))?;
+    // Only the native renderer opts in. The public catalog and legacy request
+    // continue to return a plain array, through the same task resolution path.
+    if let Some(cursor) = input.get("historyCursor") {
+        return Ok(serde_json::to_value(
+            store.events_window(task_id, cursor.as_str())?,
+        )?);
+    }
     Ok(serde_json::to_value(store.events(task_id)?)?)
 }
 

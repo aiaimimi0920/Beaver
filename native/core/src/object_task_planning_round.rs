@@ -73,10 +73,12 @@ pub fn context(runtime: &ProjectRuntime, key: &RoundKey) -> Result<Value> {
     wire::compact(prompt)
 }
 
-/// Check the same durable round owner as context(), without building a prompt.
-pub(crate) fn require_active(runtime: &ProjectRuntime, key: &RoundKey) -> Result<()> {
+/// A pending launch needs both the durable round owner and a draft that could
+/// still accept its result. Already-started callbacks retain their evidence.
+pub(crate) fn require_launchable(runtime: &ProjectRuntime, key: &RoundKey) -> Result<()> {
     repository::transact(runtime, &key.project_id, |db| {
-        repository::active(db, &key.project_id, &key.session_id, &key.round_id).map(|_| ())
+        let record = repository::active(db, &key.project_id, &key.session_id, &key.round_id)?;
+        repository::scope(db, &record.session.input).map(|_| ())
     })
 }
 

@@ -17,7 +17,7 @@
 
 ## glTF 本地依赖
 
-`cargo test --locked -p beaver-core --lib -- object_publication_gltf` 使用一个带 36 字节顶点缓冲的三角形夹具。新增或修改的文本 glTF 2.0 中，标准 `buffers[].uri` 和 `images[].uri` 的项目相对路径要能解析到候选、固定引用，或目标项目中已存在的普通文件。缓冲不得短于声明的 `byteLength`，图像文件不能为空。未改动的模型只检查本次改动或删除的相关依赖，不因无关修改追溯历史缺项。
+`cargo test --locked -p beaver-core --lib -- object_publication_gltf` 使用一个带 36 字节顶点缓冲的三角形夹具。新增或修改的文本 glTF 2.0 或 GLB 2.0 中，标准 `buffers[].uri` 和 `images[].uri` 的项目相对路径要能解析到候选、固定引用，或目标项目中已存在的普通文件。缓冲不得短于声明的 `byteLength`，图像文件不能为空。未改动的模型只检查本次改动或删除的相关依赖，不因无关修改追溯历史缺项。
 
 - 发布前和提交前都复查；源路径逃出项目、通过符号链接或目录联接、缓冲缺失或太短时禁止接受。计划删除的路径不能回退到磁盘上尚存在的旧文件。
 - 既有项目文件不复制到对象，也不作为可移植性证据。可移植交付应把所需文件纳入成果或固定引用。
@@ -27,7 +27,7 @@
 
 `cargo test --locked -p beaver-core --lib -- object_publication_glb` 使用带真实顶点、索引和填充的二进制三角形夹具。新增或替换的自有 `.glb` 检查 [GLB 2.0 的文件头和区块](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#glb-file-format-specification)。文件长度、区块边界或内嵌缓冲的声明与实际长度不符时拒绝发布，界面指出受影响的文件并提示重新导出。未知区块的数据不解析；最多读取 1024 个区块头，解析不超过 16 MiB 的首段 JSON，大于此限时仍检查容器布局。未改动的旧文件不阻拦无关修改。
 
-不检查 GLB 的外部 URI、贴图和模型语义，不代替 Blender/Godot 导入及画面验收。
+GLB 也允许将资源保存在单独文件中。`object_publication_glb_sidecar` 用顶点内嵌、索引外置的三角形覆盖发布、阻拦缺失或截短索引、阻拦本轮移除旧模型仍需的资源，以及补回项目文件后从原操作重试。不解码贴图或核对模型语义，不代替 Blender/Godot 导入及画面验收。
 
 ## 独立原生验收与耗时基线
 

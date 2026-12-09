@@ -3,10 +3,16 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::{fs, path::Path, sync::Arc, time::Duration};
+use uuid::Uuid;
+
+#[path = "store_event_history.rs"]
+mod event_history;
+pub use event_history::TaskEventWindow;
 
 /// The schema remains readable by the existing TypeScript Store during migration.
 pub struct Store {
     pub(crate) connection: Connection,
+    history_identity: Uuid,
     // Close SQLite before releasing project ownership, including detached worker handles.
     _project_lock: Option<Arc<fs::File>>,
 }
@@ -27,6 +33,7 @@ impl Store {
         crate::store_schema::initialize(&connection)?;
         Ok(Self {
             connection,
+            history_identity: Uuid::new_v4(),
             _project_lock: None,
         })
     }
@@ -34,6 +41,7 @@ impl Store {
     pub(crate) fn project(connection: Connection, lock: Arc<fs::File>) -> Self {
         Self {
             connection,
+            history_identity: Uuid::new_v4(),
             _project_lock: Some(lock),
         }
     }
@@ -118,19 +126,12 @@ impl Store {
     }
 
     pub fn events(&self, task: &str) -> Result<Vec<TaskEvent>> {
-        let mut statement = self.connection.prepare(
-            "SELECT time,kind,text FROM
-             (SELECT seq,time,kind,text FROM events WHERE task=? ORDER BY seq DESC LIMIT 500)
-             ORDER BY seq",
-        )?;
-        let rows = statement.query_map([task], |row| {
-            Ok(TaskEvent {
-                time: row.get(0)?,
-                kind: row.get(1)?,
-                text: row.get(2)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        event_history::events(&self.connection, task, None)
+    }
+
+    /// The optional cursor is a read optimization only, not a task identity or authority.
+    pub fn events_window(&self, task: &str, cursor: Option<&str>) -> Result<TaskEventWindow> {
+        event_history::window(&self.connection, self.history_identity, task, cursor)
     }
 
     /// Call only after filesystem-journal recovery and exclusive application ownership.

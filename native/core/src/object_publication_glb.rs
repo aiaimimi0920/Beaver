@@ -1,8 +1,7 @@
-//! Bounded structural checks on newly authored GLB 2.0 deliverables.
-use super::Preview;
+//! Bounded structural checks and standard manifest extraction for GLB 2.0.
+use super::model_document::Document;
 use crate::{files::linked, project_runtime::ProjectRuntime};
-use anyhow::{anyhow, ensure, Context, Result};
-use serde::Deserialize;
+use anyhow::{ensure, Context, Result};
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
@@ -11,25 +10,6 @@ use std::{
 
 const JSON_LIMIT: u64 = 16 * 1024 * 1024;
 const CHUNK_LIMIT: usize = 1024;
-
-#[derive(Deserialize)]
-struct Document {
-    asset: Asset,
-    #[serde(default)]
-    buffers: Vec<Buffer>,
-}
-
-#[derive(Deserialize)]
-struct Asset {
-    version: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Buffer {
-    uri: Option<String>,
-    byte_length: u64,
-}
 
 fn word(file: &mut File) -> Result<[u8; 4]> {
     let mut bytes = [0; 4];
@@ -47,7 +27,7 @@ fn chunk(file: &mut File, start: u64, total: u64) -> Result<([u8; 4], u64, u64)>
     Ok((kind, length, end))
 }
 
-fn embedded_bytes(file: &mut File, length: u64) -> Result<Option<u64>> {
+fn manifest(file: &mut File, length: u64) -> Result<Option<Document>> {
     // Still check the container layout for large manifests; don't allocate or parse them here.
     if length > JSON_LIMIT {
         return Ok(None);
@@ -57,24 +37,17 @@ fn embedded_bytes(file: &mut File, length: u64) -> Result<Option<u64>> {
     let document: Document = serde_json::from_slice(&json).context("JSON 区块无法解析")?;
     ensure!(
         document
-            .asset
-            .version
-            .split_once('.')
+            .version()
+            .and_then(|version| version.split_once('.'))
             .is_some_and(|(major, minor)| major == "2"
                 && !minor.is_empty()
                 && minor.bytes().all(|b| b.is_ascii_digit())),
         "JSON 区块的资源版本不是 glTF 2.x"
     );
-    let length = document
-        .buffers
-        .first()
-        .filter(|buffer| buffer.uri.is_none())
-        .map(|buffer| buffer.byte_length);
-    ensure!(length != Some(0), "内嵌缓冲的声明长度不能为零");
-    Ok(length)
+    Ok(Some(document))
 }
 
-fn inspect(path: &Path) -> Result<()> {
+fn inspect(path: &Path) -> Result<Option<Document>> {
     let metadata = fs::symlink_metadata(path).context("候选模型文件不可读")?;
     ensure!(
         metadata.is_file() && !linked(&metadata),
@@ -93,7 +66,11 @@ fn inspect(path: &Path) -> Result<()> {
     );
     let (kind, json_len, mut cursor) = chunk(&mut file, 12, total)?;
     ensure!(&kind == b"JSON" && json_len > 0, "首个区块不是非空 JSON");
-    let expected_bin = embedded_bytes(&mut file, json_len)?;
+    let document = manifest(&mut file, json_len)?;
+    let expected_bin = match &document {
+        Some(document) => document.binary_buffer_length()?,
+        None => None,
+    };
 
     let mut bin_len = None;
     let mut index = 1;
@@ -119,25 +96,9 @@ fn inspect(path: &Path) -> Result<()> {
             "内嵌缓冲声明为 {expected} 字节，实际 BIN 区块缺失或长度不符"
         );
     }
-    Ok(())
+    Ok(document)
 }
 
-pub(super) fn check(runtime: &ProjectRuntime, preview: &Preview) -> Result<()> {
-    for model in &preview.paths {
-        let Some(hash) = &model.after else { continue };
-        if model.before == model.after
-            || !Path::new(&model.path)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
-        {
-            continue;
-        }
-        inspect(&runtime.files().blob(hash)?).map_err(|error| {
-            anyhow!(
-                "OBJECT_PUBLICATION_GLB_INVALID: {}。请重新导出 GLB 2.0 并更新候选：{error:#}",
-                model.path
-            )
-        })?;
-    }
-    Ok(())
+pub(super) fn read_model(runtime: &ProjectRuntime, hash: &str) -> Result<Option<Document>> {
+    inspect(&runtime.files().blob(hash)?)
 }

@@ -20,7 +20,7 @@ pub(crate) async fn run(
     mut stop: watch::Receiver<bool>,
     notify: &Notify,
 ) -> Result<(), String> {
-    round::require_active(runtime, key).map_err(|error| error.to_string())?;
+    round::require_launchable(runtime, key).map_err(|error| error.to_string())?;
     if *stop.borrow() {
         return Err("OBJECT_PLANNING_INTERRUPTED".into());
     }

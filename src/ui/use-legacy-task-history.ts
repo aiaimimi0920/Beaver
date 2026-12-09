@@ -1,19 +1,27 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type { Task, TaskEvent } from "../shared/types";
+import type { Task } from "../shared/types";
 import { call } from "./api";
 import {
   LegacyTaskHistory,
+  taskHistoryInput,
   taskHistoryIntervalMs,
+  type TaskHistoryResponse,
 } from "./legacy-task-history";
 
 export function useLegacyTaskHistory(
-  task: Pick<Task, "id" | "status" | "updatedAt">,
+  task: Pick<Task, "id" | "projectId" | "status" | "updatedAt">,
   showHistory: boolean,
 ) {
-  const { id, status, updatedAt } = task;
+  const { id, projectId, status, updatedAt } = task;
   const history = useMemo(
-    () => new LegacyTaskHistory(() => call<TaskEvent[]>("task.events", { id })),
-    [id],
+    () =>
+      new LegacyTaskHistory((cursor) =>
+        call<TaskHistoryResponse>(
+          "task.events",
+          taskHistoryInput(id, projectId, "__TAURI__" in window, cursor),
+        ),
+      ),
+    [id, projectId],
   );
   const [visible, setVisible] = useState(
     () => typeof document === "undefined" || !document.hidden,

@@ -1,6 +1,19 @@
 import type { TaskEvent } from "../shared/types";
 
 export const taskHistoryIntervalMs = 1500;
+const taskHistoryLimit = 500;
+
+export type TaskHistoryResponse =
+  TaskEvent[] | { cursor: string; retained: number; events: TaskEvent[] };
+
+export function taskHistoryInput(
+  id: string,
+  projectId: string,
+  native: boolean,
+  cursor: string | null,
+) {
+  return native ? { id, projectId, historyCursor: cursor } : { id };
+}
 
 export function tabReadsTaskHistory(tab: string, answering: boolean): boolean {
   return tab === "执行记录" || (tab === "对话" && !answering);
@@ -34,10 +47,15 @@ function sameEvents(left: TaskEvent[], right: TaskEvent[]): boolean {
 export class LegacyTaskHistory {
   private context?: ReadContext;
   private reading?: object;
+  private cursor: string | null = null;
   private state = { events: [] as TaskEvent[], failed: false };
   private listeners = new Set<() => void>();
 
-  constructor(private readonly read: () => Promise<TaskEvent[]>) {}
+  constructor(
+    private readonly read: (
+      cursor: string | null,
+    ) => Promise<TaskHistoryResponse>,
+  ) {}
 
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => {
@@ -47,6 +65,7 @@ export class LegacyTaskHistory {
   close = () => {
     this.context = undefined;
     this.reading = undefined;
+    this.cursor = null;
   };
 
   observe = (context: ReadContext) => {
@@ -81,18 +100,42 @@ export class LegacyTaskHistory {
     const read = {};
     this.reading = read;
     try {
-      const result = await this.read();
+      const result = await this.read(this.cursor);
       if (this.reading !== read) return;
-      const events = sameEvents(this.state.events, result)
-        ? this.state.events
-        : result;
-      this.update(events, false);
+      this.update(this.receive(result), false);
     } catch {
-      if (this.reading === read) this.update(this.state.events, true);
+      if (this.reading === read) {
+        this.cursor = null;
+        this.update(this.state.events, true);
+      }
     } finally {
       if (this.reading === read) this.reading = undefined;
     }
   };
+
+  private receive(result: TaskHistoryResponse): TaskEvent[] {
+    const previous = this.state.events;
+    if (Array.isArray(result)) {
+      this.cursor = null;
+      return sameEvents(previous, result) ? previous : result;
+    }
+    const { cursor, retained, events } = result;
+    if (
+      typeof cursor !== "string" ||
+      !cursor ||
+      !Array.isArray(events) ||
+      !Number.isInteger(retained) ||
+      retained < 0 ||
+      retained > previous.length ||
+      (retained > 0 && !this.cursor) ||
+      retained + events.length > taskHistoryLimit
+    )
+      throw new Error("Invalid task history window");
+    this.cursor = cursor;
+    if (!retained) return sameEvents(previous, events) ? previous : events;
+    if (retained === previous.length && !events.length) return previous;
+    return previous.slice(previous.length - retained).concat(events);
+  }
 
   private update(events: TaskEvent[], failed: boolean) {
     if (events === this.state.events && failed === this.state.failed) return;

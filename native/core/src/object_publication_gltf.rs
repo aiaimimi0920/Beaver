@@ -1,5 +1,5 @@
-//! Bounded local sidecar checks for published, authored textual glTF 2.0 models.
-use super::{Preview, Source};
+//! Local sidecar checks for published, authored textual glTF and GLB 2.0 models.
+use super::{glb, model_document::Document, Preview, Source};
 use crate::{
     files::{excluded_snapshot_name, linked, safe_path, Change, Snapshot},
     object_version_manifest::valid_asset_path,
@@ -7,7 +7,6 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use percent_encoding::percent_decode_str;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
@@ -19,27 +18,6 @@ use std::{
 
 const JSON_LIMIT: u64 = 16 * 1024 * 1024;
 const UNSAFE_PATH: &str = "OBJECT_PUBLICATION_GLTF_UNSAFE_DEPENDENCY";
-
-#[derive(Deserialize)]
-struct Document {
-    asset: Option<Asset>,
-    #[serde(default)]
-    buffers: Vec<Resource>,
-    #[serde(default)]
-    images: Vec<Resource>,
-}
-
-#[derive(Deserialize)]
-struct Asset {
-    version: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Resource {
-    uri: Option<String>,
-    byte_length: Option<u64>,
-}
 
 fn local_path(model: &str, uri: &str) -> Result<Option<String>> {
     let local_absolute = uri.starts_with('\\')
@@ -115,11 +93,7 @@ fn read_model(runtime: &ProjectRuntime, hash: &str) -> Result<Option<Document>> 
     );
     let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     let document: Document = serde_json::from_slice(json)?;
-    Ok(document
-        .asset
-        .as_ref()
-        .is_some_and(|a| a.version == "2.0")
-        .then_some(document))
+    Ok((document.version() == Some("2.0")).then_some(document))
 }
 
 fn available_len(
@@ -162,32 +136,34 @@ pub(super) fn check(runtime: &ProjectRuntime, source: &Source, preview: &Preview
     for model in &preview.paths {
         let Some(hash) = &model.after else { continue };
         let changed = model.before != model.after;
-        if !Path::new(&model.path)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("gltf"))
-            || (!changed && revisions.is_empty())
+        let Some(extension) = Path::new(&model.path).extension() else {
+            continue;
+        };
+        let binary = extension.eq_ignore_ascii_case("glb");
+        if !(binary || extension.eq_ignore_ascii_case("gltf")) || (!changed && revisions.is_empty())
         {
             continue;
         }
-        let document = match read_model(runtime, hash) {
+        let read = if binary {
+            glb::read_model(runtime, hash)
+        } else {
+            read_model(runtime, hash)
+        };
+        let document = match read {
             Ok(Some(document)) => document,
             Ok(None) => continue,
             // Don't block unrelated edits on an untouched legacy document.
             Err(_) if !changed => continue,
+            Err(error) if binary => anyhow::bail!(
+                "OBJECT_PUBLICATION_GLB_INVALID: {}。请重新导出 GLB 2.0 并更新候选：{error:#}",
+                model.path
+            ),
             Err(error) => {
                 return Err(error)
                     .with_context(|| format!("OBJECT_PUBLICATION_GLTF_INVALID: {}", model.path))
             }
         };
-        for (resource, required) in document
-            .buffers
-            .iter()
-            .map(|r| (r, r.byte_length.unwrap_or(1).max(1)))
-            .chain(document.images.iter().map(|r| (r, 1)))
-        {
-            let Some(uri) = resource.uri.as_deref() else {
-                continue;
-            };
+        for (uri, required) in document.external_uris() {
             let dependency = match local_path(&model.path, uri) {
                 Ok(Some(path)) => path,
                 Ok(None) => continue,

@@ -22,6 +22,8 @@ mod gltf;
 mod history;
 #[path = "object_publication_integrity.rs"]
 mod integrity;
+#[path = "object_publication_model_document.rs"]
+mod model_document;
 #[path = "object_publication_prepare.rs"]
 mod prepare;
 #[path = "object_publication_relocation.rs"]
@@ -175,7 +177,6 @@ pub fn preview(runtime: &ProjectRuntime, request: &ReviewTarget) -> Result<Previ
     })?;
     prepare::require_owned_content(&preview)?;
     files::verify_retained_input(runtime, &source, &preview)?;
-    glb::check(runtime, &preview)?;
     gltf::check(runtime, &source, &preview)?;
     Ok(preview)
 }
@@ -214,7 +215,6 @@ pub(crate) fn execute_with(
             prepare::approve(request, &preview)?;
             transact(runtime, |db| relocation::validate(db, request, &preview))?;
             files::verify_retained_input(runtime, &source, &preview)?;
-            glb::check(runtime, &preview)?;
             gltf::check(runtime, &source, &preview)?;
             let manifest = files::freeze(runtime, &source, &preview)?;
             let saved = Stored {
@@ -249,7 +249,6 @@ pub(crate) fn execute_with(
         if retrying {
             prepare::require_owned_content(&saved.operation.preview)?;
             files::verify_retained_input(runtime, &saved.source, &saved.operation.preview)?;
-            glb::check(runtime, &saved.operation.preview)?;
             gltf::check(runtime, &saved.source, &saved.operation.preview)?;
         }
         files::apply(runtime, &mut saved, &checkpoint)?;

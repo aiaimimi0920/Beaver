@@ -9,6 +9,8 @@ use std::{
     sync::Arc,
 };
 
+#[path = "files_apply.rs"]
+mod apply;
 #[path = "files_blob_io.rs"]
 mod blob_io;
 #[path = "files_capture.rs"]
@@ -136,25 +138,11 @@ impl Files {
         if !conflicts.is_empty() {
             bail!("文件冲突，未覆盖：{}", conflicts.join(", "));
         }
-        let mut applied: Vec<&Change> = Vec::new();
-        let result = (|| -> Result<()> {
-            for change in changes {
-                if file_hash(&safe_path(project, &change.path)?)? != change.before {
-                    bail!("写入前文件发生变化：{}", change.path);
-                }
-                self.write(project, &change.path, change.after.as_deref())?;
-                applied.push(change);
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            for change in applied.into_iter().rev() {
-                if file_hash(&safe_path(project, &change.path)?)? == change.after {
-                    self.write(project, &change.path, change.before.as_deref())?;
-                }
-            }
-        }
-        result
+        apply::checked_writes(
+            changes,
+            |relative| file_hash(&safe_path(project, relative)?),
+            |relative, hash| self.write(project, relative, hash),
+        )
     }
     pub fn write(&self, project: &Path, relative: &str, hash: Option<&str>) -> Result<()> {
         let destination = safe_path(project, relative)?;

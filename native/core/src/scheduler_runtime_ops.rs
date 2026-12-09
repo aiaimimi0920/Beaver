@@ -116,16 +116,19 @@ pub(crate) fn claim_batch(
                         .as_str()
                         .is_some_and(|id| registered.contains(id)))
         };
-        if !runtime.draining && permit.is_some() {
-            crate::task_plan::reconcile_matching(&mut store, &runtime.files(), owns)
-                .map_err(|error| error.to_string())?;
-        }
-        *tasks = store
-            .list::<Value>("task")
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .filter(owns)
-            .collect();
+        *tasks = reconcile_owned_snapshot(
+            &mut store,
+            &runtime.files(),
+            !runtime.draining && permit.is_some(),
+            |store| {
+                Ok(store
+                    .list::<Value>("task")?
+                    .into_iter()
+                    .filter(&owns)
+                    .collect())
+            },
+        )
+        .map_err(|error| error.to_string())?;
     }
     let running = snapshots
         .iter()
@@ -200,6 +203,35 @@ pub(crate) fn claim_batch(
         }
     }
     Ok((claimed, remaining))
+}
+
+fn reconcile_owned_snapshot(
+    store: &mut Store,
+    files: &Files,
+    can_reconcile: bool,
+    read_owned: impl Fn(&Store) -> anyhow::Result<Vec<Value>>,
+) -> anyhow::Result<Vec<Value>> {
+    if !can_reconcile {
+        return read_owned(store);
+    }
+    // Both passes use this same locked Store. Count local writes (e.g. expanding
+    // a parent), but also notice commits from a separate SQLite connection.
+    let before_changes = store.connection.total_changes();
+    let before_version = data_version(store)?;
+    let snapshot = read_owned(store)?;
+    crate::task_plan::reconcile_snapshot(store, files, &snapshot)?;
+    if store.connection.total_changes() == before_changes && data_version(store)? == before_version
+    {
+        Ok(snapshot)
+    } else {
+        read_owned(store)
+    }
+}
+
+fn data_version(store: &Store) -> rusqlite::Result<i64> {
+    store
+        .connection
+        .pragma_query_value(None, "data_version", |row| row.get(0))
 }
 
 fn project_ids(snapshots: &[(TaskRuntime, Vec<Value>)]) -> HashSet<String> {
@@ -418,3 +450,7 @@ mod registration_gate_tests;
 #[cfg(test)]
 #[path = "scheduler_interrupt_tests.rs"]
 mod interrupt_tests;
+
+#[cfg(test)]
+#[path = "scheduler_reconcile_snapshot_tests.rs"]
+mod reconcile_snapshot_tests;

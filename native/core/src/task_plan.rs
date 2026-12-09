@@ -288,19 +288,12 @@ pub fn prepare(store: &mut Store, files: &Files, task: &mut Value) -> Result<()>
 }
 
 pub fn reconcile(store: &mut Store, files: &Files) -> Result<()> {
-    reconcile_matching(store, files, |_| true)
+    let tasks = store.list("task")?;
+    reconcile_snapshot(store, files, &tasks)
 }
 
-pub(crate) fn reconcile_matching(
-    store: &mut Store,
-    files: &Files,
-    owns: impl Fn(&Value) -> bool,
-) -> Result<()> {
-    let tasks: Vec<Value> = store
-        .list::<Value>("task")?
-        .into_iter()
-        .filter(owns)
-        .collect();
+/// The caller reads the authoritative task snapshot with exclusive Store access.
+pub(crate) fn reconcile_snapshot(store: &mut Store, files: &Files, tasks: &[Value]) -> Result<()> {
     for mut parent in tasks
         .iter()
         .filter(|t| {

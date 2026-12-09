@@ -7,10 +7,11 @@ use crate::{
     object_version_capture,
 };
 use anyhow::Result;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{fs, path::Path};
 
-const MODEL: &str = "models/gate/triangle.GLB";
+pub(super) const MODEL: &str = "models/gate/triangle.GLB";
+pub(super) const INDICES: [u8; 6] = [0, 0, 1, 0, 2, 0];
 const INVALID: &str = "OBJECT_PUBLICATION_GLB_INVALID";
 
 fn glb(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
@@ -26,8 +27,8 @@ fn glb(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     bytes
 }
 
-fn triangle(binary_len: usize, with_extra_chunk: bool) -> Result<Vec<u8>> {
-    let document = json!({
+fn triangle_document() -> Value {
+    json!({
         "asset":{"version":"2.0"},"buffers":[{"byteLength":42}],
         "bufferViews":[{"buffer":0,"byteLength":36,"target":34962},
                        {"buffer":0,"byteOffset":36,"byteLength":6,"target":34963}],
@@ -36,14 +37,36 @@ fn triangle(binary_len: usize, with_extra_chunk: bool) -> Result<Vec<u8>> {
                      {"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],
         "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"mode":4}]}],
         "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0
-    });
-    let mut manifest = serde_json::to_vec(&document)?;
+    })
+}
+
+fn padded_manifest(document: &Value) -> Result<Vec<u8>> {
+    let mut manifest = serde_json::to_vec(document)?;
     manifest.resize((manifest.len() + 3) & !3, b' ');
-    let mut buffer: Vec<_> = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    Ok(manifest)
+}
+
+fn vertices() -> Vec<u8> {
+    [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
         .into_iter()
         .flat_map(f32::to_le_bytes)
-        .chain([0, 0, 1, 0, 2, 0])
-        .collect();
+        .collect()
+}
+
+pub(super) fn external_triangle(index_uri: &str) -> Result<Vec<u8>> {
+    let mut document = triangle_document();
+    document["buffers"] = json!([{"byteLength":36},{"byteLength":6,"uri":index_uri}]);
+    document["bufferViews"][1] = json!({"buffer":1,"byteLength":6,"target":34963});
+    Ok(glb(&[
+        (b"JSON", &padded_manifest(&document)?),
+        (b"BIN\0", &vertices()),
+    ]))
+}
+
+fn triangle(binary_len: usize, with_extra_chunk: bool) -> Result<Vec<u8>> {
+    let manifest = padded_manifest(&triangle_document())?;
+    let mut buffer = vertices();
+    buffer.extend(INDICES);
     buffer.resize(binary_len, 0);
     let mut chunks: Vec<(&[u8; 4], &[u8])> = vec![(b"JSON", &manifest)];
     if binary_len > 0 {
@@ -55,20 +78,24 @@ fn triangle(binary_len: usize, with_extra_chunk: bool) -> Result<Vec<u8>> {
     Ok(glb(&chunks))
 }
 
-fn write_model(root: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_model(root: &Path, bytes: &[u8]) -> Result<()> {
     let file = root.join(MODEL);
     fs::create_dir_all(file.parent().unwrap())?;
     fs::write(file, bytes)?;
     Ok(())
 }
 
-fn seed_accepted_model(f: &Fixture, bytes: &[u8]) -> Result<()> {
+pub(super) fn seed_accepted_model(f: &Fixture, bytes: &[u8], sidecars: &[&str]) -> Result<()> {
     write_model(f.temp.path(), bytes)?;
     let mut update = update_request(&f.object("hero")?, "existing-glb");
-    update.files = vec![ObjectFile {
-        path: MODEL.into(),
-        role: "resource".into(),
-    }];
+    update.files = [MODEL]
+        .into_iter()
+        .chain(sidecars.iter().copied())
+        .map(|path| ObjectFile {
+            path: path.into(),
+            role: "resource".into(),
+        })
+        .collect();
     let object = object_registration::update(&f.runtime, &update)?.object;
     let captured =
         object_version_capture::capture(&f.runtime, &capture_request(&object, "capture-glb"))?;
@@ -110,7 +137,7 @@ fn publication_glb_blocks_malformed_replacements_before_materializing() -> Resul
         (triangle(40, false)?, "实际 BIN 区块缺失或长度不符"),
     ] {
         let f = fixture()?;
-        seed_accepted_model(&f, &valid)?;
+        seed_accepted_model(&f, &valid, &[])?;
         let before = f.object("hero")?;
         let candidate = final_output_with(&f, |root| write_model(root, &wrong))?;
         let report = candidate::prepare(&f.runtime, &candidate)?;
@@ -141,7 +168,7 @@ fn publication_glb_blocks_malformed_replacements_before_materializing() -> Resul
 fn publication_glb_does_not_retroactively_block_an_unrelated_legacy_edit() -> Result<()> {
     let f = fixture()?;
     let legacy = b"preexisting invalid model";
-    seed_accepted_model(&f, legacy)?;
+    seed_accepted_model(&f, legacy, &[])?;
     let before = f.object("hero")?;
     let candidate = final_output_with(&f, |root| {
         fs::write(root.join("notes.txt"), "an unrelated edit")?;
