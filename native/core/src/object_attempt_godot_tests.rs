@@ -261,6 +261,113 @@ async fn import_never_searches_parent_projects_or_runs_after_cancellation() -> R
 }
 
 #[tokio::test]
+async fn importer_prelaunch_failures_preserve_model_checkpoint_and_allow_explicit_retry(
+) -> Result<()> {
+    use super::object_recovery_verification::request as verify_request;
+    use crate::object_run_recovery::{self as recovery, resume, WriterStatus};
+
+    for reason in ["log", "spawn"] {
+        let fixture = fixture()?;
+        queue_fixture::enqueue(&fixture, &["head"])?;
+        let claim =
+            object_run_preparation::claim_next(&fixture.runtime, "project-1", "worker")?.unwrap();
+        let root = fixture.temp.path().join("rpc");
+        let rpc_root = root.clone();
+        let executable = fixture.temp.path().join("invalid-godot.exe");
+        fs::write(
+            &executable,
+            "an existing file, but not a Windows executable",
+        )?;
+        let factory: Factory = Arc::new(move |attempt, runtime| {
+            let result = (|| -> Result<_> {
+                let files = runtime.files();
+                if reason == "log" {
+                    fs::create_dir_all(files.codex_home(&attempt.id)?.join("godot-import.log"))?;
+                }
+                let cwd = files.resolve_workspace(
+                    &attempt.preparation.run.id,
+                    Path::new(&attempt.preparation.workspace),
+                )?;
+                let mut launch = rpc::launch(&rpc_root, &cwd, "godot")?;
+                launch.godot = Some(Import {
+                    executable: executable.clone(),
+                    timeout: Duration::from_secs(5),
+                });
+                Ok(launch)
+            })();
+            result.map_err(|error| error.to_string())
+        });
+        let (_sender, receiver) = mpsc::channel(4);
+        object_attempt_worker::execute(
+            fixture.runtime.clone(),
+            claim,
+            factory,
+            Arc::new(AtomicBool::new(false)),
+            receiver,
+            Arc::new(|| {}),
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        rpc::assert_closed(&root)?;
+
+        let first = attempts(&fixture, "head")?.remove(0);
+        let expected = if reason == "log" {
+            "OBJECT_ATTEMPT_GODOT_LOG_FAILED"
+        } else {
+            "OBJECT_ATTEMPT_GODOT_SPAWN_FAILED"
+        };
+        assert_eq!(first.state, State::Failed, "{reason}: {first:?}");
+        assert!(first
+            .error
+            .as_deref()
+            .is_some_and(|error| error.starts_with(expected)));
+        assert_eq!(first.turn_id.as_deref(), Some("turn"));
+        let output = first.output.as_ref().context("missing model checkpoint")?;
+        assert_eq!(
+            &fixture
+                .runtime
+                .files()
+                .capture(&workspace(&fixture, &first)?)?,
+            output
+        );
+        let blob = fixture
+            .runtime
+            .files()
+            .blob(output.get("result.txt").context("missing model output")?)?;
+        assert_eq!(fs::read_to_string(blob)?, "fine output");
+
+        let verification = recovery::verify(
+            &fixture.runtime,
+            &verify_request(&fixture, "verify-godot-failure")?,
+            false,
+        )?;
+        assert_eq!(
+            verification.result.unwrap().writer_status,
+            WriterStatus::StopRecorded
+        );
+        let view = recovery::get(&fixture.runtime, "project-1", "head")?.unwrap();
+        assert!(view.can_resume);
+        let request = resume::Request {
+            project_id: "project-1".into(),
+            request_id: "retry-godot-failure".into(),
+            target: view.target,
+            verification_request_id: "verify-godot-failure".into(),
+            advance: None,
+            rework: None,
+        };
+        let (_, lease) = resume::execute(&fixture.runtime, &request, &AtomicBool::new(false))?;
+        let lease = lease.context("missing retry lease")?;
+        assert_ne!(lease.record().id, first.id);
+        assert_eq!(&lease.record().input, output);
+        assert_eq!(lease.record().fine.prompt, first.fine.prompt);
+        assert_eq!(lease.record().fine.acceptance, first.fine.acceptance);
+        assert!(lease.record().thread_id.is_none());
+        assert!(lease.record().turn_id.is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires BEAVER_TEST_GODOT_EXE pointing to a native Godot editor"]
 async fn worker_imports_real_godot_project_before_freezing_checkpoint() -> Result<()> {
     let executable =

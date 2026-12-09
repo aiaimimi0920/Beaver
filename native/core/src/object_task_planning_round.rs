@@ -1,6 +1,6 @@
 //! Durable callbacks accept only the currently owned round, never a late model response.
 use crate::{
-    object_task_planning::{Decision, RoundKey, Status},
+    object_task_planning::{brief, Decision, RoundKey, Status},
     object_task_planning_store as repository,
     object_task_types::{AssumptionSource, PlanAssumption, PlanProposal},
     project_runtime::ProjectRuntime,
@@ -153,6 +153,11 @@ pub fn propose(runtime: &ProjectRuntime, key: &RoundKey, mut proposal: PlanPropo
                 }
             }));
         crate::object_task_types::validate_plan(&proposal, false)?;
+        brief::attach(
+            &mut proposal,
+            &record.session.input,
+            &record.session.decisions,
+        )?;
         let plan = repository::merged(&record, &proposal);
         crate::object_task_types::validate_plan(&plan, false)?;
         let conflict = repository::scope(db, &record.session.input).err();

@@ -9,6 +9,9 @@ use crate::{
 use anyhow::{ensure, Result};
 use serde_json::json;
 
+#[path = "object_task_planning_brief.rs"]
+pub(crate) mod brief;
+
 pub use crate::object_task_planning_types::{
     AnswerRequest, Decision, RoundKey, Session, SessionRequest, StartRequest, Status, Transition,
 };
@@ -56,6 +59,7 @@ pub fn start(runtime: &ProjectRuntime, input: &StartRequest) -> Result<Transitio
                 launch: false,
             });
         }
+        brief::owner_text(input, &[])?;
         if let Some(previous) = repository::current(db, &input.project_id, &input.draft_id)? {
             ensure!(
                 !matches!(
@@ -142,6 +146,7 @@ pub fn answer(runtime: &ProjectRuntime, input: &AnswerRequest) -> Result<Transit
                 source: crate::object_task_types::AssumptionSource::User,
             });
         }
+        brief::owner_text(&record.session.input, &record.session.decisions)?;
         record.session.status = Status::Running;
         record.session.round += 1;
         record.session.round_id = uuid::Uuid::new_v4().to_string();
@@ -245,3 +250,7 @@ pub fn recover(store: &mut crate::store::Store) -> Result<()> {
 #[cfg(test)]
 #[path = "object_task_planning_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "object_task_planning_brief_tests.rs"]
+mod brief_tests;

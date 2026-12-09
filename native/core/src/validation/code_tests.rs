@@ -1,4 +1,5 @@
-use super::code::{directories, parse_report};
+use super::code::{directories, parse_report, read_report};
+use crate::process::Output;
 use serde_json::json;
 
 fn report(case: &str) -> String {
@@ -41,6 +42,34 @@ fn report_must_be_complete_and_counts_must_match() {
     );
     assert_eq!(parse_report(&xml).unwrap()[0].message, "expected 2 < 3");
     assert!(parse_report(&(xml.clone() + &xml)).is_err());
+}
+
+#[test]
+fn missing_gut_report_preserves_the_engine_diagnostic_without_green() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("gut.xml");
+    let output = Output {
+        code: 0,
+        text: "SCRIPT ERROR: Parse Error: bad token\n  at: GDScript::reload (res://tests/test_input.gd:9)"
+            .into(),
+    };
+    let error = read_report(&path, &output).unwrap_err().to_string();
+    assert!(error.contains("res://tests/test_input.gd:9"), "{error}");
+    assert!(error.contains("GUT did not produce a complete report"));
+
+    std::fs::write(&path, "<testsuites tests=\"0\"/>")?;
+    let error = read_report(&path, &output).unwrap_err().to_string();
+    assert!(error.contains("res://tests/test_input.gd:9"), "{error}");
+    assert!(error.contains("GUT report is empty, truncated or inconsistent"));
+
+    // A readable report is still available for review; execute checks engine
+    // output independently of its test counts before setting the verdict.
+    std::fs::write(
+        &path,
+        report("<testcase status=\"fail\"><failure message=\"wrong score\"/></testcase>"),
+    )?;
+    assert_eq!(read_report(&path, &output)?[0].message, "wrong score");
+    Ok(())
 }
 
 #[test]

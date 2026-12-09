@@ -6,7 +6,7 @@ use crate::{
     project_runtime::ProjectRuntime,
 };
 use anyhow::{ensure, Context, Result};
-use std::fs;
+use std::{collections::BTreeSet, fs};
 
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -22,6 +22,35 @@ fn blob_bytes(runtime: &ProjectRuntime, hash: &str, remaining: u64) -> Result<u6
         "OBJECT_PUBLICATION_BLOB_CHANGED"
     );
     Ok(metadata.len())
+}
+
+/// A checked candidate depends on the exact frozen input it was made from.
+/// The materializer already verifies its own before/after blobs; cover the
+/// additional input blobs (often overwritten output from the previous fine).
+pub(super) fn verify_retained_input(
+    runtime: &ProjectRuntime,
+    source: &Source,
+    preview: &Preview,
+) -> Result<()> {
+    let attempt = source
+        .records
+        .attempt
+        .as_ref()
+        .context("OBJECT_ATTEMPT_NOT_FOUND")?;
+    let mut covered_hashes: BTreeSet<&str> = preview
+        .paths
+        .iter()
+        .flat_map(|change| [change.before.as_deref(), change.after.as_deref()])
+        .flatten()
+        .collect();
+    for (path, hash) in &attempt.input {
+        if covered_hashes.insert(hash.as_str()) {
+            blob_bytes(runtime, hash, MAX_BYTES).with_context(|| {
+                format!("OBJECT_PUBLICATION_INPUT_CHECKPOINT_UNAVAILABLE: {path}")
+            })?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn freeze(

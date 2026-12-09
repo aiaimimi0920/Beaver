@@ -165,10 +165,12 @@ struct Stored {
 
 pub fn preview(runtime: &ProjectRuntime, request: &ReviewTarget) -> Result<Preview> {
     prepare::validate_target(runtime, request)?;
-    transact(runtime, |db| {
+    let (source, _, preview) = transact(runtime, |db| {
         storage::require_task_idle(db, &request.project_id, &request.target.task_id)?;
-        Ok(prepare::load(runtime, db, request)?.2)
-    })
+        prepare::load(runtime, db, request)
+    })?;
+    files::verify_retained_input(runtime, &source, &preview)?;
+    Ok(preview)
 }
 
 pub fn list(runtime: &ProjectRuntime, project: &str, task: &str) -> Result<Vec<Operation>> {
@@ -195,6 +197,7 @@ pub(crate) fn execute_with(
         .try_lock()
         .map_err(|_| anyhow::anyhow!("OBJECT_PUBLICATION_BUSY"))?;
     let saved = transact(runtime, |db| storage::replay(db, request))?;
+    let retrying = saved.is_some();
     let mut saved = match saved {
         Some(saved) => saved,
         None => {
@@ -202,6 +205,7 @@ pub(crate) fn execute_with(
                 transact(runtime, |db| prepare::load(runtime, db, &request.review()))?;
             prepare::approve(request, &preview)?;
             transact(runtime, |db| relocation::validate(db, request, &preview))?;
+            files::verify_retained_input(runtime, &source, &preview)?;
             let manifest = files::freeze(runtime, &source, &preview)?;
             let saved = Stored {
                 operation: Operation {
@@ -232,10 +236,18 @@ pub(crate) fn execute_with(
     let result = (|| {
         checkpoint("prepared")?;
         transact(runtime, |db| storage::validate_current(runtime, db, &saved))?;
+        if retrying {
+            files::verify_retained_input(runtime, &saved.source, &saved.operation.preview)?;
+        }
         files::apply(runtime, &mut saved, &checkpoint)?;
         checkpoint("beforeCommit")?;
+        // Hash outside the store lock, but report a more specific feedback/source
+        // validation failure first when both gates refer to the same evidence.
+        let retained_input =
+            files::verify_retained_input(runtime, &saved.source, &saved.operation.preview);
         transact(runtime, |db| {
             storage::validate_current(runtime, db, &saved)?;
+            retained_input?;
             files::verify_applied(runtime, &saved)?;
             commit::commit(runtime, db, saved.clone())
         })

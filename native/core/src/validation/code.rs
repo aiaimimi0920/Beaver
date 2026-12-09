@@ -1,9 +1,12 @@
 use super::{
-    model::{CodeReport, Run},
+    model::{CodeCase, CodeReport, Run},
     sandbox::{check_output, engine_path, Sandbox},
     GUT_VERSION,
 };
-use crate::files::{safe_path, Files};
+use crate::{
+    files::{safe_path, Files},
+    process::Output,
+};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{fs, path::Path, sync::atomic::AtomicBool};
@@ -40,6 +43,18 @@ pub fn directories(config: &Value, exists: impl Fn(&str) -> bool) -> Result<Vec<
         "尚未建立代码验收：请在 tests/ 添加有意义的 GUT test_*.gd 用例"
     );
     Ok(dirs)
+}
+
+pub(super) fn read_report(report: &Path, output: &Output) -> Result<Vec<CodeCase>> {
+    fs::read_to_string(report)
+        .context("GUT did not produce a complete report")
+        .and_then(|xml| parse_report(&xml))
+        .or_else(|report_error| {
+            if let Err(engine_error) = check_output(output) {
+                bail!("{engine_error}; {report_error}");
+            }
+            Err(report_error)
+        })
 }
 
 pub fn execute(
@@ -95,9 +110,7 @@ pub fn execute(
     )?;
     fs::write(sandbox.output.join("gut.log"), &output.text)?;
     run.log.push_str(&output.text);
-    let cases = parse_report(
-        &fs::read_to_string(&report).context("GUT did not produce a complete report")?,
-    )?;
+    let cases = read_report(&report, &output)?;
     let passed = cases
         .iter()
         .filter(|c| c.status == "pass" && c.assertions > 0)

@@ -14,6 +14,8 @@ use std::{
     time::Duration,
 };
 
+mod godot_diagnostics;
+
 const GUT: &[u8] = include_bytes!("../../../../resources/validation/gut-9.4.0.zip");
 const HASH: &str = "c54428c250f55a2945282ce462f1aecffac0133a7af2c459ac2ed286ddd0b83e";
 
@@ -153,20 +155,8 @@ impl Sandbox {
 }
 
 pub fn check_output(output: &process::Output) -> Result<()> {
-    if output.code != 0 || output.text.contains("SCRIPT ERROR") || output.text.contains("ERROR:") {
-        bail!(
-            "Godot failed (exit {}): {}",
-            output.code,
-            output
-                .text
-                .chars()
-                .rev()
-                .take(6000)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect::<String>()
-        );
+    if let Some(detail) = godot_diagnostics::failure_detail(output.code, &output.text) {
+        bail!("Godot failed (exit {}): {detail}", output.code);
     }
     Ok(())
 }

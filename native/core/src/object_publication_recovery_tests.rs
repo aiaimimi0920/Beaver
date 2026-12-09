@@ -3,7 +3,7 @@ use crate::{
     object_catalog_test_fixture::Fixture, object_run_preparation, object_tasks,
     project_storage::ProjectStore,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::fs;
 
 #[test]
@@ -47,6 +47,74 @@ fn publication_reopens_each_file_boundary_and_commits_once() -> Result<()> {
         );
         assert_eq!(fs::read_to_string(temp.path().join("a.txt"))?, "first");
         assert_eq!(fs::read_to_string(temp.path().join("z.txt"))?, "last");
+    }
+    Ok(())
+}
+
+#[test]
+fn publication_requires_retained_input_checkpoint_after_review_and_on_retry() -> Result<()> {
+    const ISSUE: &str = "OBJECT_PUBLICATION_INPUT_CHECKPOINT_UNAVAILABLE: hero.gd";
+    for boundary in ["after-review", "pending-retry", "before-commit"] {
+        let f = fixture()?;
+        let request = ready(&f)?;
+        let attempt = attempts(&f, "head")?
+            .into_iter()
+            .find(|value| value.id == request.target.attempt_id)
+            .context("final attempt missing")?;
+        let input = attempt
+            .input
+            .get("hero.gd")
+            .context("prior fine output missing")?;
+        assert_ne!(attempt.output.as_ref().unwrap().get("hero.gd"), Some(input));
+        let blob = f.runtime.files().blob(input)?;
+        let bytes = fs::read(&blob)?;
+        let object = f.object("hero")?;
+
+        if boundary == "before-commit" {
+            let pending = publication::execute_with(&f.runtime, &request, |step| {
+                if step == "beforeCommit" {
+                    fs::remove_file(&blob)?;
+                }
+                Ok(())
+            })?;
+            assert_eq!(pending.state, State::Applying);
+            assert!(pending.error.unwrap_or_default().contains(ISSUE));
+        } else {
+            if boundary == "pending-retry" {
+                assert_eq!(fail_at(&f, &request, "prepared")?.state, State::Applying);
+            }
+            fs::remove_file(&blob)?;
+        }
+
+        if boundary == "after-review" {
+            assert!(publication::preview(&f.runtime, &review(&request))
+                .unwrap_err()
+                .to_string()
+                .contains(ISSUE));
+            assert!(publication::publish(&f.runtime, &request)
+                .unwrap_err()
+                .to_string()
+                .contains(ISSUE));
+            assert_eq!(f.count("object_publication")?, 0);
+        } else {
+            let pending = publication::publish(&f.runtime, &request)?;
+            assert_eq!(pending.state, State::Applying);
+            assert!(pending.error.unwrap_or_default().contains(ISSUE));
+            assert_eq!(f.count("object_publication")?, 1);
+        }
+        assert_eq!(f.object("hero")?, object);
+        assert_eq!(task_record(&f, "head")?.status, "awaitingAcceptance");
+        assert_eq!(
+            f.temp.path().join("hero.gd").exists(),
+            boundary == "before-commit"
+        );
+
+        fs::write(&blob, bytes)?;
+        let published = publication::publish(&f.runtime, &request)?;
+        assert_eq!(published.state, State::Published);
+        fs::remove_file(&blob)?;
+        // A historical receipt remains readable. Only pending acceptance requires fresh bytes.
+        assert_eq!(publication::publish(&f.runtime, &request)?, published);
     }
     Ok(())
 }

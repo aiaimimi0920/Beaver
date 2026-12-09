@@ -12,12 +12,17 @@ fn publication_png_pending_source_damage_reopens_retries_original_request_or_abo
                 .files()
                 .blob(&source.image.as_ref().unwrap().sha256)?;
             let bytes = std::fs::read(&blob)?;
+            let writes = std::cell::Cell::new(0);
             let op = publication::execute_with(&f.runtime, &publish, |step| {
+                if step.starts_with("applied:") {
+                    writes.set(writes.get() + 1);
+                }
                 if step == checkpoint {
                     std::fs::write(&blob, b"damaged after preparation")?;
                 }
                 Ok(())
             })?;
+            assert_eq!(writes.get() > 0, checkpoint == "beforeCommit");
             assert_eq!(op.state, State::Applying);
             assert!(op
                 .error
@@ -30,10 +35,12 @@ fn publication_png_pending_source_damage_reopens_retries_original_request_or_abo
             let f = reopen(f)?;
             let pending = publication::list(&f.runtime, "project-1", &publish.target.task_id)?;
             assert_eq!(pending, vec![op]);
-            assert_eq!(
-                publication::publish(&f.runtime, &publish)?.state,
-                State::Applying
-            );
+            let retry = publication::publish(&f.runtime, &publish)?;
+            assert_eq!(retry.state, State::Applying);
+            assert!(retry
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("OBJECT_PUBLICATION_FEEDBACK_EVIDENCE")));
             let mut changed = publish.clone();
             mapping(&mut changed).regions[1] = relocation::Region::Absent {
                 source_region: 1,

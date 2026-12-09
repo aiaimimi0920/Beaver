@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::{
+    fmt::Display,
     fs,
     path::{Path, PathBuf},
     process::Stdio,
@@ -58,7 +59,9 @@ pub(crate) async fn run(
         .args(["--headless", "--editor", "--import", "--quit", "--path"])
         .arg(cwd)
         .current_dir(cwd);
-    fs::create_dir_all(home).map_err(|error| error.to_string())?;
+    if let Err(error) = fs::create_dir_all(home) {
+        return Ok(not_started("OBJECT_ATTEMPT_GODOT_HOME_FAILED", error));
+    }
     execute(command, home, import.timeout, cancelled, controls).await
 }
 
@@ -73,17 +76,36 @@ pub(crate) async fn execute(
         return Ok(interrupted());
     }
     let log_path = home.join("godot-import.log");
-    let log = fs::File::create(&log_path).map_err(|error| error.to_string())?;
+    let (stdout, stderr) =
+        match fs::File::create(&log_path).and_then(|log| Ok((log.try_clone()?, log))) {
+            Ok(logs) => logs,
+            Err(error) => return Ok(not_started("OBJECT_ATTEMPT_GODOT_LOG_FAILED", error)),
+        };
     command
         .stdin(Stdio::null())
-        .stderr(log.try_clone().map_err(|error| error.to_string())?)
-        .stdout(log)
+        .stderr(stderr)
+        .stdout(stdout)
         .kill_on_drop(true);
-    let tree = ProcessTree::new()?;
+    let tree = match ProcessTree::new() {
+        Ok(tree) => tree,
+        Err(error) => {
+            return Ok(not_started(
+                "OBJECT_ATTEMPT_GODOT_CONTAINMENT_FAILED",
+                error,
+            ))
+        }
+    };
     tree.configure(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|_| "OBJECT_ATTEMPT_GODOT_SPAWN_FAILED")?;
+    if cancelled.load(Ordering::SeqCst) {
+        return Ok(interrupted());
+    }
+    // The Windows child starts suspended, with no RPC pipes to register.
+    // Nothing has run before attach starts; from attach onward, an error
+    // must keep the original ownership rather than certify a stop.
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return Ok(not_started("OBJECT_ATTEMPT_GODOT_SPAWN_FAILED", error)),
+    };
     tree.attach(&child)?;
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
@@ -129,4 +151,10 @@ fn failed(code: &str, log: &Path) -> (State, Option<String>) {
         State::Failed,
         Some(format!("{code}; log: {}", log.display())),
     )
+}
+
+// The model tree was already joined by the caller; no importer was started.
+// The ordinary failure path can now freeze the actual available workspace.
+fn not_started(code: &str, error: impl Display) -> (State, Option<String>) {
+    (State::Failed, Some(format!("{code}: {error}")))
 }
