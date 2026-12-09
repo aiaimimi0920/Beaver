@@ -13,11 +13,21 @@ import {
 } from "./model-preview-paint";
 
 import { ModelPreviewAnimation } from "./model-preview-animation";
+import { applyObjDiffuse } from "./model-preview-obj";
 
 type Playback = {
   url: string;
   fit: boolean;
   driver: ModelPreviewAnimation;
+  repaint: () => void;
+};
+
+type ObjPreview = {
+  url: string;
+  fit: boolean;
+  model: THREE.Group;
+  libraries: unknown;
+  current: () => boolean;
   repaint: () => void;
 };
 
@@ -30,20 +40,24 @@ type DefaultFrame = {
 export function ModelPreview({
   url,
   fit = false,
+  readObjMtl,
 }: {
   url: string;
   fit?: boolean;
+  readObjMtl?: (libraries: unknown) => Promise<string | undefined>;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
   const [loadedModel, setLoadedModel] = useState(false);
   const [playback, setPlayback] = useState<Playback>();
+  const [objPreview, setObjPreview] = useState<ObjPreview>();
   useEffect(() => {
     const host = ref.current!;
     let dead = false;
     let model: THREE.Object3D | undefined;
     let animation: ModelPreviewAnimation | undefined;
     setPlayback(undefined);
+    setObjPreview(undefined);
     setError("");
     setLoadedModel(false);
     let renderer: THREE.WebGLRenderer;
@@ -204,9 +218,26 @@ export function ModelPreview({
     const failed = (e: unknown) => {
       if (!dead) setError(String(e));
     };
-    if (new URL(url).pathname.toLowerCase().endsWith(".obj"))
-      new OBJLoader().load(url, loaded, undefined, failed);
-    else
+    if (new URL(url).pathname.toLowerCase().endsWith(".obj")) {
+      new OBJLoader().load(
+        url,
+        (group) => {
+          loaded(group);
+          if (!dead && "materialLibraries" in group) {
+            setObjPreview({
+              url,
+              fit,
+              model: group,
+              libraries: group.materialLibraries,
+              current: () => !dead && model === group,
+              repaint: paint.request,
+            });
+          }
+        },
+        undefined,
+        failed,
+      );
+    } else
       new GLTFLoader().load(
         url,
         (g) => loaded(g.scene, g.animations),
@@ -235,6 +266,34 @@ export function ModelPreview({
       renderer.domElement.remove();
     };
   }, [url, fit]);
+
+  useEffect(() => {
+    if (
+      !objPreview ||
+      objPreview.url !== url ||
+      objPreview.fit !== fit ||
+      !readObjMtl
+    )
+      return;
+    let live = true;
+    let restore: (() => void) | undefined;
+    void readObjMtl(objPreview.libraries)
+      .then((text) => {
+        if (!live || !objPreview.current() || typeof text !== "string") return;
+        restore = applyObjDiffuse(objPreview.model, text);
+        if (restore) objPreview.repaint();
+      })
+      .catch(() => {
+        // Material is optional; rejection never hides the loaded geometry.
+      });
+    return () => {
+      live = false;
+      if (restore && objPreview.current()) {
+        restore();
+        objPreview.repaint();
+      }
+    };
+  }, [url, fit, objPreview, readObjMtl]);
   return (
     <>
       <div

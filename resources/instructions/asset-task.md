@@ -17,8 +17,16 @@ For example, the initial state has revision=0. An accepted update increments it;
 use the returned revision next time. On a revision conflict, read state again and
 reconcile the plan before retrying. Do not omit revision or blindly reuse an old one.
 
-At safe serial boundaries between Blender commands, poll feedback. A notice only
-means feedback is pending; poll returns its actual reference image as image input.
+At safe serial boundaries between Blender commands, call beaver_asset_task with
+operation="poll" and feedbackOnly=true when you only need to know whether an
+eligible feedback packet is ready. If feedbackAvailable=false, there is no
+eligible packet in the current round; deferredCount is not authorization to
+process deferred feedback. This short reply is not the current stage plan or
+work history. Call state for the complete view, including before acting on a
+new revision seen only in the short reply. Poll without feedbackOnly still
+returns the full view when there is no eligible packet. A notice only means
+feedback is pending; when eligible, either poll form returns the unchanged
+actual reference image as image input.
 Inspect the image, its camera, annotations and local geometric hit. A hit identifies
 geometry, not a semantic body part. Historical hits must not be used as current
 topology after a scene change. Re-inspect the current scene and clarify ambiguous

@@ -117,6 +117,8 @@ async fn asset_agent_poll_reserves_once_and_retries_the_same_verified_png() -> R
 
     let (_temp, context, mut params) = fixture()?;
     params["arguments"]["operation"] = json!("poll");
+    let mut feedback_only = params.clone();
+    feedback_only["arguments"]["feedbackOnly"] = json!(true);
     let mut png = Vec::new();
     PngEncoder::new(&mut png).write_image(
         &[128_u8, 48, 64, 255].repeat(16 * 12),
@@ -165,6 +167,15 @@ async fn asset_agent_poll_reserves_once_and_retries_the_same_verified_png() -> R
         context.call(&params).await.err().unwrap().to_string(),
         "Reference image integrity check failed"
     );
+    assert_eq!(
+        context
+            .call(&feedback_only)
+            .await
+            .err()
+            .unwrap()
+            .to_string(),
+        "Reference image integrity check failed"
+    );
     let saved = read()?;
     assert_eq!(saved.feedback[0].status, "delivering");
     assert_eq!(saved.feedback[0].history.len(), 1);
@@ -172,7 +183,7 @@ async fn asset_agent_poll_reserves_once_and_retries_the_same_verified_png() -> R
 
     fs::write(&image_path, &png)?;
     let first = context.call(&params).await?;
-    let repeated = context.call(&params).await?;
+    let repeated = context.call(&feedback_only).await?;
     assert_eq!(first.delivered.as_deref(), Some("first"));
     assert_eq!(repeated.delivered, first.delivered);
     assert_eq!(
@@ -193,6 +204,26 @@ async fn asset_agent_poll_reserves_once_and_retries_the_same_verified_png() -> R
     assert_eq!(settled.feedback[0].history.len(), 2);
     assert_eq!(settled.feedback[1].status, "received");
     assert!(settled.feedback[1].history.is_empty());
+
+    // Once the current item is settled, deferred feedback is not eligible.
+    // Opting into the short view must not expose its description or image.
+    {
+        let db = context.store.lock().unwrap();
+        let mut state = asset_task::get(&db, "asset")?;
+        state.feedback[0].status = "completed".into();
+        asset_task::save(&db, &state)?;
+    }
+    let summary = context.call(&feedback_only).await?;
+    assert!(summary.delivered.is_none());
+    let summary: Value = serde_json::from_str(model_response_text(&summary))?;
+    assert_eq!(summary["feedbackAvailable"], false);
+    assert_eq!(summary["deferredCount"], 1);
+    assert_eq!(summary["terminalFeedbackCount"], 1);
+    assert!(summary.get("currentFeedback").is_none());
+    let full: Value = serde_json::from_str(model_response_text(&context.call(&params).await?))?;
+    assert_eq!(full["deferredCount"], 1);
+    assert_eq!(full["currentFeedback"], Value::Null);
+    assert_eq!(full["completedFeedback"][0]["id"], "first");
     Ok(())
 }
 
@@ -200,6 +231,7 @@ async fn asset_agent_poll_reserves_once_and_retries_the_same_verified_png() -> R
 async fn asset_agent_poll_observes_stale_and_corrupt_rows_without_writing() -> Result<()> {
     let (temp, context, mut poll) = fixture()?;
     poll["arguments"]["operation"] = json!("poll");
+    poll["arguments"]["feedbackOnly"] = json!(true);
     let peer = rusqlite::Connection::open(temp.path().join("beaver.sqlite"))?;
     let stored = |kind: &str| {
         peer.query_row(
@@ -253,5 +285,67 @@ async fn asset_agent_poll_observes_stale_and_corrupt_rows_without_writing() -> R
     );
     assert_eq!(stored("asset-task")?, invalid);
     assert!(context.store.lock().unwrap().events("asset")?.is_empty());
+    Ok(())
+}
+
+fn model_response_text(reply: &Reply) -> &str {
+    reply.value["contentItems"][0]["text"].as_str().unwrap()
+}
+
+#[tokio::test]
+async fn asset_agent_feedback_only_poll_keeps_full_history_available() -> Result<()> {
+    let (_temp, context, state_request) = fixture()?;
+    let history = {
+        let db = context.store.lock().unwrap();
+        let mut state = asset_task::get(&db, "asset")?;
+        for index in 0..12 {
+            state.work.attempts.push(serde_json::from_value(json!({
+                "id":format!("previous-{index}"),"subtaskId":"previous-unit","stageId":"stage",
+                "definition":{
+                    "title":"Review eye contour",
+                    "goal":"冻结现有骨骼和角色轮廓，只精修左眼。Use the exact current topology. ".repeat(35),
+                    "acceptance":"Verify the annotated side and preserve the original materials. ".repeat(20)
+                },
+                "status":"completed","threadId":"previous-thread","turnId":"previous-turn",
+                "sessionId":"session","checkpoint":null,"endCheckpoint":null,"assetRevision":index,
+                "inputCandidates":[],"inputFiles":[],"inputs":{"object":"hero"},
+                "outputs":{"result":"reviewed"},"tools":[],"summary":"Preserved all checked constraints.",
+                "recoveryNote":"","startedAt":"2026-12-01T00:00:00Z","endedAt":"2026-12-01T00:00:01Z"
+            }))?);
+        }
+        state.revision = 37;
+        asset_task::save(&db, &state)?;
+        serde_json::to_value(&state)?
+    };
+    let full = context.call(&state_request).await?;
+    let mut poll = state_request;
+    poll["arguments"]["operation"] = json!("poll");
+    assert_eq!(context.call(&poll).await?.value, full.value);
+    poll["arguments"]["feedbackOnly"] = json!(false);
+    assert_eq!(context.call(&poll).await?.value, full.value);
+    poll["arguments"]["feedbackOnly"] = json!(true);
+    let compact = context.call(&poll).await?;
+    assert!(compact.delivered.is_none());
+    assert_eq!(
+        serde_json::from_str::<Value>(model_response_text(&compact))?,
+        json!({
+            "taskId":"asset","round":1,"phase":"producing","revision":37,"feedbackAvailable":false,
+            "deferredCount":0,"terminalFeedbackCount":0
+        })
+    );
+    assert!(model_response_text(&full).len() > 32 * 1024);
+    assert!(model_response_text(&compact).len() < 256);
+    let stored = context
+        .store
+        .lock()
+        .unwrap()
+        .get::<Value>("asset-task", "asset")?;
+    assert_eq!(stored, Some(history));
+    let schema = asset_tool::definition();
+    assert_eq!(
+        schema["inputSchema"]["properties"]["feedbackOnly"]["type"],
+        "boolean"
+    );
+    assert_eq!(schema["inputSchema"]["required"], json!(["operation"]));
     Ok(())
 }

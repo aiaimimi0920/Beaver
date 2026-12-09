@@ -5,6 +5,11 @@ var spec: Dictionary
 var record: Dictionary
 var last_record_committed := false
 
+const MAX_REPEAT_WIDTH := 960
+const MAX_REPEAT_HEIGHT := 540
+const MAX_RETAINED_PNG_BYTES := 1024 * 1024
+var sample_png := SamplePng.new()
+
 
 func _init(node: Node, config: Dictionary, result: Dictionary) -> void:
 	owner_node = node
@@ -92,6 +97,84 @@ static func window_content(window: Window, texture_size: Vector2i) -> Rect2i:
 	)
 
 
+class SamplePng:
+	var step_id := ""
+	var previous_size := Vector2i.ZERO
+	var previous_pixels := PackedByteArray()
+	var png := PackedByteArray()
+	var disabled := false
+
+	func reset() -> void:
+		step_id = ""
+		previous_size = Vector2i.ZERO
+		previous_pixels = PackedByteArray()
+		png = PackedByteArray()
+		disabled = false
+
+	func write(image: Image, path: String, step: String) -> bool:
+		if step_id != step or previous_size != image.get_size():
+			reset()
+			step_id = step
+			previous_size = image.get_size()
+		if disabled:
+			return image.save_png(path) == OK
+		var pixels := image.get_data()
+		if previous_pixels.is_empty() or previous_pixels != pixels:
+			if image.save_png(path) != OK:
+				reset()
+				return false
+			previous_pixels = pixels
+			png = PackedByteArray()
+			return true
+		# The new capture still came from the actual viewport. Only reuse the
+		# encoding after exact RGBA equality, including RGB under zero alpha.
+		if not png.is_empty():
+			if write_bytes(path, png):
+				return true
+			reset()
+			return false
+		var encoded := image.save_png_to_buffer()
+		if encoded.is_empty():
+			disabled = true
+			previous_pixels = PackedByteArray()
+			return image.save_png(path) == OK
+		if not write_bytes(path, encoded):
+			reset()
+			return false
+		if encoded.size() <= MAX_RETAINED_PNG_BYTES:
+			png = encoded
+		else:
+			# Do not retain an oversized encoding; use normal saves for this step.
+			disabled = true
+			previous_pixels = PackedByteArray()
+		return true
+
+	static func write_bytes(path: String, bytes: PackedByteArray) -> bool:
+		var file := FileAccess.open(path, FileAccess.WRITE)
+		if file == null:
+			return false
+		var written := file.store_buffer(bytes)
+		if written:
+			file.flush()
+		var complete := written and file.get_error() == OK
+		file.close()
+		return complete
+
+
+func save_frame_png(image: Image, path: String, step: Dictionary, suffix: String) -> bool:
+	var size := image.get_size()
+	if (
+		spec.video
+		and (suffix.begins_with("sample-") or suffix.begins_with("waiting-"))
+		and size.x <= MAX_REPEAT_WIDTH
+		and size.y <= MAX_REPEAT_HEIGHT
+		and image.get_format() == Image.FORMAT_RGBA8
+		and not image.has_mipmaps()
+	):
+		return sample_png.write(image, path, str(step.id))
+	sample_png.reset()
+	return image.save_png(path) == OK
+
 func capture(step: Dictionary, suffix: String) -> String:
 	last_record_committed = false
 	await RenderingServer.frame_post_draw
@@ -121,7 +204,7 @@ func capture(step: Dictionary, suffix: String) -> String:
 	var output := compose_window(image, content, window.size)
 	var index: int = record.evidence.size()
 	var file := "frame-%05d.png" % index
-	if output.save_png(spec.output + "/" + file) != OK:
+	if not save_frame_png(output, spec.output + "/" + file, step, suffix):
 		record.error = "Cannot save captured frame"
 		return record.error
 	var state := {"scene": "", "step": step.id, "frame": Engine.get_process_frames()}

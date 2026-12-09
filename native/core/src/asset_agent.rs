@@ -110,8 +110,13 @@ impl Context {
                     delivered: Some(feedback.id.clone()),
                 });
             }
+            let value = if input["feedbackOnly"] == true {
+                asset_tool::empty_feedback_poll(&state)
+            } else {
+                asset_tool::projection(&state)
+            };
             return Ok(Reply {
-                value: asset_tool::text_result(asset_tool::projection(&state)),
+                value: asset_tool::text_result(value),
                 delivered: None,
             });
         }

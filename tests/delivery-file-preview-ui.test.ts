@@ -64,6 +64,20 @@ test("supported raster and text still get the original View action", () => {
     assert.match(renderFile(path), /<button>查看<\/button>/, path);
 });
 
+test("named frozen audio offers explicit audition and an independent download", () => {
+  for (const path of [
+    "dialogue/take-01.WAV",
+    "ambience.ogg",
+    "voice/v1.2/read.mp3",
+    "exports/intro.M4A",
+    "master.flac",
+  ]) {
+    const markup = renderFile(path);
+    assert.match(markup, /<button>试听<\/button>/, path);
+    assert.doesNotMatch(markup, /<audio|autoplay/i, path);
+  }
+});
+
 test("extensionless, ambiguous, and unfamiliar historical paths retain the original action", () => {
   for (const path of [
     "assets/README",
@@ -71,6 +85,11 @@ test("extensionless, ambiguous, and unfamiliar historical paths retain the origi
     "assets/.blend",
     "assets\\old.glb",
     "legacy.PLY",
+    "wav",
+    "ambience/.ogg",
+    "ambience\\old.wav",
+    "voice.mp3/recording",
+    "voice.aac",
     "png",
   ])
     assert.match(renderFile(path), /<button>查看<\/button>/, path);

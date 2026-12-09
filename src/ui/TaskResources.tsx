@@ -1,13 +1,20 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { Task } from "../shared/types";
 import { assetUrl, call, type Run } from "./api";
 import { PagedText } from "./PagedText";
 import { PagedEditor } from "./PagedEditor";
 import { ModelPreview } from "./ModelPreview";
+import { listedObjMtl } from "./model-preview-obj";
 import { z } from "zod";
 
 type Resource = { path: string; origin: string; exists: boolean };
 type Document = { path: string; text: string; revision: string };
+type ResourceCatalog = {
+  taskId: string;
+  projectId: string;
+  revision: number;
+  items: Resource[];
+};
 
 export function TaskResources({
   task,
@@ -18,7 +25,8 @@ export function TaskResources({
   run: Run;
   feedback: (path: string) => void;
 }) {
-  const [items, setItems] = useState<Resource[]>([]);
+  const [catalog, setCatalog] = useState<ResourceCatalog>();
+  const items = catalog?.items ?? [];
   const [selected, setSelected] = useState("");
   const [revision, refresh] = useState(0);
   const [text, setText] = useState("");
@@ -40,7 +48,12 @@ export function TaskResources({
     void call<Resource[]>("task.resources", { id: task.id })
       .then((value) => {
         if (!live) return;
-        setItems(value);
+        setCatalog({
+          taskId: task.id,
+          projectId: task.projectId,
+          revision,
+          items: value,
+        });
         setSelected((old) =>
           value.some((item) => item.path === old)
             ? old
@@ -53,7 +66,27 @@ export function TaskResources({
     return () => {
       live = false;
     };
-  }, [task.id, revision]);
+  }, [task.id, task.projectId, revision]);
+  const readObjMtl = useCallback(
+    async (libraries: unknown) => {
+      // The existing preview may still display while another catalogue loads.
+      // That catalogue must never authorize a material read in a different scope.
+      if (
+        catalog?.taskId !== task.id ||
+        catalog.projectId !== task.projectId ||
+        catalog.revision !== revision ||
+        !catalog.items.some((item) => item.exists && item.path === selected)
+      )
+        return;
+      const path = listedObjMtl(
+        selected,
+        libraries,
+        catalog.items.filter((item) => item.exists).map((item) => item.path),
+      );
+      if (path) return call<string>("task.resourceText", { id: task.id, path });
+    },
+    [catalog, revision, selected, task.id, task.projectId],
+  );
   const item = items.find((entry) => entry.path === selected);
   const image = /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(selected);
   const audio = /\.(wav|ogg|mp3|flac|m4a)$/i.test(selected);
@@ -185,7 +218,7 @@ export function TaskResources({
             onError={() => setError("音频预览失败，请刷新或打开工作副本。")}
           />
         ) : /\.(glb|gltf|obj)$/i.test(selected) ? (
-          <ModelPreview url={url} fit />
+          <ModelPreview url={url} fit readObjMtl={readObjMtl} />
         ) : (
           <PagedText
             key={selected}

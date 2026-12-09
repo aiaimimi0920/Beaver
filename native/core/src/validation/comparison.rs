@@ -265,6 +265,10 @@ fn tile_rows(
 }
 
 fn pixel_delta(a: [u8; 4], b: [u8; 4]) -> f64 {
+    // Different captures usually still contain large identical regions.
+    if a == b {
+        return 0.0;
+    }
     if a[3] == 255 && b[3] == 255 {
         // Same per-channel division and accumulation as the original RGB score.
         return a[..3]

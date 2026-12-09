@@ -432,3 +432,53 @@ fn identical_pixel_shortcut_requires_a_provably_unmasked_pixel() {
     assert!(!definitely_unmasked((64, 64), &[[u32::MAX, 0, 1, 1]]));
     assert!(!definitely_unmasked((64, 64), &[[63, 0, 2, 1]]));
 }
+
+#[test]
+fn sparse_rgba_changes_keep_exact_authenticated_scores_and_mask_counts() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    let mut flow = fixture.flow()?;
+    flow.definition.config.masks = vec![
+        [0, 0, 16, 16],
+        [8, 8, 16, 16],
+        [16, 0, 8, 11],
+        [24, 17, 8, 7],
+    ];
+    flow.definition.config.threshold = 1.0;
+    let mut initial = fixture.visual(&flow)?;
+    let old_path = evidence_file(&fixture, &initial, &initial.evidence[0])?;
+    let mut region = RgbaImage::from_pixel(64, 64, image::Rgba([32, 64, 96, 255]));
+    region.put_pixel(31, 32, image::Rgba([1, 77, 23, 147]));
+    region.put_pixel(62, 63, image::Rgba([1, 77, 23, 0]));
+    region.put_pixel(63, 63, image::Rgba([0, 0, 0, 255]));
+    region.save(&old_path)?;
+    initial.evidence[0].sha256 = crate::files::file_hash(&old_path)?.unwrap();
+    fixture.save(&initial)?;
+    let baseline = approve(&mut fixture, &initial)?;
+
+    let mut current = fixture.visual(&flow)?;
+    let new_path = evidence_file(&fixture, &current, &current.evidence[0])?;
+    region.put_pixel(0, 0, image::Rgba([255, 255, 255, 255])); // masked
+    region.put_pixel(62, 63, image::Rgba([255, 255, 255, 0])); // hidden RGB
+    region.put_pixel(63, 63, image::Rgba([0, 0, 0, 128])); // visible difference
+    region.save(&new_path)?;
+    current.evidence[0].sha256 = crate::files::file_hash(&new_path)?.unwrap();
+    assert_ne!(current.evidence[0].sha256, baseline.1.evidence[0].sha256);
+    compare_with(&fixture.files, &mut current, Some(&baseline))?;
+    let finding = &current.judgments[0]["findings"][0];
+    let alpha_delta = 127.0f64 / 255.0;
+    // 568 unique masked pixels, including the overlap of the first three
+    // masks. The one changed visible pixel is in a fully unmasked bottom tile.
+    let score = 1.0 - alpha_delta / 3528.0;
+    let worst_tile = 1.0 - alpha_delta / 256.0;
+    assert_eq!(
+        finding["score"].as_f64().unwrap().to_bits(),
+        score.to_bits()
+    );
+    assert_eq!(
+        finding["worstTile"].as_f64().unwrap().to_bits(),
+        worst_tile.to_bits()
+    );
+    assert_eq!(finding["passed"], false);
+    assert_eq!(current.verdict, "needsReview");
+    Ok(())
+}

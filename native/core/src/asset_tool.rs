@@ -14,6 +14,7 @@ pub fn definition() -> Value {
             "type":"object","additionalProperties":false,"required":["operation"],
             "properties":{
                 "operation":{"type":"string","enum":["state","stages","poll","checkpoint","finishRound","acknowledge","deciding","execute","check","complete","verifyApplied","verifyNotApplied","fail","retryFailed"]},
+                "feedbackOnly":{"type":"boolean","description":"Optional for poll. When true, an empty poll returns feedback availability and revision without the work history. Eligible image replies are unchanged; use state for the complete current view."},
                 "revision":{"type":"integer","minimum":0,"description":"Required for operation stages. Copy the current revision from state or the latest successful response; each stages update increments it."},
                 "stages":{"type":"array","maxItems":100,"description":"For operation stages, submit the full stage plan together with its current top-level revision.","items":{
                     "type":"object","additionalProperties":false,
@@ -41,8 +42,25 @@ pub fn projection(state: &State) -> Value {
         "stages":state.stages,"checkpoint":state.checkpoint,"recovery":state.recovery,
         "delivery":state.delivery,"work":state.work,
         "currentFeedback":asset_task::eligible(state),
-        "deferredCount":state.feedback.iter().filter(|f| !f.terminal() && f.round > state.round).count(),
+        "deferredCount":deferred_feedback_count(state),
         "completedFeedback":state.feedback.iter().filter(|f| f.terminal()).map(|f| json!({"id":f.id,"status":f.status})).collect::<Vec<_>>()
+    })
+}
+
+fn deferred_feedback_count(state: &State) -> usize {
+    state
+        .feedback
+        .iter()
+        .filter(|f| !f.terminal() && f.round > state.round)
+        .count()
+}
+
+pub(crate) fn empty_feedback_poll(state: &State) -> Value {
+    json!({
+        "feedbackAvailable":false, "taskId":state.task_id, "round":state.round,
+        "phase":state.phase, "revision":state.revision,
+        "deferredCount":deferred_feedback_count(state),
+        "terminalFeedbackCount":state.feedback.iter().filter(|f| f.terminal()).count()
     })
 }
 

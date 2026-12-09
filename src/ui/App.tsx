@@ -13,6 +13,7 @@ import { Icon } from "./Icon";
 import { useNotify } from "./Notifications";
 import { errorMessage } from "./notification-state";
 import { FeaturesView } from "./FeaturesView";
+import { FeatureAddSession } from "./feature-add-session";
 import { CreateProjectDialog } from "./CreateProjectDialog";
 import { ProjectRegistrationDialog } from "./ProjectRegistrationDialog";
 import { MigrationDialog } from "./MigrationDialog";
@@ -46,6 +47,7 @@ export function App() {
   const [registration, setRegistration] = useState<Project>();
   const [migration, setMigration] = useState(false);
   const [blueprintDrafts] = useState(() => new BlueprintDraftWorkspace());
+  const [featureAdds] = useState(() => new FeatureAddSession());
   const [overviewDrafts, setOverviewDrafts] = useState<
     Record<string, OverviewDraft>
   >({});
@@ -333,6 +335,7 @@ export function App() {
               features={state.features}
               project={project}
               drafts={blueprintDrafts}
+              additions={featureAdds}
               run={run}
               queued={() => setPage("tasks")}
             />
