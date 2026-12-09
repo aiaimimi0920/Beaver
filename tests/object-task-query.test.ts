@@ -102,3 +102,56 @@ test("object task query exposes failures and can refresh to a real empty result"
     },
   });
 });
+
+test("twelve unchanged snapshots leave the open manufacturing view mounted", async () => {
+  const source = objectTaskSnapshot();
+  const updates: string[] = [];
+  let calls = 0;
+  const query = new ObjectTaskQuery("p", async () => {
+    calls++;
+    // Transport creates a new object; this is content equality, not identity.
+    return structuredClone(source);
+  });
+  await query.refresh();
+  const ready = query.getSnapshot();
+  assert.equal(ready.kind, "ready");
+  query.subscribe(() => updates.push(query.getSnapshot().kind));
+  for (let count = 0; count < 12; count++) await query.refresh();
+  assert.equal(calls, 13);
+  assert.deepEqual(updates, [], `Unexpected view updates: ${updates.length}`);
+  assert.strictEqual(query.getSnapshot(), ready);
+});
+
+test("refresh keeps the ready view and shows same-revision live changes once", async () => {
+  const source = objectTaskSnapshot();
+  const requests: ReturnType<typeof deferred>[] = [];
+  let initial = true;
+  const query = new ObjectTaskQuery("p", async () => {
+    if (initial) return source;
+    const request = deferred();
+    requests.push(request);
+    return request.promise;
+  });
+  await query.refresh();
+  initial = false;
+  const ready = query.getSnapshot();
+  const updates: string[] = [];
+  query.subscribe(() => updates.push(query.getSnapshot().kind));
+
+  const older = query.refresh();
+  const latest = query.refresh();
+  assert.strictEqual(query.getSnapshot(), ready);
+  const changed = structuredClone(source);
+  const medium = changed.tasks.find((task) => task.id === "medium")!;
+  const run = changed.runs.find((run) => run.id === medium.runId)!;
+  medium.status = run.status = "running";
+  // Neither an unchanged plan revision nor unchanged record revisions
+  // are sufficient to suppress a changed server snapshot.
+  assert.equal(changed.planRevision, source.planRevision);
+  requests[1]!.resolve(changed);
+  await latest;
+  requests[0]!.reject(new Error("Superseded refresh failed"));
+  await older;
+  assert.deepEqual(updates, ["ready"]);
+  assert.deepEqual(query.getSnapshot(), { kind: "ready", snapshot: changed });
+});

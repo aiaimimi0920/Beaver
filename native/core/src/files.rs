@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,6 +11,8 @@ use std::{
 
 #[path = "files_blob_io.rs"]
 mod blob_io;
+#[path = "files_capture.rs"]
+mod capture;
 #[path = "files_task_paths.rs"]
 mod task_paths;
 
@@ -190,76 +192,7 @@ impl Files {
         paths: Vec<String>,
         limit: Option<u64>,
     ) -> Result<Snapshot> {
-        let blobs = self.blob_directory()?;
-        fs::create_dir_all(&blobs)?;
-        let reuse_existing = fs::read_dir(&blobs)?.next().transpose()?.is_some();
-        let mut snapshot = Snapshot::new();
-        for relative in paths {
-            let source = safe_path(project, &relative)?;
-            let mut expected_hash = None;
-            // An empty content store needs no extra source hash pass for cache lookup.
-            if reuse_existing {
-                let hash = file_hash_limited(&source, limit)?.context("快照源文件读取失败")?;
-                let destination = self.blob(&hash)?;
-                match fs::symlink_metadata(&destination) {
-                    Ok(metadata) => {
-                        if linked(&metadata)
-                            || !metadata.is_file()
-                            || file_hash_limited(&destination, limit)?.as_ref() != Some(&hash)
-                        {
-                            bail!("已有快照内容损坏");
-                        }
-                        if file_hash_limited(&safe_path(project, &relative)?, limit)?.as_ref()
-                            != Some(&hash)
-                        {
-                            bail!("文件在快照时发生变化：{relative}");
-                        }
-                        // Existing content is verified, not rewritten or fsynced per capture.
-                        snapshot.insert(relative, hash);
-                        continue;
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
-                expected_hash = Some(hash);
-            }
-            let mut temporary = tempfile::Builder::new()
-                .prefix(".tmp-")
-                .tempfile_in(&blobs)?;
-            let copied = io::copy(
-                &mut File::open(&source)?.take(limit.unwrap_or(u64::MAX).saturating_add(1)),
-                &mut temporary,
-            )?;
-            anyhow::ensure!(
-                limit.is_none_or(|limit| copied <= limit),
-                "Snapshot file exceeds size limit"
-            );
-            temporary.as_file().sync_all()?;
-            let hash = file_hash_limited(temporary.path(), limit)?.context("快照文件读取失败")?;
-            if expected_hash
-                .as_ref()
-                .is_some_and(|expected| expected != &hash)
-                || file_hash_limited(&safe_path(project, &relative)?, limit)?.as_ref()
-                    != Some(&hash)
-            {
-                bail!("文件在快照时发生变化：{relative}");
-            }
-            let destination = self.blob(&hash)?;
-            if let Err(error) = temporary.persist_noclobber(&destination) {
-                if error.error.kind() != io::ErrorKind::AlreadyExists {
-                    return Err(error.error.into());
-                }
-                let metadata = fs::symlink_metadata(&destination)?;
-                if linked(&metadata)
-                    || !metadata.is_file()
-                    || file_hash_limited(&destination, limit)?.as_ref() != Some(&hash)
-                {
-                    bail!("已有快照内容损坏");
-                }
-            }
-            snapshot.insert(relative, hash);
-        }
-        Ok(snapshot)
+        capture::paths(self, project, paths, limit)
     }
     pub fn restore_copy(&self, snapshot: &Snapshot, target: &Path) -> Result<()> {
         fs::create_dir_all(target)?;

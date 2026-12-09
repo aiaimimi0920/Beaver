@@ -1,4 +1,4 @@
-//! Restore a content-addressed blob with a single bounded streaming pass.
+//! Stream bytes to a private file and digest exactly the bytes successfully written.
 use super::linked;
 use anyhow::{bail, ensure, Context, Result};
 use sha2::{Digest, Sha256};
@@ -10,13 +10,24 @@ use std::{
 
 const BUFFER_BYTES: usize = 64 * 1024;
 
-fn copy_verified(source: &mut impl Read, target: &mut impl Write, expected: &str) -> Result<()> {
+pub(super) fn copy_with_digest(
+    source: &mut impl Read,
+    target: &mut impl Write,
+    limit: Option<u64>,
+) -> Result<(u64, String)> {
+    let mut source = source.take(limit.unwrap_or(u64::MAX).saturating_add(1));
     let mut buffer = [0; BUFFER_BYTES];
     let mut digest = Sha256::new();
+    let mut bytes = 0;
     loop {
         match source.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => {
+                bytes += read as u64;
+                ensure!(
+                    limit.is_none_or(|limit| bytes <= limit),
+                    "Snapshot file exceeds size limit"
+                );
                 target.write_all(&buffer[..read])?;
                 digest.update(&buffer[..read]);
             }
@@ -24,10 +35,12 @@ fn copy_verified(source: &mut impl Read, target: &mut impl Write, expected: &str
             Err(error) => return Err(error.into()),
         }
     }
-    ensure!(
-        format!("{:x}", digest.finalize()) == expected,
-        "快照内容缺失或损坏"
-    );
+    Ok((bytes, format!("{:x}", digest.finalize())))
+}
+
+fn copy_verified(source: &mut impl Read, target: &mut impl Write, expected: &str) -> Result<()> {
+    let (_, hash) = copy_with_digest(source, target, None)?;
+    ensure!(hash == expected, "快照内容缺失或损坏");
     Ok(())
 }
 

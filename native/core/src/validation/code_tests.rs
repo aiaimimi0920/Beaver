@@ -180,3 +180,52 @@ fn explicit_missing_suites_never_shrink_required_scope() {
     assert!(directories(&json!({"code":{"directories":[]}}), |_| true).is_err());
     assert!(directories(&json!({"code":{"directories":"tests"}}), |_| true).is_err());
 }
+
+#[test]
+fn archived_code_receipt_requires_every_explicit_directory_from_the_frozen_manifest(
+) -> anyhow::Result<()> {
+    use super::{code, repository, test_support::Fixture};
+    use std::fs;
+
+    let fixture = Fixture::new()?;
+    let extra = fixture.project.join("integration");
+    fs::create_dir(&extra)?;
+    fs::write(extra.join("test_io.gd"), "extends GutTest\n")?;
+    let manifest = fixture.project.join("beaver.validation.json");
+    fs::write(
+        &manifest,
+        r#"{"code":{"directories":["tests","integration"]}}"#,
+    )?;
+    let mut run = fixture.run(None)?;
+    fixture.passing_code(&mut run)?;
+    run.code
+        .as_mut()
+        .unwrap()
+        .directories
+        .push("integration".into());
+
+    // Neither a reported all-pass count nor changing the live project scope
+    // can excuse the missing directory in this frozen candidate.
+    fs::write(&manifest, r#"{"code":{"directories":["tests"]}}"#)?;
+    let error = code::validate(&fixture.files, &run).unwrap_err();
+    assert_eq!(error.to_string(), "GUT 未在必测目录执行用例：integration");
+
+    let xml = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<testsuites name=\"GutTests\" failures=\"0\" tests=\"2\">",
+        "<testsuite name=\"tests/test_game.gd\" tests=\"1\" failures=\"0\" skipped=\"0\">",
+        "<testcase name=\"test_default_value\" classname=\"tests/test_game.gd\" status=\"pass\" assertions=\"1\"/>",
+        "</testsuite>",
+        "<testsuite name=\"integration/test_io.gd.TestIO\" tests=\"1\" failures=\"0\" skipped=\"0\">",
+        "<testcase name=\"test_io\" classname=\"integration/test_io.gd.TestIO\" status=\"pass\" assertions=\"1\"/>",
+        "</testsuite></testsuites>"
+    );
+    let report_path = repository::run_dir(&fixture.files, &run.id)?.join("gut.xml");
+    fs::write(&report_path, xml)?;
+    let report = run.code.as_mut().unwrap();
+    report.cases = parse_report(xml)?;
+    report.report_sha256 = format!("{:x}", Sha256::digest(xml.as_bytes()));
+    report.passed = 2;
+    code::validate(&fixture.files, &run)?;
+    Ok(())
+}

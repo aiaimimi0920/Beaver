@@ -7,6 +7,34 @@ export type ObjectTaskQueryState =
   | { kind: "error"; message: string };
 type Api = (method: string, input: unknown) => Promise<unknown>;
 
+// Compare the validated JSON structure without serializing entire task histories.
+function sameSnapshotValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (Array.isArray(left) || Array.isArray(right))
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((item, index) => sameSnapshotValue(item, right[index]))
+    );
+  if (
+    left === null ||
+    right === null ||
+    typeof left !== "object" ||
+    typeof right !== "object"
+  )
+    return false;
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every(
+      (key) => Object.hasOwn(b, key) && sameSnapshotValue(a[key], b[key]),
+    )
+  );
+}
+
 export class ObjectTaskQuery {
   private state: ObjectTaskQueryState = { kind: "loading" };
   private generation = 0;
@@ -34,16 +62,21 @@ export class ObjectTaskQuery {
 
   refresh = async (): Promise<void> => {
     const generation = ++this.generation;
-    this.set({ kind: "loading" });
+    // Keep the manufacturing list, selection, and expanded stages mounted
+    // until a newer snapshot or a real read error is ready to display.
+    if (this.state.kind !== "ready") this.set({ kind: "loading" });
     try {
       const result = await this.api("objectTask.snapshot", {
         projectId: this.projectId,
       });
       if (generation !== this.generation) return;
-      this.set({
-        kind: "ready",
-        snapshot: parseObjectTaskSnapshot(result, this.projectId),
-      });
+      const snapshot = parseObjectTaskSnapshot(result, this.projectId);
+      if (
+        this.state.kind === "ready" &&
+        sameSnapshotValue(this.state.snapshot, snapshot)
+      )
+        return;
+      this.set({ kind: "ready", snapshot });
     } catch (error: unknown) {
       if (generation !== this.generation) return;
       this.set({

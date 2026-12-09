@@ -9,6 +9,9 @@ use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+#[path = "object_task_planning_context_wire.rs"]
+mod wire;
+
 pub enum Questions {
     Answered(AnsweredQuestions),
     Waiting,
@@ -59,14 +62,15 @@ impl AnsweredQuestions {
 }
 
 pub fn context(runtime: &ProjectRuntime, key: &RoundKey) -> Result<Value> {
-    repository::transact(runtime, &key.project_id, |db| {
+    let prompt = repository::transact(runtime, &key.project_id, |db| {
         let record = repository::active(db, &key.project_id, &key.session_id, &key.round_id)?;
         Ok(json!({
             "goal":record.session.input.goal,"acceptance":record.session.input.acceptance,
             "askRatio":record.session.input.ask_ratio,"draft":record.baseline,
             "project":record.context,"decisions":record.session.decisions
         }))
-    })
+    })?;
+    wire::compact(prompt)
 }
 
 pub fn bind(

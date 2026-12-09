@@ -14,6 +14,8 @@ mod feedback;
 mod files;
 #[path = "object_publication_followup.rs"]
 pub mod followup;
+#[path = "object_publication_gltf.rs"]
+mod gltf;
 #[path = "object_publication_history.rs"]
 mod history;
 #[path = "object_publication_integrity.rs"]
@@ -171,6 +173,7 @@ pub fn preview(runtime: &ProjectRuntime, request: &ReviewTarget) -> Result<Previ
     })?;
     prepare::require_owned_content(&preview)?;
     files::verify_retained_input(runtime, &source, &preview)?;
+    gltf::check(runtime, &source, &preview)?;
     Ok(preview)
 }
 
@@ -208,6 +211,7 @@ pub(crate) fn execute_with(
             prepare::approve(request, &preview)?;
             transact(runtime, |db| relocation::validate(db, request, &preview))?;
             files::verify_retained_input(runtime, &source, &preview)?;
+            gltf::check(runtime, &source, &preview)?;
             let manifest = files::freeze(runtime, &source, &preview)?;
             let saved = Stored {
                 operation: Operation {
@@ -241,6 +245,7 @@ pub(crate) fn execute_with(
         if retrying {
             prepare::require_owned_content(&saved.operation.preview)?;
             files::verify_retained_input(runtime, &saved.source, &saved.operation.preview)?;
+            gltf::check(runtime, &saved.source, &saved.operation.preview)?;
         }
         files::apply(runtime, &mut saved, &checkpoint)?;
         checkpoint("beforeCommit")?;
@@ -248,9 +253,11 @@ pub(crate) fn execute_with(
         // validation failure first when both gates refer to the same evidence.
         let retained_input =
             files::verify_retained_input(runtime, &saved.source, &saved.operation.preview);
+        let dependencies = gltf::check(runtime, &saved.source, &saved.operation.preview);
         transact(runtime, |db| {
             storage::validate_current(runtime, db, &saved)?;
             retained_input?;
+            dependencies?;
             files::verify_applied(runtime, &saved)?;
             commit::commit(runtime, db, saved.clone())
         })

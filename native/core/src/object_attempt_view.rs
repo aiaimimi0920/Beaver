@@ -9,8 +9,20 @@ use crate::{
     project_runtime::ProjectRuntime,
 };
 use anyhow::{ensure, Context, Result};
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+
+// Keep the portable schema unchanged. Do not fetch a different run's payload
+// unless the row is too damaged to assign to a run safely.
+pub(crate) const RUN_HISTORY_ROWS: &str =
+    "SELECT id,value FROM entities WHERE kind=?1 AND CASE
+       WHEN typeof(value) <> 'text' OR NOT json_valid(value) THEN 1
+       WHEN json_type(value,'$.preparation.run.id') IS NOT 'text' THEN 1
+       WHEN json_extract(value,'$.preparation.run.id') IS NOT json_extract(value,'$.preparation.medium.runId')
+         OR json_extract(value,'$.preparation.run.id') IS NOT json_extract(value,'$.fine.runId')
+         OR json_extract(value,'$.preparation.run.id') IS NOT json_extract(value,'$.fine.identity.runId') THEN 1
+       ELSE json_extract(value,'$.preparation.run.id') = ?2
+     END ORDER BY rowid DESC";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -72,6 +84,11 @@ pub struct View {
 pub(crate) fn read(connection: &Connection, project: &str, id: &str) -> Result<Attempt> {
     let record: Attempt =
         storage::read(connection, KIND, id)?.context("OBJECT_ATTEMPT_NOT_FOUND")?;
+    validate_identity(&record, project, id)?;
+    Ok(record)
+}
+
+fn validate_identity(record: &Attempt, project: &str, id: &str) -> Result<()> {
     let prepared = &record.preparation;
     let fine = &record.fine;
     ensure!(
@@ -96,13 +113,17 @@ pub(crate) fn read(connection: &Connection, project: &str, id: &str) -> Result<A
                     && fine.stage_id.as_deref() == Some(stage_id.as_str())),
         "OBJECT_ATTEMPT_IDENTITY_MISMATCH"
     );
-    Ok(record)
+    Ok(())
 }
 
 pub(crate) fn view(connection: &Connection, record: &Attempt) -> Result<View> {
     if let Some(view) = crate::object_run_recovery::resume::retained_attempt(connection, record)? {
         return Ok(view);
     }
+    current_or_published_view(connection, record)
+}
+
+fn current_or_published_view(connection: &Connection, record: &Attempt) -> Result<View> {
     if let Some(view) =
         crate::object_run_recovery::candidate::publication::retained_attempt(connection, record)?
     {
@@ -178,39 +199,44 @@ pub(crate) fn list_with_details(
     let store = handle
         .lock()
         .map_err(|_| anyhow::anyhow!("object attempt store lock poisoned"))?;
-    let mut views = Vec::new();
-    for (id, record) in store.list_with_ids::<Attempt>(KIND)? {
-        if record.preparation.run.id == run_id {
-            let record = read(&store.connection, runtime.project_id(), &id)?;
-            let checkpoints = Checkpoints {
-                input: record.input.clone(),
-                output: record.output.clone(),
-            };
-            // Read the frozen fine, never the current task or an interruption receipt.
-            let definition = Definition {
-                title: record.fine.title.clone(),
-                prompt: record.fine.prompt.clone(),
-                acceptance: record.fine.acceptance.clone(),
-                revision: record.fine.revision,
-            };
-            if let Some(history) =
-                crate::object_run_recovery::resume::retained_attempt(&store.connection, &record)?
-            {
-                views.push((history, definition, checkpoints));
-                continue;
-            }
-            views.push((
-                match crate::object_run_recovery::disposition::retained_attempt(
-                    &store.connection,
-                    &record,
-                )? {
-                    Some(history) => history,
-                    None => view(&store.connection, &record)?,
-                },
-                definition,
-                checkpoints,
-            ));
-        }
+    let connection = &store.connection;
+    let mut statement = connection.prepare_cached(RUN_HISTORY_ROWS)?;
+    let rows = statement.query_map(params![KIND, run_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.map(|row| {
+        let (id, payload) = row?;
+        let record: Attempt = serde_json::from_str(&payload)?;
+        validate_identity(&record, runtime.project_id(), &id)?;
+        ensure!(
+            record.preparation.run.id == run_id,
+            "OBJECT_ATTEMPT_RUN_SCOPE_MISMATCH"
+        );
+        let view = history_view(connection, &record)?;
+        // Move the frozen payload; do not copy checkpoint maps or read the live fine.
+        let definition = Definition {
+            title: record.fine.title,
+            prompt: record.fine.prompt,
+            acceptance: record.fine.acceptance,
+            revision: record.fine.revision,
+        };
+        let checkpoints = Checkpoints {
+            input: record.input,
+            output: record.output,
+        };
+        Ok((view, definition, checkpoints))
+    })
+    .collect()
+}
+
+fn history_view(connection: &Connection, record: &Attempt) -> Result<View> {
+    if let Some(view) = crate::object_run_recovery::resume::retained_attempt(connection, record)? {
+        return Ok(view);
     }
-    Ok(views)
+    if let Some(view) =
+        crate::object_run_recovery::disposition::retained_attempt(connection, record)?
+    {
+        return Ok(view);
+    }
+    current_or_published_view(connection, record)
 }
