@@ -15,18 +15,27 @@ function scope(
   root: string,
   includeDependents: boolean,
 ): Set<string> {
+  const successors = new Map<string, string[]>();
+  const link = (from: string, to: string) => {
+    const group = successors.get(from);
+    if (group) group.push(to);
+    else successors.set(from, [to]);
+  };
+  for (const task of snapshot.tasks) {
+    if (task.parentTaskId !== null) link(task.parentTaskId, task.id);
+    if (includeDependents)
+      for (const prerequisite of task.dependsOn) link(prerequisite, task.id);
+  }
+
   const ids = new Set([root]);
   const pending = [root];
   for (const id of pending) {
-    for (const task of snapshot.tasks) {
-      if (
-        (task.parentTaskId === id ||
-          (includeDependents && task.dependsOn.includes(id))) &&
-        !ids.has(task.id)
-      ) {
-        ids.add(task.id);
-        pending.push(task.id);
-      }
+    // Even a cancelled row connects downstream nodes; filter it only from the
+    // final report, not when finding impacted tasks.
+    for (const successor of successors.get(id) ?? []) {
+      if (ids.has(successor)) continue;
+      ids.add(successor);
+      pending.push(successor);
     }
   }
   return ids;

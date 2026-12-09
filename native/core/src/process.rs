@@ -302,10 +302,22 @@ fn collect(
     }
     Ok(Output {
         code: status.code().unwrap_or(-1),
-        text: String::from_utf8_lossy(&bytes)
-            .trim_start_matches('\u{feff}')
-            .to_owned(),
+        text: captured_text(bytes),
     })
+}
+
+fn captured_text(bytes: Vec<u8>) -> String {
+    let mut text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    };
+    let leading_boms = text.len() - text.trim_start_matches('\u{feff}').len();
+    if leading_boms != 0 {
+        text.drain(..leading_boms);
+    }
+    // Do not carry the growth slack of temporary capture storage in the
+    // returned log. At exact capacity this does not reallocate.
+    text.into_boxed_str().into_string()
 }
 
 fn retain_tail(output: &mut File, evidence: &mut File) -> Result<()> {

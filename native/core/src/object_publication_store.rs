@@ -30,12 +30,11 @@ pub(super) fn read(db: &Connection, project: &str, request: &str) -> Result<Opti
     Ok(saved)
 }
 
-pub(super) fn all(db: &Connection, project: &str) -> Result<Vec<Stored>> {
+fn visit_validated(db: &Connection, project: &str, mut visit: impl FnMut(Stored)) -> Result<()> {
     let mut statement = db.prepare("SELECT id,value FROM entities WHERE kind=? ORDER BY id")?;
     let rows = statement.query_map([KIND], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
-    let mut operations = Vec::new();
     for row in rows {
         let (id, json) = row?;
         let saved: Stored = serde_json::from_str(&json)?;
@@ -46,16 +45,30 @@ pub(super) fn all(db: &Connection, project: &str) -> Result<Vec<Stored>> {
         );
         if request.project_id == project {
             integrity::validate(db, &saved)?;
-            operations.push(saved);
+            visit(saved);
         }
     }
+    Ok(())
+}
+
+pub(super) fn all(db: &Connection, project: &str) -> Result<Vec<Stored>> {
+    let mut operations = Vec::new();
+    visit_validated(db, project, |saved| operations.push(saved))?;
     Ok(operations)
 }
 
+fn any_pending(db: &Connection, project: &str, task: Option<&str>) -> Result<bool> {
+    let mut pending = false;
+    // A match does not end the scan: later corrupt receipts must still fail closed.
+    visit_validated(db, project, |saved| {
+        pending |= saved.operation.pending()
+            && task.is_none_or(|task| saved.operation.request.target.task_id == task);
+    })?;
+    Ok(pending)
+}
+
 pub(crate) fn blocked(db: &Connection, project: &str) -> Result<bool> {
-    Ok(all(db, project)?
-        .iter()
-        .any(|saved| saved.operation.pending()))
+    any_pending(db, project, None)
 }
 
 pub(crate) fn require_task_idle(db: &Connection, project: &str, task: &str) -> Result<()> {
@@ -67,9 +80,7 @@ pub(crate) fn require_task_idle(db: &Connection, project: &str, task: &str) -> R
 }
 
 pub(crate) fn task_pending(db: &Connection, project: &str, task: &str) -> Result<bool> {
-    Ok(all(db, project)?
-        .iter()
-        .any(|saved| saved.operation.pending() && saved.operation.request.target.task_id == task))
+    any_pending(db, project, Some(task))
 }
 
 pub(super) fn replay(db: &Connection, request: &Request) -> Result<Option<Stored>> {
@@ -286,6 +297,89 @@ mod tests {
         assert_eq!(bytes(&store)?, serde_json::to_string(&previous)?);
         store.transaction(|db| save(db, &next))?;
         assert_eq!(bytes(&store)?, serde_json::to_string(&next)?);
+        Ok(())
+    }
+
+    #[test]
+    fn pending_scan_keeps_full_validation_after_an_early_match() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(temp.path())?;
+        let db = &store.connection;
+        assert!(!blocked(db, "p")?);
+        assert!(!task_pending(db, "p", "medium")?);
+        assert!(all(db, "p")?.is_empty());
+
+        let (pending, review) = signed_zero_receipt()?;
+        store.put(super::super::super::KIND, "review", &review)?;
+        let mut ids = [
+            (key("p", "publish")?, "publish"),
+            (key("p", "another")?, "another"),
+        ];
+        ids.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut first = pending.clone();
+        first.operation.request.request_id = ids[0].1.into();
+        let mut last = pending;
+        last.operation.request.request_id = ids[1].1.into();
+        last.operation.state = State::Aborted;
+        store.put(KIND, &ids[0].0, &first)?;
+        store.put(KIND, &ids[1].0, &last)?;
+        let changes = db.total_changes();
+        assert!(blocked(db, "p")?);
+        assert!(task_pending(db, "p", "medium")?);
+        assert!(!task_pending(db, "p", "other")?);
+        assert_eq!(
+            serde_json::to_vec(&all(db, "p")?)?,
+            serde_json::to_vec(&[&first, &last])?,
+        );
+        assert_eq!(db.total_changes(), changes);
+
+        let mut damaged = last.clone();
+        damaged.operation.request.review_request_id = "missing-late-review".into();
+        store.put(KIND, &ids[1].0, &damaged)?;
+        assert_eq!(
+            blocked(db, "p").unwrap_err().to_string(),
+            "OBJECT_CANDIDATE_REVIEW_REQUIRED"
+        );
+        assert_eq!(
+            task_pending(db, "p", "medium").unwrap_err().to_string(),
+            "OBJECT_CANDIDATE_REVIEW_REQUIRED"
+        );
+        store.put(KIND, &ids[1].0, &last)?;
+
+        let mut peer = last.clone();
+        peer.operation.schema_version = 99; // Other projects get typed/key checks, not local integrity checks.
+        peer.operation.request.project_id = "peer".into();
+        let peer_key = key("peer", &peer.operation.request.request_id)?;
+        store.put(KIND, &peer_key, &peer)?;
+        assert!(blocked(db, "p")?);
+        for (id, op) in [
+            (
+                peer_key.as_str(),
+                "UPDATE entities SET value=x'0102' WHERE id=? AND kind='object_publication'",
+            ),
+            (
+                "~late-peer",
+                "INSERT INTO entities(kind,id,value) VALUES('object_publication',?,x'0102')",
+            ),
+        ] {
+            db.execute(op, [id])?;
+            let changes = db.total_changes();
+            let error = blocked(db, "p").unwrap_err();
+            assert!(matches!(
+                error.downcast_ref::<rusqlite::Error>(),
+                Some(rusqlite::Error::InvalidColumnType(..))
+            ));
+            assert_eq!(
+                task_pending(db, "p", "medium").unwrap_err().to_string(),
+                error.to_string()
+            );
+            assert_eq!(db.total_changes(), changes);
+            db.execute(
+                "DELETE FROM entities WHERE kind=? AND id=?",
+                rusqlite::params![KIND, id],
+            )?;
+        }
+        assert!(blocked(db, "p")?);
         Ok(())
     }
 }

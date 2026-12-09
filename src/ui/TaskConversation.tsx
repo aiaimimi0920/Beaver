@@ -289,6 +289,7 @@ export function TaskConversation({
         {tab === "资料与素材" ? (
           <TaskResources
             task={task}
+            paneVisible={paneVisible}
             run={run}
             feedback={(path) => {
               if (pending && question)

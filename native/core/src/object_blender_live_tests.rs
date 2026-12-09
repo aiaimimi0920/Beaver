@@ -41,6 +41,56 @@ fn object_blender_real_collection_instance_orbits_around_generated_center() -> R
     exercise("collection-instance")
 }
 
+#[test]
+#[ignore = "requires BEAVER_TEST_BLENDER with the native mathutils engine"]
+fn object_blender_real_shared_vertex_cache_is_local_to_object() -> Result<()> {
+    let engine = std::env::var("BEAVER_TEST_BLENDER").context("Set BEAVER_TEST_BLENDER")?;
+    let work = tempfile::tempdir()?;
+    let script = work.path().join("shared_vertices.py");
+    fs::write(
+        &script,
+        include_str!("../../../resources/preview/tests/blender_shared_vertex_fixture.py"),
+    )?;
+    fs::write(
+        work.path().join("blender_picking.py"),
+        include_str!("../../../resources/preview/blender_picking.py"),
+    )?;
+    let mut command = std::process::Command::new(engine);
+    command
+        .current_dir(work.path())
+        .args([
+            "--background",
+            "--factory-startup",
+            "--disable-autoexec",
+            "--threads",
+            "2",
+            "--python-exit-code",
+            "1",
+            "--python",
+        ])
+        .arg(script);
+    for variable in [
+        "BLENDER_USER_CONFIG",
+        "BLENDER_USER_SCRIPTS",
+        "BLENDER_USER_DATAFILES",
+        "BLENDER_USER_EXTENSIONS",
+    ] {
+        let directory = work.path().join(variable);
+        fs::create_dir(&directory)?;
+        command.env(variable, directory);
+    }
+    let output = command.output()?;
+    ensure!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .contains("BEAVER_BLENDER_SHARED_VERTEX_OBJECT_SCOPE_OK"),
+        "Shared vertex regression failed: {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
 fn exercise(mode: &str) -> Result<()> {
     let engine = std::env::var("BEAVER_TEST_BLENDER").context("Set BEAVER_TEST_BLENDER")?;
     let (f, target) = capture(&engine, mode)?;

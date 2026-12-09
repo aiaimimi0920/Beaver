@@ -3,6 +3,26 @@ from mathutils import Vector
 from mathutils.geometry import intersect_ray_tri
 
 
+
+def mesh_faces(obj, mesh):
+    matrix = obj.matrix_world.copy()
+    vertices, triangles = mesh.vertices, mesh.loop_triangles
+    if len(vertices) > len(triangles):
+        return [tuple(matrix @ vertices[i].co for i in tri.vertices) for tri in triangles]
+
+    # World points are read-only. Preserve triangle order, including repeated
+    # positions, but transform each referenced vertex index only once.
+    points = [None] * len(vertices)
+
+    def world_point(index):
+        point = points[index]
+        if point is None:
+            point = points[index] = matrix @ vertices[index].co
+        return point
+
+    return [tuple(world_point(i) for i in tri.vertices) for tri in triangles]
+
+
 class FrozenMeshes:
     def __init__(self, scene, camera, projection, copy_geometry=True):
         self.matrix = projection @ camera.matrix_world.inverted()
@@ -38,8 +58,7 @@ class FrozenMeshes:
             if self.triangles + count > 100000:
                 self.skipped += 1
                 continue
-            faces = ([tuple(obj.matrix_world @ mesh.vertices[i].co for i in tri.vertices)
-                      for tri in mesh.loop_triangles] if copy_geometry else None)
+            faces = mesh_faces(obj, mesh) if copy_geometry else None
             # JSON pointer escaping gives a stable, unambiguous object identity.
             name = obj.name.replace("~", "~0").replace("/", "~1")
             path = "/objects/" + name

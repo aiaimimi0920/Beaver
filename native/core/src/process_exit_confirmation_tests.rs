@@ -22,3 +22,24 @@ fn logged_and_retention_errors_preserve_only_real_exit_uncertainty() {
     // A renderer's error text is untrusted and never assigns process authority.
     assert!(!exit_unconfirmed(&anyhow!("cannot confirm process exit")));
 }
+
+#[test]
+fn captured_text_preserves_original_bytes_without_retaining_capture_slack() {
+    let cases: &[&[u8]] = &[
+        b"",
+        b"Godot Engine v4.6.stable\r\nerror and output remain observable\r\n",
+        b"\xef\xbb\xbf\xef\xbb\xbfleading BOMs\r\nnot leading: \xef\xbb\xbf",
+        "保留字面内容\r\n".as_bytes(),
+        b"\xef\xbb\xbf\xf0\x28\x8c\xbc\r\n\x00 trailing code-unit: \xe2\x82",
+    ];
+    for bytes in cases {
+        let mut raw = Vec::with_capacity(32 * 1024);
+        raw.extend_from_slice(bytes);
+        let expected = String::from_utf8_lossy(bytes)
+            .trim_start_matches('\u{feff}')
+            .to_owned();
+        let text = captured_text(raw);
+        assert_eq!(text.as_bytes(), expected.as_bytes());
+        assert_eq!(text.capacity(), text.len());
+    }
+}

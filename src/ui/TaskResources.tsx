@@ -32,9 +32,37 @@ type ResourceCatalog = {
 
 type TaskResourcesProps = {
   task: Task;
+  paneVisible?: boolean;
   run: Run;
   feedback: (path: string) => void;
 };
+
+type TaskResourceSelection = {
+  projectId: string;
+  taskId: string;
+  revision: number;
+  path: string;
+};
+
+const videoPath = (path: string) => /\.webm$/i.test(path);
+
+export function taskResourceVideoPath(
+  scope: TaskResourceSelection,
+  catalog: ResourceCatalog | undefined,
+  visible: boolean,
+) {
+  if (
+    !visible ||
+    !videoPath(scope.path) ||
+    !catalog ||
+    scope.projectId !== catalog.projectId ||
+    scope.taskId !== catalog.taskId ||
+    scope.revision !== catalog.revision ||
+    !catalog.items.some((item) => item.path === scope.path && item.exists)
+  )
+    return;
+  return scope.path;
+}
 
 export function TaskResources(props: TaskResourcesProps) {
   return (
@@ -45,7 +73,12 @@ export function TaskResources(props: TaskResourcesProps) {
   );
 }
 
-function ScopedTaskResources({ task, run, feedback }: TaskResourcesProps) {
+function ScopedTaskResources({
+  task,
+  run,
+  feedback,
+  paneVisible = true,
+}: TaskResourcesProps) {
   const [catalog, setCatalog] = useState<ResourceCatalog>();
   const items = catalog?.items ?? [];
   const [selected, setSelected] = useState("");
@@ -121,6 +154,10 @@ function ScopedTaskResources({ task, run, feedback }: TaskResourcesProps) {
   const currentCatalog = catalog?.revision === revision;
   const item = items.find((entry) => entry.path === selected);
   const image = /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(selected);
+  const video = videoPath(selected);
+  const currentVideo = video
+    ? taskResourceVideoPath({ ...scope, revision }, catalog, paneVisible)
+    : undefined;
   const audio = /\.(wav|ogg|mp3|flac|m4a)$/i.test(selected);
   const readable =
     /\.(md|txt|log|json|gd|tscn|tres|cfg|godot|csv|po|pot)$/i.test(selected);
@@ -283,6 +320,10 @@ function ScopedTaskResources({ task, run, feedback }: TaskResourcesProps) {
             alt={selected}
             onError={() => setError("图片预览失败，请刷新或打开工作副本。")}
           />
+        ) : video ? (
+          currentVideo ? (
+            <TaskResourceVideo key={url} url={url} name={currentVideo} />
+          ) : null
         ) : audio ? (
           <audio
             controls
@@ -342,4 +383,79 @@ function ScopedTaskResources({ task, run, feedback }: TaskResourcesProps) {
       </footer>
     </section>
   );
+}
+
+export function TaskResourceVideo({
+  url,
+  name,
+}: {
+  url: string;
+  name: string;
+}) {
+  const media = useRef<HTMLVideoElement>(null);
+  const [opened, setOpened] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useLayoutEffect(() => {
+    const video = media.current;
+    const onVisibility = () => {
+      if (!document.hidden || !video) return;
+      clearTaskResourceVideo(video);
+      setOpened(false);
+      setFailed(false);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (video) clearTaskResourceVideo(video);
+    };
+  }, []);
+  const fail = (video: HTMLVideoElement) => {
+    if (media.current !== video || video.getAttribute("src") !== url) return;
+    clearTaskResourceVideo(video);
+    setFailed(true);
+  };
+  return (
+    <div style={{ height: "100%", minHeight: 0 }}>
+      {(!opened || failed) && (
+        <button
+          type="button"
+          onClick={() => {
+            const video = media.current;
+            if (!video || document.hidden) return;
+            setOpened(true);
+            setFailed(false);
+            video.src = url;
+            void video.play().catch(() => fail(video));
+          }}
+        >
+          {failed ? "重试播放视频预览" : "播放视频预览"}
+        </button>
+      )}
+      <video
+        ref={media}
+        controls
+        hidden={!opened || failed}
+        preload="none"
+        aria-label={`任务副本视频：${name}`}
+        style={{ width: "100%", maxHeight: "100%", objectFit: "contain" }}
+        onLoadedMetadata={(event) => {
+          const video = event.currentTarget;
+          if (!video.videoWidth || !video.videoHeight) fail(video);
+        }}
+        onError={(event) => fail(event.currentTarget)}
+      />
+      {failed && (
+        <p role="alert">
+          此视频无法解码，或设备不支持该编码。可打开工作副本查看。
+        </p>
+      )}
+    </div>
+  );
+}
+
+function clearTaskResourceVideo(video: HTMLVideoElement) {
+  video.pause();
+  if (!video.hasAttribute("src")) return;
+  video.removeAttribute("src");
+  video.load();
 }
