@@ -8,6 +8,7 @@ import {
 import type {
   AssetFrame,
   AssetReference,
+  AssetTaskState,
   Point,
 } from "../../shared/asset-task";
 import { assetUrl } from "../api";
@@ -19,12 +20,36 @@ import {
 } from "./preview-controls";
 import type { useObserver } from "./use-observer";
 
+export type AssetReferenceMode = "annotate" | "observe" | "unavailable";
+
+export function assetReferenceMode(
+  id: string,
+  state: {
+    task: { id: string; projectId: string };
+    project: { id: string };
+    asset: Pick<AssetTaskState, "taskId" | "projectId" | "delivery">;
+  } | null,
+): AssetReferenceMode {
+  if (
+    !state ||
+    !state.project.id ||
+    state.task.id !== id ||
+    state.asset.taskId !== id ||
+    state.task.projectId !== state.project.id ||
+    state.asset.projectId !== state.project.id
+  )
+    return "unavailable";
+  return state.asset.delivery ? "observe" : "annotate";
+}
+
 export function AssetPreview({
   id,
   observer,
   finished,
   saved,
   locked,
+  referenceMode,
+  openDelivery,
   freeze,
   pick,
 }: {
@@ -33,10 +58,16 @@ export function AssetPreview({
   finished: boolean;
   saved: AssetReference | null;
   locked: boolean;
+  referenceMode: AssetReferenceMode;
+  openDelivery: () => void;
   freeze: () => void;
   pick: (frame: AssetFrame, point: Point) => void;
 }) {
-  const [mode, setMode] = useState<"orbit" | "pan" | "pick">("orbit");
+  const [preferredMode, setMode] = useState<"orbit" | "pan" | "pick">("orbit");
+  const annotationsAvailable = referenceMode === "annotate";
+  const observationOnly = referenceMode === "observe";
+  const mode =
+    !annotationsAvailable && preferredMode === "pick" ? "orbit" : preferredMode;
   const [imageError, setImageError] = useState("");
   const viewport = useRef<HTMLDivElement>(null);
   const drag = useRef<{
@@ -180,7 +211,7 @@ export function AssetPreview({
           平移
         </button>
         <button
-          disabled={!current || locked}
+          disabled={!current || locked || !annotationsAvailable}
           aria-pressed={mode === "pick"}
           onClick={() => setMode("pick")}
         >
@@ -204,10 +235,15 @@ export function AssetPreview({
           恢复视角
         </button>
         <button
-          disabled={locked || (!current && !(finished && saved))}
+          disabled={
+            locked ||
+            referenceMode === "unavailable" ||
+            (observationOnly && finished) ||
+            (!current && !(finished && saved))
+          }
           onClick={freeze}
         >
-          定格并标注
+          {observationOnly ? "保存观察画面" : "定格并标注"}
         </button>
       </div>
       <div
@@ -233,6 +269,7 @@ export function AssetPreview({
             event.currentTarget.releasePointerCapture(event.pointerId);
           if (
             current &&
+            annotationsAvailable &&
             !locked &&
             selected?.frame &&
             selected.point &&
@@ -277,6 +314,19 @@ export function AssetPreview({
         <p className="asset-notice" role="status">
           {imageError || error || status?.error}{" "}
           {display && !finished ? "保留最后可读画面。" : ""}
+        </p>
+      )}
+      {observationOnly && (
+        <div className="asset-caption">
+          保存画面供复看，不会创建标注或提交意见。
+          <button type="button" onClick={openDelivery}>
+            前往阶段交付
+          </button>
+        </div>
+      )}
+      {referenceMode === "unavailable" && (
+        <p className="asset-caption">
+          当前任务和项目回执不一致，暂不能保存或标注画面。
         </p>
       )}
       {mode === "pick" && !finished && (

@@ -17,11 +17,8 @@ pub(super) fn start(connection: &Connection, preparation: Preparation) -> Result
     let Some(fine) = select_fine(connection, &preparation, &store::all_tasks(connection)?)? else {
         return Ok(None);
     };
-    let previous: Vec<Attempt> = store::read_all(connection, KIND)?;
     ensure!(
-        !previous
-            .iter()
-            .any(|record| record.preparation.run.id == preparation.run.id),
+        !has_previous_attempt(connection, &preparation.run.id)?,
         "OBJECT_ATTEMPT_ALREADY_STARTED"
     );
     let input = object_run_baseline::snapshot(
@@ -52,6 +49,20 @@ pub(super) fn start(connection: &Connection, preparation: Preparation) -> Result
     transition(connection, &mut lease, "running", "running")?;
     store::insert(connection, KIND, &lease.record.id, &lease.record)?;
     Ok(Some(lease))
+}
+
+fn has_previous_attempt(connection: &Connection, run_id: &str) -> Result<bool> {
+    let mut statement =
+        connection.prepare("SELECT value FROM entities WHERE kind=? ORDER BY id")?;
+    let rows = statement.query_map([KIND], |row| row.get::<_, String>(0))?;
+    let mut found = false;
+    for row in rows {
+        // A later corrupt row must still fail before the duplicate-run check.
+        // Decode the full original schema, but release each checkpoint immediately.
+        let record: Attempt = serde_json::from_str(&row?)?;
+        found |= record.preparation.run.id == run_id;
+    }
+    Ok(found)
 }
 
 pub(crate) fn select_fine(

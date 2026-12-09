@@ -1,49 +1,79 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { call, type Run } from "./api";
+import {
+  matchesNprInspectionTarget,
+  matchesNprReviewReceipt,
+  nprUpgradeReview,
+  type NprReviewInspection,
+} from "./npr-upgrade-review-state";
 
-interface Inspection {
-  target: { path: string; taskId?: string | null };
+interface Inspection extends NprReviewInspection {
   sourceCommit: string;
   targetCommit: string;
-  runtimeSha256: string;
   changedFiles: string[];
-  alreadyCurrent: boolean;
   eligible: boolean;
-  blockers: string[];
-  reviewRequired: boolean;
-  frozenWorkflow: unknown;
-  currentWorkflow: unknown;
-  latestOperation?: { operationId: string; status: string } | null;
-  pendingOperations: { operationId: string; status: string }[];
 }
-interface UpgradeResult {
-  operationId: string;
-  status: string;
-  reviewRequired: boolean;
-}
+const emptyDraft = { reason: "", acceptance: "" };
 
 export function NprUpgradePanel({ id, run }: { id: string; run: Run }) {
   const [taskId, setTaskId] = useState("");
-  const [inspection, setInspection] = useState<Inspection>();
-  const [result, setResult] = useState<UpgradeResult>();
+  const [lastInspection, setInspection] = useState<Inspection>();
   const [busy, setBusy] = useState(false);
-  const [reason, setReason] = useState("");
-  const [acceptance, setAcceptance] = useState("");
-  const [reviewed, setReviewed] = useState(false);
+  const pending = useRef<symbol | null>(null);
+  const [draft, setDraft] = useState<{
+    key: string;
+    reason: string;
+    acceptance: string;
+  }>();
   const target = { id, ...(taskId.trim() ? { taskId: taskId.trim() } : {}) };
-  const execute = (work: () => Promise<void>) => {
+  const inspection = matchesNprInspectionTarget(lastInspection, target)
+    ? lastInspection
+    : undefined;
+  const review = nprUpgradeReview(inspection, target);
+  const reviewDraft =
+    review.kind === "editable" && draft?.key === review.key
+      ? draft
+      : emptyDraft;
+
+  useLayoutEffect(() => {
+    setBusy(false);
+    return () => {
+      pending.current = null;
+    };
+  }, [id]);
+  const execute = (work: (current: () => boolean) => Promise<void>) => {
+    if (pending.current) return;
+    const turn = Symbol();
+    pending.current = turn;
+    const current = () => pending.current === turn;
     setBusy(true);
-    void run(work).finally(() => setBusy(false));
+    void run(async () => {
+      try {
+        await work(current);
+      } catch (error: unknown) {
+        if (current()) throw error;
+      }
+    }).finally(() => {
+      if (current()) {
+        pending.current = null;
+        setBusy(false);
+      }
+    });
   };
-  const inspect = async () => {
+  const clearInspection = () => setInspection(undefined);
+  const inspect = async (current: () => boolean) => {
+    clearInspection();
     const next = await call<Inspection>("project.npr.inspectUpgrade", target);
+    if (!current()) return;
+    if (
+      !matchesNprInspectionTarget(next, target) ||
+      !Array.isArray(next.changedFiles) ||
+      !Array.isArray(next.blockers)
+    )
+      throw Error("依赖检查回执与当前目标不一致，或缺少检查结果。请重新检查。");
     setInspection(next);
-    setResult(
-      next.latestOperation
-        ? { ...next.latestOperation, reviewRequired: next.reviewRequired }
-        : undefined,
-    );
   };
+  const result = inspection?.latestOperation;
   const operationId = result?.operationId;
   return (
     <details>
@@ -58,15 +88,14 @@ export function NprUpgradePanel({ id, run }: { id: string; run: Run }) {
           disabled={busy}
           onChange={(event) => {
             setTaskId(event.target.value);
-            setInspection(undefined);
-            setResult(undefined);
-            setReviewed(false);
+            clearInspection();
           }}
         />
       </label>
       <button disabled={busy} onClick={() => execute(inspect)}>
         检查依赖升级
       </button>
+      {busy && !inspection && <p role="status">正在核对依赖与复审状态…</p>}
       {inspection && (
         <>
           <p>目标：{inspection.target.path}</p>
@@ -96,16 +125,14 @@ export function NprUpgradePanel({ id, run }: { id: string; run: Run }) {
                 )
               )
                 return;
-              execute(async () => {
-                setResult(
-                  await call<UpgradeResult>("project.npr.upgrade", {
-                    ...target,
-                    expectedOldCommit: inspection.sourceCommit,
-                    expectedRuntimeSha256: inspection.runtimeSha256,
-                  }),
-                );
-                setReviewed(false);
-                await inspect();
+              execute(async (current) => {
+                clearInspection();
+                await call("project.npr.upgrade", {
+                  ...target,
+                  expectedOldCommit: inspection.sourceCommit,
+                  expectedRuntimeSha256: inspection.runtimeSha256,
+                });
+                if (current()) await inspect(current);
               });
             }}
           >
@@ -128,66 +155,93 @@ export function NprUpgradePanel({ id, run }: { id: string; run: Run }) {
               )
             )
               return;
-            execute(async () => {
+            execute(async (current) => {
+              clearInspection();
               await call("project.npr.rollbackUpgrade", { id, operationId });
-              setResult(undefined);
-              setReviewed(false);
-              await inspect();
+              if (current()) await inspect(current);
             });
           }}
         >
           回退该次依赖升级
         </button>
       )}
-      {result?.reviewRequired &&
-        inspection &&
-        Boolean(inspection.currentWorkflow) &&
-        taskId && (
-          <>
-            <p>
-              依赖复审保留原计划，仅记录本次升级后的执行版本。请核对新依赖和原验收范围。
-            </p>
-            <pre>{JSON.stringify(inspection.currentWorkflow, null, 2)}</pre>
-            <label className="field">
-              <span>复审理由</span>
-              <textarea
-                value={reason}
-                disabled={busy}
-                onChange={(event) => setReason(event.target.value)}
-              />
-            </label>
-            <label className="field">
-              <span>继续执行时保持的验收范围</span>
-              <textarea
-                value={acceptance}
-                disabled={busy}
-                onChange={(event) => setAcceptance(event.target.value)}
-              />
-            </label>
-            <button
-              disabled={
-                busy || reviewed || !reason.trim() || !acceptance.trim()
-              }
-              onClick={() =>
-                execute(async () => {
-                  await call("project.npr.reviewUpgrade", {
-                    ...target,
-                    operationId: result.operationId,
-                    expectedRuntimeSha256: inspection.runtimeSha256,
-                    expectedFrozenWorkflow: inspection.frozenWorkflow,
-                    reviewedWorkflow: inspection.currentWorkflow,
-                    reviewReason: reason.trim(),
-                    acceptance: acceptance.trim(),
-                  });
-                  setReviewed(true);
+      {review.kind === "verified" && (
+        <p role="status">
+          此任务的 NPR 依赖复审已核验；继续执行须在任务面板单独确认。
+        </p>
+      )}
+      {review.kind === "blocked" && (
+        <p role="status">先完成并核验该任务副本的依赖升级，再提交复审。</p>
+      )}
+      {review.kind === "editable" && inspection && (
+        <>
+          <p>
+            依赖复审保留原计划，仅记录本次升级后的执行版本。请核对新依赖和原验收范围。
+          </p>
+          <pre>{JSON.stringify(review.request.reviewedWorkflow, null, 2)}</pre>
+          <label className="field">
+            <span>复审理由</span>
+            <textarea
+              value={reviewDraft.reason}
+              disabled={busy}
+              onChange={(event) =>
+                setDraft({
+                  ...reviewDraft,
+                  key: review.key,
+                  reason: event.target.value,
                 })
               }
-            >
-              确认依赖复审（不自动继续）
-            </button>
-            {reviewed && <p>依赖复审已保存，可在任务面板单独继续。</p>}
-          </>
-        )}
+            />
+          </label>
+          <label className="field">
+            <span>继续执行时保持的验收范围</span>
+            <textarea
+              value={reviewDraft.acceptance}
+              disabled={busy}
+              onChange={(event) =>
+                setDraft({
+                  ...reviewDraft,
+                  key: review.key,
+                  acceptance: event.target.value,
+                })
+              }
+            />
+          </label>
+          <button
+            disabled={
+              busy ||
+              !reviewDraft.reason.trim() ||
+              !reviewDraft.acceptance.trim()
+            }
+            onClick={() =>
+              execute(async (current) => {
+                clearInspection();
+                try {
+                  const receipt = await call("project.npr.reviewUpgrade", {
+                    ...review.request,
+                    reviewReason: reviewDraft.reason.trim(),
+                    acceptance: reviewDraft.acceptance.trim(),
+                  });
+                  if (!current()) return;
+                  if (!matchesNprReviewReceipt(receipt, review.request))
+                    throw Error("返回的复审身份或运行时不一致");
+                  setInspection({
+                    ...inspection,
+                    reviewRequired: false,
+                    reviewSatisfied: true,
+                  });
+                } catch (error: unknown) {
+                  throw Error(
+                    `复审回执尚未确认，请重新检查，再决定是否重试：${error instanceof Error ? error.message : String(error)}`,
+                  );
+                }
+              })
+            }
+          >
+            确认依赖复审（不自动继续）
+          </button>
+        </>
+      )}
     </details>
   );
 }

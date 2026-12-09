@@ -10,6 +10,50 @@ pub fn run(
     context: &Value,
     cancelled: &AtomicBool,
 ) -> Result<Value> {
+    run_writing_context(command, workspace, cancelled, |path| {
+        std::fs::write(path, serde_json::to_vec(context)?)?;
+        Ok(())
+    })
+}
+
+// A single check batch owns these immutable bytes; do not share them across
+// tasks or with plugin and dependency scanner invocations.
+pub(crate) enum CheckContext {
+    Pending(Value),
+    Encoded(Box<[u8]>),
+}
+
+impl CheckContext {
+    fn bytes(&mut self) -> Result<&[u8]> {
+        if let Self::Pending(value) = self {
+            let bytes = serde_json::to_vec(value)?.into_boxed_slice();
+            *self = Self::Encoded(bytes);
+        }
+        match self {
+            Self::Encoded(bytes) => Ok(bytes),
+            Self::Pending(_) => unreachable!("context encoded above"),
+        }
+    }
+}
+
+pub(crate) fn run_check(
+    command: &Command,
+    workspace: &Path,
+    context: &mut CheckContext,
+    cancelled: &AtomicBool,
+) -> Result<Value> {
+    run_writing_context(command, workspace, cancelled, |path| {
+        std::fs::write(path, context.bytes()?)?;
+        Ok(())
+    })
+}
+
+fn run_writing_context(
+    command: &Command,
+    workspace: &Path,
+    cancelled: &AtomicBool,
+    write_context: impl FnOnce(&Path) -> Result<()>,
+) -> Result<Value> {
     verify(command)?;
     ensure!(
         !cancelled.load(std::sync::atomic::Ordering::SeqCst),
@@ -18,7 +62,7 @@ pub fn run(
     let executable = Path::new(&command.executable);
     let directory = tempfile::tempdir()?;
     let context_path = directory.path().join("context.json");
-    std::fs::write(&context_path, serde_json::to_vec(context)?)?;
+    write_context(&context_path)?;
     let environment = BTreeMap::from([(
         "BEAVER_CONTEXT".into(),
         context_path.to_string_lossy().into_owned(),
@@ -70,3 +114,7 @@ pub fn verify(command: &Command) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "framework_command_context_tests.rs"]
+mod context_tests;

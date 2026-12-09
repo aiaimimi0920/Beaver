@@ -1,7 +1,8 @@
 use super::{attempt_fixture::*, queue_fixture};
 use crate::{
-    object_attempt::{self, State},
+    object_attempt::{self, Attempt, State},
     object_attempt_view::{self, RUN_HISTORY_ROWS},
+    object_catalog_test_fixture::Fixture,
     object_framework::Identity,
     object_run_preparation,
     object_run_recovery::{self as recovery, resume},
@@ -318,5 +319,165 @@ fn persisted_attempt_key_must_match_record_identity() -> Result<()> {
         .unwrap_err()
         .to_string()
         .contains("IDENTITY_MISMATCH"));
+    Ok(())
+}
+
+fn start_history(
+    f: &Fixture,
+    claim: &object_run_preparation::PreparationClaim,
+    id: &str,
+    same_run: bool,
+) -> Result<Attempt> {
+    let mut preparation = claim.record().clone();
+    let mut fine = task_record(f, "fine-a")?;
+    if !same_run {
+        let run = format!("historical-run-{id}");
+        preparation.id = run.clone();
+        preparation.run.id = run.clone();
+        preparation.medium.run_id = Some(run.clone());
+        fine.run_id = Some(run.clone());
+        let Identity::Fine { run_id, .. } = &mut fine.identity else {
+            panic!("expected a fine identity");
+        };
+        *run_id = run;
+    }
+    preparation.state = object_run_preparation::PreparationState::Ready;
+    let checkpoint = (0..64)
+        .map(|index| {
+            (
+                format!("assets/面部纹理-{index}.png"),
+                format!("{index:064x}"),
+            )
+        })
+        .collect::<crate::files::Snapshot>();
+    Ok(Attempt {
+        schema_version: 1,
+        id: id.into(),
+        preparation,
+        fine,
+        input: checkpoint.clone(),
+        state: State::Interrupted,
+        thread_id: Some("previous-thread".into()),
+        turn_id: Some("previous-turn".into()),
+        output: Some(checkpoint),
+        error: None,
+    })
+}
+
+fn raw_start_history(f: &Fixture) -> Result<Vec<(String, String)>> {
+    let handle = f.runtime.store();
+    let store = handle.lock().unwrap();
+    let mut statement = store
+        .connection
+        .prepare("SELECT id,hex(CAST(value AS BLOB)) FROM entities WHERE kind=? ORDER BY id")?;
+    let rows = statement.query_map([object_attempt::KIND], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[test]
+fn first_attempt_with_unrelated_history_commits_exact_running_states() -> Result<()> {
+    let f = fixture()?;
+    queue_fixture::enqueue(&f, &["head"])?;
+    let claim = object_run_preparation::claim_next(&f.runtime, "project-1", "worker")?.unwrap();
+    let previous = start_history(&f, &claim, "older-run", false)?;
+    let store = f.runtime.store();
+    store
+        .lock()
+        .unwrap()
+        .put(object_attempt::KIND, &previous.id, &previous)?;
+    let old_rows = raw_start_history(&f)?;
+
+    let lease = object_attempt::start(&f.runtime, claim)?.unwrap();
+    let current = lease.record();
+    assert_eq!(current.state, State::Running);
+    assert_eq!(current.fine.id, "fine-a");
+    assert!(current.input.is_empty());
+    assert_eq!(task_record(&f, "head")?.status, "running");
+    assert_eq!(task_record(&f, "fine-a")?.status, "running");
+    assert_eq!(
+        object_task_queue::list(&f.runtime, "project-1")?[0].state,
+        "running"
+    );
+    let store = store.lock().unwrap();
+    assert_eq!(
+        store
+            .get::<Attempt>(object_attempt::KIND, &current.id)?
+            .as_ref(),
+        Some(current)
+    );
+    let run: crate::object_tasks::RunRecord = store
+        .get("object_run", &current.preparation.run.id)?
+        .unwrap();
+    assert_eq!(run.status, "running");
+    drop(store);
+    let rows = raw_start_history(&f)?;
+    assert_eq!(rows.len(), old_rows.len() + 1);
+    assert!(rows.contains(&old_rows[0]));
+    Ok(())
+}
+
+#[test]
+fn first_attempt_preserves_history_error_order_and_atomic_insertion() -> Result<()> {
+    for (fault, expected) in [
+        ("duplicate", "OBJECT_ATTEMPT_ALREADY_STARTED"),
+        ("malformed", "unknown variant"),
+        ("invalid-utf8", "invalid utf-8"),
+        ("insert", "fixture final insertion refused"),
+    ] {
+        let f = fixture()?;
+        queue_fixture::enqueue(&f, &["head"])?;
+        let claim = object_run_preparation::claim_next(&f.runtime, "project-1", "worker")?.unwrap();
+        let run_id = claim.record().run.id.clone();
+        let previous = start_history(&f, &claim, "early-history", fault != "insert")?;
+        let malformed_peer = matches!(fault, "malformed" | "invalid-utf8")
+            .then(|| start_history(&f, &claim, "zzz-bad-peer", false))
+            .transpose()?;
+        {
+            let handle = f.runtime.store();
+            let store = handle.lock().unwrap();
+            store.put(object_attempt::KIND, &previous.id, &previous)?;
+            if let Some(last) = malformed_peer {
+                let mut record = serde_json::to_value(&last)?;
+                record["state"] = json!("invalid-durable-state");
+                store.put(object_attempt::KIND, &last.id, &record)?;
+                if fault == "invalid-utf8" {
+                    store.connection.execute(
+                        "UPDATE entities SET value=CAST(X'80' AS TEXT) WHERE kind=? AND id=?",
+                        params![object_attempt::KIND, last.id],
+                    )?;
+                }
+            }
+            if fault == "insert" {
+                store.connection.execute_batch(
+                    "CREATE TRIGGER fail_fixture_attempt_insert BEFORE INSERT ON entities
+                     WHEN NEW.kind='object_attempt'
+                     BEGIN SELECT RAISE(ABORT,'fixture final insertion refused'); END;",
+                )?;
+            }
+        }
+        let history_before = raw_start_history(&f)?;
+        let plan_before = crate::object_tasks::snapshot(&f.runtime, "project-1")?;
+        let queue_before = object_task_queue::list(&f.runtime, "project-1")?;
+        let error = object_attempt::start(&f.runtime, claim)
+            .err()
+            .expect("first attempt must fail");
+        assert!(error.to_string().contains(expected), "{fault}: {error:#}");
+        // Workspace preparation commits separately. A failed first-attempt
+        // transaction may not create the lease or retain Running state writes.
+        let preparation = object_run_preparation::get(&f.runtime, "project-1", &run_id)?.unwrap();
+        assert_eq!(
+            preparation.state,
+            object_run_preparation::PreparationState::Ready
+        );
+        assert_eq!(raw_start_history(&f)?, history_before);
+        assert_eq!(
+            crate::object_tasks::snapshot(&f.runtime, "project-1")?,
+            plan_before
+        );
+        assert_eq!(
+            object_task_queue::list(&f.runtime, "project-1")?,
+            queue_before
+        );
+    }
     Ok(())
 }

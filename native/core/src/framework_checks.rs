@@ -29,11 +29,14 @@ pub fn run(
         ensure!(!cancelled.load(Ordering::SeqCst), "Operation cancelled");
         exports.push(json!({"attemptId":attempt,"manifest":snapshot,"path":if snapshot.is_empty() {None} else {Some(artifacts::export_snapshot(files,snapshot)?)} }));
     }
-    let context = json!({"protocolVersion":1,"candidate":candidate,"configuration":configuration,"snapshot":snapshot,"workspace":directory,"attemptInputs":exports});
+    let mut context = crate::framework_command::CheckContext::Pending(
+        json!({"protocolVersion":1,"candidate":candidate,"configuration":configuration,"snapshot":snapshot,"workspace":directory,"attemptInputs":exports}),
+    );
     let mut reports = Vec::new();
     for rule in &configuration.rules {
         ensure!(!cancelled.load(Ordering::SeqCst), "Operation cancelled");
-        let result = crate::framework_command::run(&rule.checker, &directory, &context, cancelled);
+        let result =
+            crate::framework_command::run_check(&rule.checker, &directory, &mut context, cancelled);
         reports.push(match result {
             Ok(evidence) => {
                 let pass = evidence["report"]["ruleId"] == rule.id && evidence["report"]["ruleVersion"] == rule.version && evidence["report"]["verdict"] == "pass";
@@ -42,6 +45,7 @@ pub fn run(
             Err(error) => json!({"ruleId":rule.id,"version":rule.version,"passed":false,"error":error.to_string()}),
         });
     }
+    drop(context);
     // A checker may write a report, but must not change its frozen inputs.
     artifacts::verify_workspace(files, &directory, snapshot)?;
     for ((_, snapshot), export) in inputs.iter().zip(&exports) {

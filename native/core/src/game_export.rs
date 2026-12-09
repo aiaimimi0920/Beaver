@@ -15,6 +15,10 @@ use std::{
     time::Duration,
 };
 
+#[path = "game_export_diagnostics.rs"]
+mod diagnostics;
+use diagnostics::check_stage;
+
 pub struct Target {
     pub name: String,
     pub platform: String,
@@ -310,11 +314,12 @@ pub fn execute(mut job: Prepared, godot: &Path, cancelled: &AtomicBool) -> Resul
     let engine_workspace = engine_path(job.workspace.path())?;
     // Snapshots deliberately exclude .godot. Finish importing this exact snapshot
     // before export reads the generated script/resource caches.
-    import_project(
+    import_project_in_scope(
         godot,
         job.workspace.path(),
         &folder.join("import.log"),
         cancelled,
+        true,
     )?;
     let result = process::run_cancellable(
         godot,
@@ -343,6 +348,7 @@ pub fn execute(mut job: Prepared, godot: &Path, cancelled: &AtomicBool) -> Resul
         result.code,
         &result.text,
         &folder.join("export.log"),
+        Some(job.workspace.path()),
     )?;
     if cancelled.load(Ordering::SeqCst) {
         bail!("导出已取消，未写入成功清单");
@@ -376,6 +382,16 @@ pub fn execute(mut job: Prepared, godot: &Path, cancelled: &AtomicBool) -> Resul
 }
 
 pub fn import_project(godot: &Path, root: &Path, log: &Path, cancelled: &AtomicBool) -> Result<()> {
+    import_project_in_scope(godot, root, log, cancelled, false)
+}
+
+fn import_project_in_scope(
+    godot: &Path,
+    root: &Path,
+    log: &Path,
+    cancelled: &AtomicBool,
+    frozen: bool,
+) -> Result<()> {
     let result = (|| -> Result<_> {
         let help =
             process::run_cancellable(godot, &["--help"], None, Duration::from_secs(15), cancelled)?;
@@ -392,7 +408,13 @@ pub fn import_project(godot: &Path, root: &Path, log: &Path, cancelled: &AtomicB
     match result {
         Ok(imported) => {
             fs::write(log, &imported.text)?;
-            check_stage("导入", imported.code, &imported.text, log)
+            check_stage(
+                "导入",
+                imported.code,
+                &imported.text,
+                log,
+                frozen.then_some(root),
+            )
         }
         Err(error) => {
             fs::write(log, error.to_string())?;
@@ -425,25 +447,6 @@ pub fn delivery_record(result: &std::result::Result<Value, String>) -> Value {
         }
     }
     record
-}
-
-fn check_stage(stage: &str, code: i32, text: &str, log: &Path) -> Result<()> {
-    if code != 0 || text.contains("SCRIPT ERROR") || text.contains("ERROR:") {
-        let relevant: String = text
-            .lines()
-            .filter(|line| {
-                line.contains("ERROR") || line.contains("WARNING") || line.contains(" at:")
-            })
-            .take(12)
-            .collect::<Vec<_>>()
-            .join("\n");
-        bail!(
-            "{stage}失败（退出码 {code}），未通过交付验证；日志：{}\n{}",
-            log.display(),
-            relevant.chars().take(2000).collect::<String>()
-        );
-    }
-    Ok(())
 }
 
 fn require_import_support(code: i32, help: &str) -> Result<()> {
@@ -486,7 +489,8 @@ mod tests {
             "import",
             0,
             "WARNING: headless cursor",
-            Path::new("import.log")
+            Path::new("import.log"),
+            None,
         )
         .is_ok());
         let failure = check_stage(
@@ -494,6 +498,7 @@ mod tests {
             0,
             "ERROR: missing .godot/global_script_class_cache.cfg",
             Path::new("import.log"),
+            None,
         )
         .unwrap_err()
         .to_string();

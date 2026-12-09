@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type {
   AssetAnnotation,
   AssetFrame,
@@ -7,7 +7,8 @@ import type {
 } from "../../shared/asset-task";
 import { call, statusNames } from "../api";
 import { TaskConversation } from "../TaskConversation";
-import { AssetPreview } from "./AssetPreview";
+import { useNotify } from "../Notifications";
+import { AssetPreview, assetReferenceMode } from "./AssetPreview";
 import { AssetProgress } from "./AssetProgress";
 import { AssetTitlebar } from "./AssetTitlebar";
 import { FeedbackComposer } from "./FeedbackComposer";
@@ -28,6 +29,7 @@ const tabs = {
 
 export function AssetTaskWindow({ id }: { id: string }) {
   const { state, error, run } = useAssetState(id);
+  const notify = useNotify();
   const [deliveryReview] = useState(() => new DeliveryReviewDraft());
   const finished =
     state?.task.status === "completed" || state?.task.status === "rolledBack";
@@ -39,13 +41,29 @@ export function AssetTaskWindow({ id }: { id: string }) {
   const [locked, setLocked] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const lock = useCallback((value: boolean) => setLocked(value), []);
+  const referenceMode = assetReferenceMode(id, state);
+  const scopedProject = state?.project.id;
+  const permit = useRef<{ mode: "annotate" | "observe" } | null>(null);
+  const referenceBusy = useRef(false);
+  // A pending capture can settle after the composer is replaced by stage
+  // delivery. Do not add a pick, attach a result, or navigate for another scope.
+  useLayoutEffect(() => {
+    permit.current =
+      referenceMode === "unavailable" ? null : { mode: referenceMode };
+    return () => {
+      permit.current = null;
+    };
+  }, [id, scopedProject, referenceMode, finished]);
+  const feedbackLocked = referenceMode === "annotate" && locked;
   const { display, status } = observer;
-  const canCapture = finished
-    ? !!state?.asset.lastFrame
-    : !!display &&
-      !!status?.connected &&
-      display.frame.sessionId === status.sessionId &&
-      display.frame.generation === status.generation;
+  const canCapture =
+    referenceMode !== "unavailable" &&
+    (finished
+      ? !!state?.asset.lastFrame
+      : !!display &&
+        !!status?.connected &&
+        display.frame.sessionId === status.sessionId &&
+        display.frame.generation === status.generation);
   const freezeFrame = (frame: AssetFrame) =>
     call<AssetReference>("assetTask.freeze", {
       id,
@@ -53,34 +71,57 @@ export function AssetTaskWindow({ id }: { id: string }) {
       sessionId: frame.sessionId,
     });
   const capture = async () => {
+    if (!permit.current)
+      throw new Error("当前任务和项目回执不一致，暂不能保存画面。");
     if (finished && state?.asset.lastFrame) return state.asset.lastFrame;
     if (!canCapture || !display)
       throw new Error("没有可定格的当前画面，请等待观察连接恢复。");
     return freezeFrame(display.frame);
   };
-  const freeze = () => {
-    if (locked || selecting) return;
+  const beginReferenceAction = (mode: "annotate" | "observe") => {
+    const scope = permit.current;
+    if (scope?.mode !== mode || referenceBusy.current || feedbackLocked) return;
+    referenceBusy.current = true;
     setSelecting(true);
+    return scope;
+  };
+  const finishReferenceAction = () => {
+    referenceBusy.current = false;
+    setSelecting(false);
+  };
+  const freeze = () => {
+    if (!canCapture || (referenceMode === "observe" && finished)) return;
+    const scope = beginReferenceAction(referenceMode);
+    if (!scope) return;
     void run(async () => {
-      setReference(await capture());
+      const image = await capture();
+      if (permit.current !== scope) return;
+      if (scope.mode === "observe") {
+        notify({ tone: "success", text: "已保存观察画面" });
+        return;
+      }
+      setReference(image);
       setAnnotations([]);
       setTab("feedback");
-    }).finally(() => setSelecting(false));
+    }).finally(finishReferenceAction);
   };
   const pick = (frame: AssetFrame, point: Point) => {
-    if (locked || selecting) return;
-    setSelecting(true);
+    if (referenceMode !== "annotate" || !canCapture) return;
+    const scope = beginReferenceAction("annotate");
+    if (!scope) return;
     void run(async () => {
       const fixed = await freezeFrame(frame);
+      if (permit.current !== scope) return;
       const selected = await call<AssetReference>("assetTask.pick", {
         id,
         referenceId: fixed.id,
         point,
       });
+      if (permit.current !== scope) return;
       setReference(selected);
       setAnnotations([]);
       setTab("feedback");
-    }).finally(() => setSelecting(false));
+    }).finally(finishReferenceAction);
   };
   const openConversation = (target: string) => {
     setConversationId(target);
@@ -127,7 +168,11 @@ export function AssetTaskWindow({ id }: { id: string }) {
               observer={observer}
               finished={finished}
               saved={state.asset.lastFrame}
-              locked={locked || selecting}
+              locked={feedbackLocked || selecting}
+              referenceMode={referenceMode}
+              openDelivery={() => {
+                if (permit.current?.mode === "observe") setTab("delivery");
+              }}
               freeze={freeze}
               pick={pick}
             />
@@ -157,7 +202,7 @@ export function AssetTaskWindow({ id }: { id: string }) {
                       查看交付{state.asset.delivery.pending ? " · 待审批" : ""}
                     </button>
                   </p>
-                ) : (
+                ) : referenceMode === "annotate" ? (
                   <FeedbackComposer
                     id={id}
                     reference={reference}
@@ -171,6 +216,10 @@ export function AssetTaskWindow({ id }: { id: string }) {
                     lock={lock}
                     blocked={selecting}
                   />
+                ) : (
+                  <p className="asset-notice">
+                    当前任务和项目回执不一致，暂不能提交修改意见。
+                  </p>
                 )}
               </div>
               <div
@@ -208,21 +257,19 @@ export function AssetTaskWindow({ id }: { id: string }) {
               >
                 <FeedbackHistory id={id} asset={state.asset} run={run} />
               </div>
-              {tab === "delivery" &&
-                state.task.id === id &&
-                state.task.projectId === state.project.id && (
-                  <div className="asset-task-panel asset-task-scroll">
-                    <DeliveryPanel
-                      key={JSON.stringify([state.project.id, id])}
-                      id={id}
-                      projectId={state.project.id}
-                      review={deliveryReview}
-                      asset={state.asset}
-                      status={state.task.status}
-                      run={run}
-                    />
-                  </div>
-                )}
+              {tab === "delivery" && referenceMode !== "unavailable" && (
+                <div className="asset-task-panel asset-task-scroll">
+                  <DeliveryPanel
+                    key={JSON.stringify([state.project.id, id])}
+                    id={id}
+                    projectId={state.project.id}
+                    review={deliveryReview}
+                    asset={state.asset}
+                    status={state.task.status}
+                    run={run}
+                  />
+                </div>
+              )}
             </aside>
           </div>
         </>
