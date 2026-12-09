@@ -187,3 +187,58 @@ fn state_returns_project_tasks_again_after_runtime_reopens() -> anyhow::Result<(
     assert_eq!(state["tasks"][0]["title"], "runtime");
     Ok(())
 }
+
+#[test]
+fn state_response_moves_complete_nested_values_without_changing_wire() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let host = host_store(temp.path())?;
+    let router = ProjectStorageRouter::new(host.clone());
+    let project = json!({
+        "id": "legacy",
+        "delivery": { "z": [null, 2.25, -0.0], "a": {"text": "预览 🦫"} }
+    });
+    let task = json!({
+        "id": "legacy-task",
+        "projectId": "legacy",
+        "askRatio": null,
+        "baseline": {"assets/scene.gd": "immutable-digest"},
+        "unknown": {"z":[u64::MAX, -0.0, false, null], "a": "不丢字段"}
+    });
+    let settings = {
+        let store = host.lock().unwrap();
+        store.put("project", "legacy", &project)?;
+        store.put("task", "legacy-task", &task)?;
+        store.put(
+            "settings",
+            "main",
+            &json!({"askRatio":70,"theme":{"z":null,"a":1}}),
+        )?;
+        store.put("secret", "cloud", &"synthetic-secret-not-in-reply")?;
+        beaver_core::preferences::read(
+            &store,
+            serde_json::from_str(include_str!("../../../dist-native/default-settings.json"))?,
+        )?
+    };
+    let mut decorated = task.clone();
+    decorated["effectiveAskRatio"] = json!(70);
+    decorated["delivery"] = project["delivery"].clone();
+    let expected = json!({
+        "projects": [project],
+        "tasks": [decorated],
+        "settings": settings,
+        "features": serde_json::from_str::<serde_json::Value>(include_str!("../../../dist-native/features.json"))?
+    });
+    let state = state_operation(host.clone(), &router)?;
+    let wire = serde_json::to_vec(&state)?;
+    assert_eq!(wire, serde_json::to_vec(&expected)?);
+    assert_eq!(state["settings"]["cloud"]["hasKey"], true);
+    assert!(!std::str::from_utf8(&wire)?.contains("synthetic-secret-not-in-reply"));
+    assert_eq!(
+        host.lock()
+            .unwrap()
+            .get::<serde_json::Value>("task", "legacy-task")?,
+        Some(task)
+    );
+    assert!(router.runtimes()?.is_empty());
+    Ok(())
+}

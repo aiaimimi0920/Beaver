@@ -97,6 +97,9 @@ async fn conversation(
     notify(&key.project_id);
     let mut params = json!({"threadId":thread,"input":[{"type":"text","text_elements":[]}]});
     params["input"][0]["text"] = Value::String(context.into_text());
+    // The owner can edit the draft or plan during the app-server handshake.
+    // Check again before paying for a turn whose proposal cannot be adopted.
+    round::require_launchable(runtime, key).map_err(|error| error.to_string())?;
     let turn = handshake(rpc.request("turn/start", params), rpc, events).await?;
     let turn = identifier(&turn, "turn")?;
     round::bind(runtime, key, &thread, Some(&turn)).map_err(|error| error.to_string())?;

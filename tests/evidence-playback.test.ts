@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { guardEvidencePlayback } from "../src/ui/validation/evidence-playback";
+import {
+  guardEvidencePlayback,
+  pairedBaselineKeyframeTime,
+} from "../src/ui/validation/evidence-playback";
 
 class Playback extends EventTarget {
   paused = true;
@@ -101,4 +104,159 @@ test("document visibility pauses until deliberate play and detached media sends 
   assert.equal(media.paused, true);
   owner.changeVisibility(true);
   assert.deepEqual(positions, [4.18]);
+});
+
+function range(values: [number, number][]): TimeRanges {
+  return {
+    length: values.length,
+    start: (index) => values[index]![0],
+    end: (index) => values[index]![1],
+  };
+}
+
+function timelinePair() {
+  const current = {
+    id: "now-video",
+    kind: "video",
+    point: "recording",
+    start: 0,
+    end: 7,
+  };
+  const keyframe = {
+    id: "now-shot",
+    kind: "image",
+    point: "open-inventory:keyframe",
+    start: 2.25,
+    end: 2.25,
+  };
+  const displayedBaseline = { ...current, id: "baseline-video" };
+  const baselineKeyframe = {
+    ...keyframe,
+    id: "baseline-shot",
+    start: 3.85,
+    end: 3.85,
+  };
+  const baseline = {
+    integrityError: null as string | null,
+    record: { snapshotId: "historical", source: "user" },
+    run: {
+      projectId: "project",
+      snapshotId: "historical",
+      evidence: [displayedBaseline, baselineKeyframe],
+    },
+  };
+  const run = {
+    projectId: "project",
+    snapshotId: "candidate",
+    evidence: [current, keyframe],
+    baseline,
+  };
+  function media() {
+    return {
+      readyState: 4,
+      duration: 7,
+      seekable: range([[0, 7]]),
+      error: null,
+    };
+  }
+  return {
+    run,
+    current,
+    keyframe,
+    displayedBaseline,
+    currentMedia: media(),
+    baselineMedia: media(),
+  };
+}
+
+test("an explicit video keyframe uses the baseline's own corresponding time, not the candidate time", () => {
+  const pair = timelinePair();
+  assert.equal(pairedBaselineKeyframeTime(pair), 3.85);
+  assert.notEqual(pairedBaselineKeyframeTime(pair), pair.keyframe.start);
+  assert.equal(
+    pairedBaselineKeyframeTime({
+      ...pair,
+      baselineMedia: {
+        ...pair.baselineMedia,
+        seekable: range([
+          [0, 3],
+          [3.5, 5],
+        ]),
+      },
+    }),
+    3.85,
+  );
+});
+
+test("ambiguous, missing, or incorrectly scoped baseline evidence never participates in a paired seek", () => {
+  type Pair = ReturnType<typeof timelinePair>;
+  const changes: ((pair: Pair) => void)[] = [
+    (p) => {
+      p.run.baseline.run.evidence.pop();
+    },
+    (p) => {
+      const old = p.run.baseline.run.evidence[1]!;
+      p.run.baseline.run.evidence.push({ ...old, id: "duplicate" });
+    },
+    (p) => {
+      const old = p.run.baseline.run.evidence[0]!;
+      p.run.baseline.run.evidence.push({ ...old, id: "duplicate-video" });
+    },
+    (p) => {
+      p.run.evidence.push({ ...p.keyframe, id: "ambiguous-current-shot" });
+    },
+    (p) => {
+      p.run.baseline.run.projectId = "other-project";
+    },
+    (p) => {
+      p.run.baseline.record.snapshotId = "other-snapshot";
+    },
+    (p) => {
+      p.run.baseline.integrityError = "evidence changed";
+    },
+    (p) => {
+      p.run.baseline.record.source = "ai";
+    },
+    (p) => {
+      p.displayedBaseline = { ...p.displayedBaseline, id: "stale-video" };
+    },
+    (p) => {
+      p.run.baseline.run.evidence[1]!.point = "different-needle";
+    },
+  ];
+  for (const change of changes) {
+    const pair = timelinePair();
+    change(pair);
+    assert.equal(pairedBaselineKeyframeTime(pair), undefined);
+  }
+});
+
+test("unknown, not yet loaded, or unseekable media cannot make a pair", () => {
+  const pair = timelinePair();
+  for (const medium of [
+    { ...pair.baselineMedia, readyState: 0 },
+    { ...pair.baselineMedia, duration: NaN },
+    { ...pair.baselineMedia, duration: 2 },
+    { ...pair.baselineMedia, seekable: range([]) },
+    {
+      ...pair.baselineMedia,
+      seekable: range([
+        [0, 3],
+        [4, 7],
+      ]),
+    },
+  ])
+    assert.equal(
+      pairedBaselineKeyframeTime({ ...pair, baselineMedia: medium }),
+      undefined,
+    );
+  assert.equal(
+    pairedBaselineKeyframeTime({
+      ...pair,
+      currentMedia: { ...pair.currentMedia, seekable: range([]) },
+    }),
+    undefined,
+  );
+  pair.run.baseline.run.evidence[0]!.end = 3;
+  assert.equal(pairedBaselineKeyframeTime(pair), undefined);
 });

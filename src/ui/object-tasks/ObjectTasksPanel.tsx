@@ -2,6 +2,7 @@ import { useState } from "react";
 import { call } from "../api";
 import { ObjectTaskList } from "./ObjectTaskList";
 import { ObjectTaskBoard } from "./ObjectTaskBoard";
+import { ObjectTaskManagementDetails } from "./ObjectTaskManagementDetails";
 import "./object-task-board.css";
 import { useObjectTasks } from "./use-object-tasks";
 import { ObjectTaskDraftEditor } from "./ObjectTaskDraftEditor";
@@ -95,8 +96,7 @@ function ProjectObjectTasksPanel({ projectId }: { projectId: string }) {
                   )
                 }
               />
-              <details>
-                <summary>管理任务：派发、修订与取消</summary>
+              <ObjectTaskManagementDetails>
                 <ObjectTaskList
                   snapshot={state.snapshot}
                   cancelDisabled={controlsDisabled}
@@ -148,7 +148,7 @@ function ProjectObjectTasksPanel({ projectId }: { projectId: string }) {
                     )
                   }
                 />
-              </details>
+              </ObjectTaskManagementDetails>
             </>
           ) : (
             <p role="status">

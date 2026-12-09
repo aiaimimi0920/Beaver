@@ -5,6 +5,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 fn owner_draft(f: &Fixture, draft_id: &str) -> Result<object_tasks::Draft> {
     object_tasks::save_draft(
@@ -141,5 +142,148 @@ async fn plan_changed_after_preparation_drops_launch_without_opening_a_process()
     assert!(!scratch.exists());
     assert_eq!(fixture::session(&f.runtime)?, before);
     assert_eq!(f.count("object_task")?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn draft_changed_after_thread_bind_does_not_start_obsolete_turn() -> Result<()> {
+    obsolete_after_thread_bind("main", "OBJECT_TASK_DRAFT_REVISION_CONFLICT").await
+}
+
+#[tokio::test]
+async fn plan_changed_after_thread_bind_does_not_start_obsolete_turn() -> Result<()> {
+    obsolete_after_thread_bind("parallel-draft", "OBJECT_TASK_PLAN_REVISION_CONFLICT").await
+}
+
+async fn obsolete_after_thread_bind(edited_draft: &'static str, error: &str) -> Result<()> {
+    let f = Arc::new(Fixture::new()?);
+    let revisions = Arc::new(Mutex::new(None));
+    let notify = {
+        let f = f.clone();
+        let revisions = revisions.clone();
+        Arc::new(move |_: &str| {
+            let session = fixture::session(&f.runtime).unwrap();
+            let mut revisions = revisions.lock().unwrap();
+            if revisions.is_none()
+                && session.status == Status::Running
+                && session.thread_id.as_deref() == Some("thread")
+                && session.turn_id.is_none()
+            {
+                // A normal owner operation while the app-server is prepared
+                // but has not started a turn. Bind owns no lock at notification.
+                let edit = owner_draft(&f, edited_draft).unwrap();
+                *revisions = Some(if edited_draft == "main" {
+                    (edit.revision, edit.plan_revision)
+                } else {
+                    let receipt = object_tasks::commit(
+                        &f.runtime,
+                        &object_tasks::CommitRequest {
+                            project_id: "project-1".into(),
+                            request_id: "commit-during-handshake".into(),
+                            draft_id: edit.id,
+                            expected_draft_revision: edit.revision,
+                            expected_plan_revision: 0,
+                        },
+                    )
+                    .unwrap();
+                    (0, receipt.plan_revision)
+                });
+            }
+        })
+    };
+    let stale = tempfile::tempdir()?;
+    let fresh = tempfile::tempdir()?;
+    let roots = [stale.path().to_owned(), fresh.path().to_owned()];
+    let calls = Arc::new(AtomicUsize::new(0));
+    let first_scratch = Arc::new(Mutex::new(None::<std::path::PathBuf>));
+    let service = Service::new(
+        Arc::new({
+            let calls = calls.clone();
+            let first_scratch = first_scratch.clone();
+            move |runtime, key| {
+                let index = calls.fetch_add(1, Ordering::SeqCst);
+                let root = roots
+                    .get(index)
+                    .expect("only two explicit planning requests");
+                let launch = fake::launch(root, "proposal", round::context(runtime, key)?)?;
+                if index == 0 {
+                    *first_scratch.lock().unwrap() = Some(launch.cwd.clone());
+                }
+                Ok(launch)
+            }
+        }),
+        notify,
+        1,
+    );
+    let initial = fixture::input();
+    let before = service.start(f.runtime.clone(), &initial)?;
+    fake::wait_until(|| fixture::session(&f.runtime).unwrap().status != Status::Running).await;
+
+    let trace = fake::transcript(stale.path())?;
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|rpc| rpc["method"] == "thread/start")
+            .count(),
+        1
+    );
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|rpc| rpc["method"] == "turn/start")
+            .count(),
+        0,
+        "{error}: an already obsolete context must not start a paid turn"
+    );
+    let stale_receipt = fixture::session(&f.runtime)?;
+    assert_eq!(stale_receipt.id, before.id);
+    assert_eq!(stale_receipt.status, Status::Failed);
+    assert_eq!(stale_receipt.error.as_deref(), Some(error));
+    assert!(stale_receipt.turn_id.is_none());
+    assert!(stale_receipt.proposal.is_none());
+    assert_eq!(stale_receipt.decisions, before.decisions);
+    fake::assert_closed(stale.path())?;
+    assert!(!first_scratch.lock().unwrap().as_ref().unwrap().exists());
+    assert_eq!(service.start(f.runtime.clone(), &initial)?, stale_receipt);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let (draft_revision, plan_revision) = revisions.lock().unwrap().unwrap();
+    let next = StartRequest {
+        request_id: "new-round-after-edit".into(),
+        expected_draft_revision: draft_revision,
+        expected_plan_revision: plan_revision,
+        goal: "按更新后的范围，只修左眼。".into(),
+        ..initial.clone()
+    };
+    let current = service.start(f.runtime.clone(), &next)?;
+    assert_ne!(current.id, stale_receipt.id);
+    let current_context =
+        serde_json::to_string(&round::context(&f.runtime, &RoundKey::from(&current))?)?;
+    fake::wait_until(|| fixture::session(&f.runtime).unwrap().status == Status::Proposed).await;
+    service.shutdown().await?;
+    fake::assert_closed(fresh.path())?;
+    let trace = fake::transcript(fresh.path())?;
+    let thread = trace
+        .iter()
+        .find(|rpc| rpc["method"] == "thread/start")
+        .unwrap();
+    assert_eq!(thread["params"]["sandbox"], "read-only");
+    assert_eq!(thread["params"]["ephemeral"], true);
+    let turns: Vec<_> = trace
+        .iter()
+        .filter(|rpc| rpc["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(
+        turns[0]["params"]["input"][0]["text"].as_str(),
+        Some(current_context.as_str())
+    );
+    let receipt = fixture::session(&f.runtime)?;
+    assert!(receipt.proposal.is_some());
+    assert!(receipt.conflict.is_none());
+    assert_eq!(service.start(f.runtime.clone(), &initial)?, stale_receipt);
+    assert_eq!(service.start(f.runtime.clone(), &next)?, receipt);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(f.count("object_task")?, usize::from(edited_draft != "main"));
     Ok(())
 }

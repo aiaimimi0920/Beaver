@@ -12,6 +12,15 @@ import {
   modelPreviewViewport,
 } from "./model-preview-paint";
 
+import { ModelPreviewAnimation } from "./model-preview-animation";
+
+type Playback = {
+  url: string;
+  fit: boolean;
+  driver: ModelPreviewAnimation;
+  repaint: () => void;
+};
+
 type DefaultFrame = {
   center: THREE.Vector3;
   size: THREE.Vector3;
@@ -28,10 +37,13 @@ export function ModelPreview({
   const ref = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
   const [loadedModel, setLoadedModel] = useState(false);
+  const [playback, setPlayback] = useState<Playback>();
   useEffect(() => {
     const host = ref.current!;
     let dead = false;
     let model: THREE.Object3D | undefined;
+    let animation: ModelPreviewAnimation | undefined;
+    setPlayback(undefined);
     setError("");
     setLoadedModel(false);
     let renderer: THREE.WebGLRenderer;
@@ -86,7 +98,9 @@ export function ModelPreview({
         syncPixelRatio();
         // With damping on, update emits "change" until the camera settles.
         controls.update();
+        const animating = animation?.frame(performance.now());
         renderer.render(scene, camera);
+        if (animating) paint.request();
       },
     );
     const inputStarted = () => {
@@ -121,6 +135,7 @@ export function ModelPreview({
         modelPreviewViewport(host.clientWidth, host.clientHeight, fit);
       hasSize = !!next;
       if (!next || contextLost) {
+        animation?.resetClock();
         paint.cancel();
         return;
       }
@@ -138,6 +153,7 @@ export function ModelPreview({
     };
     const loseContext = () => {
       contextLost = true;
+      animation?.resetClock();
       paint.cancel();
     };
     const restoreContext = () => {
@@ -155,7 +171,10 @@ export function ModelPreview({
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(host);
-    const loaded = (object: THREE.Object3D) => {
+    const loaded = (
+      object: THREE.Object3D,
+      clips: THREE.AnimationClip[] = [],
+    ) => {
       if (dead) {
         dispose(object);
         return;
@@ -176,13 +195,24 @@ export function ModelPreview({
       initialFrame = frame;
       paint.request();
       setLoadedModel(true);
+      if (clips.length) {
+        animation = new ModelPreviewAnimation(object, clips);
+        if (animation.clips.length)
+          setPlayback({ url, fit, driver: animation, repaint: paint.request });
+      }
     };
     const failed = (e: unknown) => {
       if (!dead) setError(String(e));
     };
     if (new URL(url).pathname.toLowerCase().endsWith(".obj"))
       new OBJLoader().load(url, loaded, undefined, failed);
-    else new GLTFLoader().load(url, (g) => loaded(g.scene), undefined, failed);
+    else
+      new GLTFLoader().load(
+        url,
+        (g) => loaded(g.scene, g.animations),
+        undefined,
+        failed,
+      );
     return () => {
       dead = true;
       observer.disconnect();
@@ -199,6 +229,7 @@ export function ModelPreview({
       controls.removeEventListener("end", inputEnded);
       controls.removeEventListener("change", viewChanged);
       controls.dispose();
+      animation?.close();
       if (model) dispose(model);
       renderer.dispose();
       renderer.domElement.remove();
@@ -207,12 +238,22 @@ export function ModelPreview({
   return (
     <>
       <div
-        className="model-view"
-        style={fit ? { height: "100%", minHeight: 0 } : undefined}
-        aria-label="3D 模型预览"
-        data-loaded={loadedModel}
-        ref={ref}
-      />
+        style={{
+          position: "relative",
+          ...(fit ? { height: "100%", minHeight: 0 } : {}),
+        }}
+      >
+        <div
+          className="model-view"
+          style={fit ? { height: "100%", minHeight: 0 } : undefined}
+          aria-label="3D 模型预览"
+          data-loaded={loadedModel}
+          ref={ref}
+        />
+        {playback?.url === url && playback.fit === fit && (
+          <ClipControls key={url + fit} playback={playback} />
+        )}
+      </div>
       {error && <div className="error-box">模型预览失败：{error}</div>}
       {!fit && (
         <small className="muted">拖动旋转 · 滚轮缩放 · glTF / GLB / OBJ</small>
@@ -233,4 +274,49 @@ function dispose(model: THREE.Object3D) {
       }
     }
   });
+}
+
+function ClipControls({ playback }: { playback: Playback }) {
+  const [active, setActive] = useState(false);
+  return (
+    <div
+      role="group"
+      aria-label="动画预览"
+      style={{
+        position: "absolute",
+        left: 8,
+        top: 8,
+        display: "flex",
+        gap: 8,
+        width: "max-content",
+        maxWidth: "calc(100% - 16px)",
+      }}
+    >
+      <select
+        aria-label="模型动画"
+        style={{ minWidth: 0 }}
+        onChange={(event) => {
+          playback.driver.select(Number(event.target.value));
+          setActive(false);
+          playback.repaint();
+        }}
+      >
+        {playback.driver.clips.map((clip, index) => (
+          <option key={index} value={index}>
+            {clip.name || "动画 " + (index + 1)}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        style={{ flexShrink: 0 }}
+        onClick={() => {
+          setActive(playback.driver.toggle());
+          playback.repaint();
+        }}
+      >
+        {active ? "暂停动画" : "播放动画"}
+      </button>
+    </div>
+  );
 }

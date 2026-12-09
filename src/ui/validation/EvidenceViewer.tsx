@@ -2,7 +2,10 @@ import { memo, useLayoutEffect, useRef, useState } from "react";
 import { assetUrl } from "../api";
 import { Field } from "../components";
 import { Icon } from "../Icon";
-import { guardEvidencePlayback } from "./evidence-playback";
+import {
+  guardEvidencePlayback,
+  pairedBaselineKeyframeTime,
+} from "./evidence-playback";
 import type { Evidence, Selection, ValidationRun } from "./types";
 import type { Region } from "./flow";
 
@@ -94,6 +97,7 @@ export function EvidenceViewer({
 }) {
   const item = run.evidence.find((e) => e.id === selection.evidenceId);
   const video = useRef<HTMLVideoElement>(null);
+  const baselineVideo = useRef<HTMLVideoElement>(null);
   const start = useRef<[number, number] | null>(null);
   const [cursor, setCursor] = useState(0);
   const [annotate, setAnnotate] = useState(false);
@@ -247,10 +251,16 @@ export function EvidenceViewer({
                   {baseline.record.snapshotId.slice(0, 10)}
                 </figcaption>
                 <Media
-                  key={JSON.stringify([baseline.run.id, previous.id])}
+                  key={JSON.stringify([
+                    baseline.run.id,
+                    baseline.run.snapshotId,
+                    previous.id,
+                    previous.sha256,
+                  ])}
                   runId={baseline.run.id}
                   item={previous}
                   active={active}
+                  videoRef={baselineVideo}
                 />
                 {baseline.integrityError && (
                   <p className="validation-error">{baseline.integrityError}</p>
@@ -295,6 +305,11 @@ export function EvidenceViewer({
               </button>
             </div>
           )}
+          {compare && item.kind === "video" && previous && (
+            <p className="muted">
+              点击关键帧时，基准有唯一对应画面且可跳转才一起定位。手动拖动进度条互不影响。
+            </p>
+          )}
           <div className="validation-keyframes" aria-label="事件关键帧">
             {run.evidence
               .filter((e) => e.kind === "image")
@@ -304,9 +319,25 @@ export function EvidenceViewer({
                   title={e.point}
                   onClick={() => {
                     if (item.kind === "video" && video.current) {
+                      const other = baselineVideo.current;
+                      const baselineTime =
+                        compare && active && previous && other
+                          ? pairedBaselineKeyframeTime({
+                              run,
+                              current: item,
+                              currentMedia: video.current,
+                              keyframe: e,
+                              displayedBaseline: previous,
+                              baselineMedia: other,
+                            })
+                          : undefined;
                       video.current.currentTime = e.start;
                       video.current.pause();
                       setCursor(e.start);
+                      if (other && baselineTime !== undefined) {
+                        other.pause();
+                        other.currentTime = baselineTime;
+                      }
                     } else select(e);
                   }}
                 >

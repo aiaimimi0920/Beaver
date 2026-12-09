@@ -52,12 +52,21 @@ pub(crate) fn state_operation(
             .and_then(|id| deliveries.get(id).cloned())
             .unwrap_or(Value::Null);
     }
-    Ok(json!({
-        "projects": projects,
-        "tasks": tasks,
-        "settings": settings,
-        "features": serde_json::from_str::<Value>(include_str!("../../../dist-native/features.json"))?
-    }))
+    // The owned records are already JSON; move them into the response without
+    // having json! serialize and rebuild each task's baseline and history.
+    Ok(Value::Object(
+        [
+            ("projects".into(), Value::Array(projects)),
+            ("tasks".into(), Value::Array(tasks)),
+            ("settings".into(), settings),
+            (
+                "features".into(),
+                serde_json::from_str(include_str!("../../../dist-native/features.json"))?,
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    ))
 }
 
 /// Registered projects whose task records are owned by project storage.
