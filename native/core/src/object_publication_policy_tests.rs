@@ -402,7 +402,7 @@ fn publication_uses_frozen_baseline_paths_after_an_author_edits_metadata() -> Re
         fs::read_to_string(f.temp.path().join("hero.tscn"))?,
         "replacement scene"
     );
-    let Fixture { runtime, temp } = f;
+    let crate::object_catalog_test_fixture::Fixture { runtime, temp } = f;
     drop(runtime);
     let reopened = ProjectStore::open(temp.path(), "project-1")?.into_runtime();
     assert_eq!(publication::publish(&reopened, &request)?, published);
