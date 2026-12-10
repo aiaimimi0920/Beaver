@@ -5,6 +5,7 @@ import { errorMessage } from "../notification-state";
 import { categories, newDefinition, type Category, type Flow } from "./flow";
 import type { Mutate } from "./types";
 import { FlowConfig } from "./FlowConfig";
+import { focusInvalidFlowNumber } from "./FlowNumberField";
 import { FlowLineListField } from "./FlowLineListField";
 import { focusInvalidStepJson, StepsEditor } from "./StepsEditor";
 
@@ -57,7 +58,12 @@ export function FlowEditor({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (!advanced && focusInvalidStepJson(e.currentTarget)) return;
+          if (
+            !advanced &&
+            (focusInvalidFlowNumber(e.currentTarget) ||
+              focusInvalidStepJson(e.currentTarget))
+          )
+            return;
           void save();
         }}
       >
@@ -67,7 +73,12 @@ export function FlowEditor({
             checked={advanced}
             onChange={(e) => {
               const checked = e.currentTarget.checked;
-              if (checked && focusInvalidStepJson(e.currentTarget.form)) return;
+              if (
+                checked &&
+                (focusInvalidFlowNumber(e.currentTarget.form) ||
+                  focusInvalidStepJson(e.currentTarget.form))
+              )
+                return;
               setAdvanced(checked);
               setJson(JSON.stringify(definition, null, 2));
             }}

@@ -1,6 +1,7 @@
 use crate::{
     asset_delivery_files::{self as artifacts, Candidate},
     asset_task,
+    asset_work_inputs::Captured,
     files::{Files, Snapshot},
     framework_contract::{Configuration, Job},
     framework_operations::{self as operations, Operation},
@@ -15,13 +16,15 @@ use std::{
 
 pub struct Prepared {
     task: Value,
-    state: asset_task::State,
+    asset_revision: u64,
+    asset_session: Option<String>,
     configuration: Configuration,
     workspace: PathBuf,
     context: Value,
     candidate: Option<Candidate>,
     snapshot: Snapshot,
     inputs: Vec<(String, Snapshot)>,
+    input_export: Option<(String, Vec<Captured>)>,
 }
 
 pub fn prepare(
@@ -33,7 +36,7 @@ pub fn prepare(
 ) -> Result<Prepared> {
     let task: Value = store.get("task", id)?.context("Missing task")?;
     crate::object_framework::require_legacy(&task)?;
-    let state = asset_task::get(store, id)?;
+    let mut state = asset_task::get(store, id)?;
     let configuration = crate::framework::configuration(store, id)?;
     let workspace = files.resolve_workspace(
         id,
@@ -46,6 +49,7 @@ pub fn prepare(
     let mut candidate = None;
     let mut snapshot = Snapshot::new();
     let mut inputs = Vec::new();
+    let mut input_export = None;
     match job {
         Job::Callback { request } => {
             ensure!(
@@ -101,15 +105,16 @@ pub fn prepare(
             let attempt = state
                 .work
                 .attempts
-                .iter()
+                .iter_mut()
                 .find(|a| &a.id == attempt_id)
                 .context("Unknown task attempt")?;
-            let inputs = attempt
+            let manifest = attempt
                 .input_files
-                .as_ref()
+                .take()
                 .context("This historical attempt has no captured input manifest")?;
-            ensure!(!inputs.is_empty(), "Attempt has no file inputs to export");
-            snapshot.extend(inputs.iter().map(|i| (i.path.clone(), i.sha256.clone())));
+            ensure!(!manifest.is_empty(), "Attempt has no file inputs to export");
+            snapshot.extend(manifest.iter().map(|i| (i.path.clone(), i.sha256.clone())));
+            input_export = Some((attempt.id.clone(), manifest));
         }
         Job::Dependencies { command, paths } => {
             command.validate()?;
@@ -120,15 +125,18 @@ pub fn prepare(
         }
     }
     let context = json!({"protocolVersion":1,"taskId":id,"workspace":workspace,"dataRoot":files.root(),"threadId":task["threadId"],"turnId":task["turnId"],"sessionId":state.session_id,"checkpoint":state.checkpoint,"attemptId":state.work.attempts.iter().find(|a|a.status=="running").map(|a|&a.id),"configurationRevision":configuration.revision});
+    // Keep only freshness markers and the selected export input across worker execution.
     Ok(Prepared {
         task,
-        state,
+        asset_revision: state.revision,
+        asset_session: state.session_id,
         configuration,
         workspace,
         context,
         candidate,
         snapshot,
         inputs,
+        input_export,
     })
 }
 
@@ -167,7 +175,12 @@ pub fn execute(
             cancelled,
         )?,
         Job::InputExport { attempt_id } => {
-            json!({"attemptId":attempt_id,"manifest":prepared.state.work.attempts.iter().find(|a|&a.id==attempt_id).unwrap().input_files,"path":artifacts::export_snapshot(&files,&prepared.snapshot)?,"source":"frozen-attempt-inputs"})
+            let (_, manifest) = prepared
+                .input_export
+                .as_ref()
+                .filter(|(id, _)| id == attempt_id)
+                .context("Prepared input export does not match the requested attempt")?;
+            json!({"attemptId":attempt_id,"manifest":manifest,"path":artifacts::export_snapshot(&files,&prepared.snapshot)?,"source":"frozen-attempt-inputs"})
         }
         Job::Dependencies { command, paths } => crate::framework_inputs::scan(
             &files,
@@ -191,8 +204,8 @@ pub fn execute(
     let stale = task["threadId"] != prepared.task["threadId"]
         || task["turnId"] != prepared.task["turnId"]
         || task["status"] != prepared.task["status"]
-        || state.revision != prepared.state.revision
-        || state.session_id != prepared.state.session_id
+        || state.revision != prepared.asset_revision
+        || state.session_id != prepared.asset_session
         || current != prepared.configuration;
     let mut saved = operation.clone();
     saved.status = if stale { "stale" } else { "succeeded" }.into();
@@ -213,3 +226,7 @@ pub fn execute(
     })?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "framework_jobs_prepared_tests.rs"]
+mod prepared_tests;

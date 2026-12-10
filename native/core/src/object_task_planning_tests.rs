@@ -210,3 +210,111 @@ fn proposal_validation_and_receipt_failure_leave_draft_and_session_unchanged() -
     assert!(object_tasks::get_draft(&fixture.runtime, "project-1", "main")?.is_none());
     Ok(())
 }
+
+#[test]
+fn recovery_decodes_late_rows_before_writes_and_preserves_nonrunning_records() -> Result<()> {
+    let f = Fixture::new()?;
+    let start_named = |id: &str| -> Result<Session> {
+        let mut args = input();
+        args.request_id = id.into();
+        args.draft_id = format!("{id}-draft");
+        Ok(start(&f.runtime, &args)?.session)
+    };
+    let first = start_named("run-a")?;
+    let key = RoundKey::from(&first);
+    round::bind(&f.runtime, &key, "owned-test-thread", None)?;
+    round::bind(
+        &f.runtime,
+        &key,
+        "owned-test-thread",
+        Some("owned-test-turn"),
+    )?;
+    let second = start_named("run-b")?;
+    let waiting = start_named("wait")?;
+    round::questions(
+        &f.runtime,
+        &RoundKey::from(&waiting),
+        &json!({"questions":[question("style", 100)]}),
+    )?;
+    let reviewed = start_named("review")?;
+    round::propose(&f.runtime, &RoundKey::from(&reviewed), proposal())?;
+
+    let handle = f.runtime.store();
+    let raw = |id: &str| -> Result<String> {
+        Ok(handle.lock().unwrap().connection.query_row(
+            "SELECT value FROM entities WHERE kind=? AND id=?",
+            [repository::KIND, id],
+            |row| row.get(0),
+        )?)
+    };
+    let original_a = raw(&first.id)?;
+    let original_b = raw(&second.id)?;
+    let original_wait = raw(&waiting.id)?;
+    let original_review = raw(&reviewed.id)?;
+    handle.lock().unwrap().connection.execute_batch(
+        "CREATE TRIGGER fixture_read_before_write BEFORE UPDATE ON entities
+        WHEN new.kind='object_task_planning' AND new.id='run-a'
+        BEGIN SELECT RAISE(ABORT,'premature update'); END;",
+    )?;
+    for corrupt in [
+        "INSERT INTO entities(kind,id,value) VALUES('object_task_planning','zz-late','{')",
+        "INSERT INTO entities(kind,id,value) VALUES('object_task_planning','zz-late',X'414243')",
+        "INSERT INTO entities(kind,id,value) VALUES('object_task_planning','zz-late',CAST(X'FF61' AS TEXT))",
+    ] {
+        handle.lock().unwrap().connection.execute(corrupt, [])?;
+        let error = recover(&mut handle.lock().unwrap()).unwrap_err();
+        assert!(!error.to_string().contains("premature update"));
+        handle.lock().unwrap().connection.execute(
+            "DELETE FROM entities WHERE kind=? AND id='zz-late'",
+            [repository::KIND],
+        )?;
+        assert_eq!(raw(&first.id)?, original_a);
+        assert_eq!(raw(&second.id)?, original_b);
+    }
+
+    // Parsing succeeded, but the second save now fails. The first update
+    // must roll back in the same transaction.
+    {
+        let store = handle.lock().unwrap();
+        store
+            .connection
+            .execute_batch("DROP TRIGGER fixture_read_before_write;")?;
+        store.connection.execute(
+            "UPDATE entities SET value=json_set(value,'$.session.revision',?)
+             WHERE kind=? AND id=?",
+            rusqlite::params![MAX_REVISION as i64, repository::KIND, second.id],
+        )?;
+    }
+    let error = recover(&mut handle.lock().unwrap()).unwrap_err();
+    assert_eq!(error.to_string(), "OBJECT_PLANNING_REVISION_EXHAUSTED");
+    assert_eq!(raw(&first.id)?, original_a);
+    handle.lock().unwrap().connection.execute(
+        "UPDATE entities SET value=? WHERE kind=? AND id=?",
+        [original_b.as_str(), repository::KIND, &second.id],
+    )?;
+
+    recover(&mut handle.lock().unwrap())?;
+    let recovered = raw(&first.id)?;
+    let interrupted: Record = serde_json::from_str(&recovered)?;
+    let prior: Record = serde_json::from_str(&original_a)?;
+    assert_eq!(interrupted.session.status, Status::Interrupted);
+    assert_eq!(interrupted.session.revision, prior.session.revision + 1);
+    assert_eq!(interrupted.session.thread_id, prior.session.thread_id);
+    assert_eq!(interrupted.session.turn_id, prior.session.turn_id);
+    assert_eq!(interrupted.baseline, prior.baseline);
+    assert_eq!(interrupted.context, prior.context);
+    let other: Record = serde_json::from_str(&raw(&second.id)?)?;
+    assert_eq!(other.session.status, Status::Interrupted);
+    assert_eq!(raw(&waiting.id)?, original_wait);
+    assert_eq!(raw(&reviewed.id)?, original_review);
+    recover(&mut handle.lock().unwrap())?;
+    assert_eq!(raw(&first.id)?, recovered);
+
+    let request = command(&interrupted.session, "explicit-resume");
+    let next = resume(&f.runtime, &request)?;
+    assert!(next.launch);
+    assert_ne!(next.session.round_id, interrupted.session.round_id);
+    assert!(next.session.thread_id.is_none() && next.session.turn_id.is_none());
+    assert!(!resume(&f.runtime, &request)?.launch);
+    Ok(())
+}

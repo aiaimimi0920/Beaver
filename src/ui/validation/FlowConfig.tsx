@@ -1,6 +1,7 @@
 import { Field } from "../components";
 import type { Definition } from "./flow";
 import { FlowLineListField } from "./FlowLineListField";
+import { FlowNumberField } from "./FlowNumberField";
 
 export function FlowConfig({
   definition,
@@ -19,43 +20,35 @@ export function FlowConfig({
         <legend>运行配置</legend>
         <div className="validation-form-grid">
           <Field label="宽度">
-            <input
-              type="number"
+            <FlowNumberField
               min={64}
               max={3840}
-              required
               value={config.width}
-              onChange={(e) => update({ width: Number(e.target.value) })}
+              change={(width) => update({ width })}
             />
           </Field>
           <Field label="高度">
-            <input
-              type="number"
+            <FlowNumberField
               min={64}
               max={2160}
-              required
               value={config.height}
-              onChange={(e) => update({ height: Number(e.target.value) })}
+              change={(height) => update({ height })}
             />
           </Field>
           <Field label="帧率">
-            <input
-              type="number"
+            <FlowNumberField
               min={1}
               max={60}
-              required
               value={config.fps}
-              onChange={(e) => update({ fps: Number(e.target.value) })}
+              change={(fps) => update({ fps })}
             />
           </Field>
           <Field label="随机种子">
-            <input
-              type="number"
+            <FlowNumberField
               min={0}
               max={4294967295}
-              required
               value={config.seed}
-              onChange={(e) => update({ seed: Number(e.target.value) })}
+              change={(seed) => update({ seed })}
             />
           </Field>
           <Field label="语言">
@@ -66,14 +59,12 @@ export function FlowConfig({
             />
           </Field>
           <Field label="相似度阈值">
-            <input
-              type="number"
+            <FlowNumberField
               min={0.8}
               max={1}
               step={0.001}
-              required
               value={config.threshold}
-              onChange={(e) => update({ threshold: Number(e.target.value) })}
+              change={(threshold) => update({ threshold })}
             />
           </Field>
         </div>
@@ -141,18 +132,13 @@ export function FlowConfig({
                   ] as const
                 ).map(([key, title]) => (
                   <Field key={key} label={title}>
-                    <input
-                      type="number"
+                    <FlowNumberField
                       min={1}
-                      required
                       value={roaming[key]}
-                      onChange={(e) =>
+                      change={(value) =>
                         change({
                           ...definition,
-                          roaming: {
-                            ...roaming,
-                            [key]: Number(e.target.value),
-                          },
+                          roaming: { ...roaming, [key]: value },
                         })
                       }
                     />

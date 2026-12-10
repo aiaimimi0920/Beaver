@@ -1,4 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { decodeBase64Bytes } from "../shared/base64-bytes";
 import type { FrozenMediaContent } from "../shared/frozen-media";
 
@@ -10,6 +16,18 @@ export function frozenPixelInspectionWidth(width: number, height: number) {
   return width > 0 && height > 0 && Math.max(width, height) <= 128
     ? width * 4
     : null;
+}
+
+export function frozenImagePreviewStyle(enlarged?: number): CSSProperties {
+  if (enlarged === undefined)
+    return { maxWidth: "100%", maxHeight: "32rem", objectFit: "contain" };
+  return {
+    width: enlarged,
+    maxWidth: "none",
+    maxHeight: "none",
+    imageRendering: "pixelated",
+    display: "block",
+  };
 }
 
 function FrozenImage({
@@ -29,26 +47,44 @@ function FrozenImage({
     enlarged: number;
   }>();
   const [zoom, setZoom] = useState(false);
+  const viewport = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // A new inspection starts at the original upper-left pixel.
+    if (zoom) viewport.current?.scrollTo(0, 0);
+  }, [zoom]);
   return (
     <>
-      <img
-        src={url}
-        alt={name}
-        style={{
-          maxWidth: "100%",
-          maxHeight: "32rem",
-          objectFit: "contain",
-          background: zoom && checkered ? CHECKER : undefined,
-          width: zoom ? inspection?.enlarged : undefined,
-          imageRendering: zoom ? "pixelated" : undefined,
-        }}
-        onLoad={({ currentTarget: image }) => {
-          const { naturalWidth: width, naturalHeight: height } = image;
-          const enlarged = frozenPixelInspectionWidth(width, height);
-          if (enlarged !== null) setInspection({ width, height, enlarged });
-        }}
-        onError={onError}
-      />
+      <div
+        ref={viewport}
+        role={zoom ? "region" : undefined}
+        aria-label={zoom ? "放大的像素预览，可滚动" : undefined}
+        tabIndex={zoom ? 0 : undefined}
+        style={
+          zoom
+            ? {
+                maxWidth: "100%",
+                minWidth: 0,
+                maxHeight: "32rem",
+                overflow: "auto",
+              }
+            : { display: "contents" }
+        }
+      >
+        <img
+          src={url}
+          alt={name}
+          style={{
+            ...frozenImagePreviewStyle(zoom ? inspection?.enlarged : undefined),
+            background: zoom && checkered ? CHECKER : undefined,
+          }}
+          onLoad={({ currentTarget: image }) => {
+            const { naturalWidth: width, naturalHeight: height } = image;
+            const enlarged = frozenPixelInspectionWidth(width, height);
+            if (enlarged !== null) setInspection({ width, height, enlarged });
+          }}
+          onError={onError}
+        />
+      </div>
       {inspection && (
         <div>
           <small>

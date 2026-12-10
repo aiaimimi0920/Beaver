@@ -248,14 +248,15 @@ pub fn adopt(runtime: &ProjectRuntime, input: &SessionRequest) -> Result<Session
 /// Recovery only marks interrupted work; it never launches Codex or spends again.
 pub fn recover(store: &mut crate::store::Store) -> Result<()> {
     store.transaction(|db| {
-        for mut record in storage::read_all::<Record>(db, repository::KIND)? {
-            if record.session.status == Status::Running {
-                record.session.status = Status::Interrupted;
-                record.session.error = Some(
-                    "Planning interrupted by host shutdown; start a new request to retry.".into(),
-                );
-                repository::save(db, &mut record)?;
-            }
+        let running = storage::read_matching::<Record>(db, repository::KIND, |record| {
+            record.session.status == Status::Running
+        })?;
+        // Finish reading and validating the entire history before any write.
+        for mut record in running {
+            record.session.status = Status::Interrupted;
+            record.session.error =
+                Some("Planning interrupted by host shutdown; start a new request to retry.".into());
+            repository::save(db, &mut record)?;
         }
         Ok(())
     })

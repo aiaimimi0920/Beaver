@@ -10,7 +10,7 @@ import { assetUrl, call, type Run } from "./api";
 import { PagedText } from "./PagedText";
 import { TaskResourceDownload } from "./TaskResourceDownload";
 import { PagedEditor } from "./PagedEditor";
-import { ModelPreview } from "./ModelPreview";
+import { TaskResourceModel } from "./TaskResourceModel";
 import { listedObjMtl } from "./model-preview-obj";
 import { saveExactDocument } from "./document-save-receipt";
 import {
@@ -338,7 +338,13 @@ function ScopedTaskResources({
             onError={() => setError("音频预览失败，请刷新或打开工作副本。")}
           />
         ) : /\.(glb|gltf|obj)$/i.test(selected) ? (
-          <ModelPreview url={url} fit readObjMtl={readObjMtl} />
+          <TaskResourceModel
+            key={url}
+            visible={paneVisible && currentCatalog}
+            url={url}
+            fit
+            readObjMtl={readObjMtl}
+          />
         ) : readable && currentText && "error" in currentText ? (
           <div role="alert">
             <PagedText text={currentText.error} label="文件读取错误" />

@@ -80,10 +80,26 @@ pub(crate) fn all_runs(connection: &Connection) -> Result<Vec<RunRecord>> {
 }
 
 pub(crate) fn read_all<T: DeserializeOwned>(connection: &Connection, kind: &str) -> Result<Vec<T>> {
+    read_matching(connection, kind, |_| true)
+}
+
+/// Decode every row in the original order, retaining only matching records.
+pub(crate) fn read_matching<T: DeserializeOwned>(
+    connection: &Connection,
+    kind: &str,
+    mut matches: impl FnMut(&T) -> bool,
+) -> Result<Vec<T>> {
     let mut statement =
         connection.prepare("SELECT value FROM entities WHERE kind=? ORDER BY id")?;
     let rows = statement.query_map([kind], |row| row.get::<_, String>(0))?;
-    rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    let mut records = Vec::new();
+    for row in rows {
+        let record = serde_json::from_str(&row?)?;
+        if matches(&record) {
+            records.push(record);
+        }
+    }
+    Ok(records)
 }
 
 #[cfg(test)]
