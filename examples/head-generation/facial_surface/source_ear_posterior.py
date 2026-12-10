@@ -1,6 +1,7 @@
 """Round the lower ear junction by routing its opening behind the pinna."""
 
 import inspect
+from source_profile_edge import lower_outline_offset, fair_lower_outline
 
 
 def _smooth_fade(value):
@@ -96,6 +97,8 @@ def fit_posterior_ear_return(data, reports):
     else:
         raise ValueError("Posterior ear return would invert a face")
 
+    outline = fair_lower_outline(data, skin_or_ear - fixed)
+
     def runtime_anchor(i):
         p = data.vertices[i].co
         return [p.x, p.y, p.z + .021]
@@ -115,7 +118,7 @@ def fit_posterior_ear_return(data, reports):
             "lower_root_depth_offsets_m": [offsets[i].y * scale for i in bridge],
             "maximum_lobe_lift_m": max(d.z * scale for d in offsets.values()),
             "maximum_lobe_tuck_m": max(abs(d.x) * scale for d in offsets.values()),
-            "topology_unchanged": True}
+            "topology_unchanged": True, "lower_outline": outline}
 
 
 def adapt_posterior_ear(pipeline, ear_source):
@@ -126,10 +129,14 @@ def adapt_posterior_ear(pipeline, ear_source):
         marker,
         '        from ear_silhouette import fit_posterior_ear_return\n'
         '        report["ear_posterior_return"] = fit_posterior_ear_return(data, report["ear_root_fit"])\n'
+        '        for loop in data.loops:\n'
+        '            v = data.vertices[loop.vertex_index].co\n'
+        '            data.uv_layers["UV2"].data[loop.index].uv = faceuv(v.x, v.z + 0.021)\n'
         + marker,
     )
     ear_source += "\n\n" + "\n".join(inspect.getsource(helper) for helper in (
-        _smooth_fade, lower_return_weight, ear_transition_offset, fit_posterior_ear_return,
+        _smooth_fade, lower_return_weight, ear_transition_offset, lower_outline_offset,
+        fair_lower_outline, fit_posterior_ear_return,
     ))
     compile(pipeline, "<posterior ear pipeline>", "exec")
     compile(ear_source, "<posterior ear source>", "exec")
