@@ -1,9 +1,12 @@
 """Regression of repair eligibility, not permission to waive final mesh checks."""
 
 import ast
+from types import SimpleNamespace
 from pathlib import Path
 import unittest
-from source_optional_bridges import adapt_bridge_pair_source, adapt_ear_boundary_source
+from source_optional_bridges import (
+    adapt_bridge_pair_source, adapt_ear_boundary_source, protect_swept_chin_support,
+)
 
 RECIPE = Path(__file__).resolve().parents[1] / "checkpoints/current"
 
@@ -62,9 +65,23 @@ class OptionalBridgeTests(unittest.TestCase):
             ]
 
         self.assertEqual(checks(old), checks(new))
+        self.assertEqual(checks(old), checks(adapt_ear_boundary_source(old, protect_sweep=True)))
         # The scope restriction mentions bridge_ids, so remains among these checks.
         self.assertIn("Bridge outside authorized local support", new)
         self.assertIn("Ear-jaw rim fairing inverted a face", new)
+
+    def test_sweep_limits_only_interior_support_and_keeps_real_rim_target(self):
+        before = [(0., 0., 0.), (1., 0., 0.), (0., 1., 0.)]
+        proposal = [(.1, 0., 0.), (1., 0., 0.), (0., -2., 0.)]
+        vertices = [SimpleNamespace(co=p) for p in before]
+        poly = SimpleNamespace(vertices=(0, 1, 2), area=1.)
+        poly.normal = SimpleNamespace(dot=lambda _: vertices[2].co[1])
+        data = SimpleNamespace(vertices=vertices, polygons=[poly], update=lambda: None)
+        out = protect_swept_chin_support(data, before, proposal, {0, 1}, {2}, [None])
+        self.assertEqual(out[:2], proposal[:2])
+        self.assertEqual(out[2], (0., .25, 0.))
+        with self.assertRaisesRegex(ValueError, "retain the posterior rim"):
+            protect_swept_chin_support(data, before, proposal, {0, 1, 2}, set(), [None])
 
     def test_contract_drift_is_rejected(self):
         with self.assertRaises(ValueError):

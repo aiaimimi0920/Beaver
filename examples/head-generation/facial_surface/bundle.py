@@ -322,11 +322,15 @@ def depth(x, y):"""
             (snapshot / "face_style.json").write_text(
                 json.dumps(baseline_style, indent=2)
             )
+            swept_chin = (
+                preserve_center_fold and family_report is not None
+                and family_report["template"]["id"] == "broad-blunt-chin-v3"
+            )
             pipeline = (recipe / "pipeline.py").read_text()
             if preserve_center_fold:
                 pipeline = instrument_pipeline(pipeline)
                 from source_jaw_contour import adapt_jaw_contour
-                pipeline = adapt_jaw_contour(pipeline)
+                pipeline = adapt_jaw_contour(pipeline, sections_enabled=swept_chin)
                 pipeline = adapt_single_rim(pipeline)
             pipeline = once(
                 pipeline,
@@ -338,7 +342,7 @@ def depth(x, y):"""
                 adapt_bridge_pair_source((recipe / "bridge_pairs.py").read_text())
             )
             (snapshot / "ear_boundary.py").write_text(
-                adapt_ear_boundary_source((recipe / "ear_boundary.py").read_text())
+                adapt_ear_boundary_source((recipe / "ear_boundary.py").read_text(), protect_sweep=swept_chin)
             )
             if preserve_center_fold:
                 shell_path = snapshot / "shell.py"
@@ -369,7 +373,7 @@ def depth(x, y):"""
             if preserve_center_fold:
                 from source_lower_topology import adapt_lower_topology
                 shell_path = snapshot / "shell.py"
-                shell_path.write_text(adapt_lower_topology(shell_path.read_text()))
+                shell_path.write_text(adapt_lower_topology(shell_path.read_text(), sweep_enabled=swept_chin))
             if ear_design is not None:
                 boundary_path = snapshot / "ear_boundary.py"
                 boundary_path.write_text(

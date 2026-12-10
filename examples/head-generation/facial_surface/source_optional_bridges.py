@@ -15,7 +15,36 @@ def adapt_bridge_pair_source(source):
     )
 
 
-def adapt_ear_boundary_source(source):
+def protect_swept_chin_support(data, before, result, rim, interior, normals):
+    """Keep the rim displacement; limit legacy smoothing in its new support mesh."""
+    touched = [(p, n) for p, n in zip(data.polygons, normals)
+               if any(i in rim or i in interior for i in p.vertices)]
+    factors = {i: 1.0 for i in interior}
+    for _ in range(24):
+        for i in rim:
+            data.vertices[i].co = result[i]
+        for i, t in factors.items():
+            data.vertices[i].co = tuple(a + t * (b - a) for a, b in zip(before[i], result[i]))
+        data.update()
+        bad = [p for p, n in touched if p.area <= 1e-12 or p.normal.dot(n) <= 0]
+        if not bad:
+            return [tuple(v.co) for v in data.vertices]
+        affected = {i for p in bad for i in p.vertices if i in factors}
+        if not affected:
+            break
+        for i in affected:
+            factors[i] *= .5
+    raise ValueError("Chin transition cannot retain the posterior rim without inverting a face")
+
+
+def adapt_ear_boundary_source(source, protect_sweep=False):
+    if protect_sweep:
+        import inspect
+        anchor = "def fair_ear_jaw_rim(data,reports):"
+        source = once(source, anchor, inspect.getsource(protect_swept_chin_support) + "\n\n" + anchor)
+        source = once(source, "    safe=list(result)\n",
+                      "    result=protect_swept_chin_support(data,before,result,selected,interior,normals)\n"
+                      "    safe=list(result)\n")
     source = once(
         source,
         "assert len(initial_bridge_groups)==2, 'Expected two initial constrained bridges'",

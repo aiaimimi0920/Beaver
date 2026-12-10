@@ -42,7 +42,19 @@ class JawContourTests(unittest.TestCase):
         source = adapt_jaw_contour(p.read_text())
         self.assertEqual(source.count('report["jaw_rim_curve"]'), 1)
         self.assertLess(source.index('report["jaw_rim_curve"]'), source.index('report["ear_shared_seams"]'))
+        fair = source.index('report["jaw_rim_curve"]')
+        atlas = source.index('uv = faceuv(v.x, v.z + 0.021)', fair)
+        normals = source.index("data.normals_split_custom_set", fair)
+        self.assertLess(fair, atlas)
+        self.assertLess(atlas, normals)
         compile(source, str(p), "exec")
+
+    def test_profile_selection_does_not_change_default_mouth_or_normal_guards(self):
+        p = Path(__file__).resolve().parents[1] / "checkpoints/current/pipeline.py"
+        on = adapt_jaw_contour(p.read_text(), sections_enabled=True)
+        off = adapt_jaw_contour(p.read_text(), sections_enabled=False)
+        self.assertEqual(on.replace('report["ear_root_fit"], True)', 'report["ear_root_fit"], False)'), off)
+
 
 
 if __name__ == "__main__":

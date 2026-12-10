@@ -3,6 +3,9 @@
 import inspect
 from source_mouth_templates import replace_once
 from source_front_chin import front_chin_lift, shape_front_chin
+from source_chin_loft import (CHIN_SECTION_FIELDS, chin_section_weight, constrain_chin_loft,
+                              limit_chin_mouth_pose, mouth_pose_margin, reconstruct_jaw_sections)
+
 
 
 def contour_targets(points):
@@ -26,7 +29,7 @@ def contour_targets(points):
     return result + [end]
 
 
-def fair_jaw_rim(mesh, calibration, ear_reports):
+def fair_jaw_rim(mesh, calibration, ear_reports, sections_enabled=True):
     from collections import Counter, defaultdict
     from mathutils import Vector
     from mathutils.kdtree import KDTree
@@ -135,6 +138,23 @@ def fair_jaw_rim(mesh, calibration, ear_reports):
         raise ValueError("No topology-safe front chin correction")
     chin_move = max((coords[i] - p).length for i, p in chin_base.items())
 
+    loft, loft_scale = {}, 0.0
+    if sections_enabled:
+        loft = reconstruct_jaw_sections(coords, skin, faces, rim_ids, height)
+        mouth = mesh.attributes.get("MouthOpenDelta")
+        if mouth is None:
+            raise ValueError("Missing mouth displacement for chin reconstruction")
+        loft = limit_chin_mouth_pose(coords, loft, faces, [p.vector for p in mouth.data])
+        loft_base = {i: coords[i] for i in loft}
+        loft_faces = {j for i in loft for j in incident[i]}
+        for loft_scale in (1.0, .9, .8, .65, .5, .25, 0.0):
+            for i, p in loft.items():
+                coords[i] = loft_base[i].lerp(p, loft_scale)
+            if valid(loft_faces):
+                break
+        if not loft or loft_scale == 0:
+            raise ValueError("No topology-safe jaw section reconstruction")
+
     floor = height * 0.004
     spacing = floor * 1.04
 
@@ -197,13 +217,21 @@ def fair_jaw_rim(mesh, calibration, ear_reports):
         "near_pairs_remaining": remaining,
         "front_chin_vertices": len(chin), "front_chin_scale": chin_scale,
         "front_chin_max_lift_m": chin_move, "front_chin_moves_posterior_rim": False,
+        "jaw_section_vertices": len(loft), "jaw_section_scale": loft_scale,
     }
 
 
-def adapt_jaw_contour(source):
+def adapt_jaw_contour(source, sections_enabled=True):
     anchor = '        report["ear_shared_seams"] = verify_ear_seams(data, report["ear_root_fit"])'
-    helpers = "\n\n".join(inspect.getsource(f) for f in (front_chin_lift, shape_front_chin, contour_targets, fair_jaw_rim))
+    helpers = (front_chin_lift, shape_front_chin, chin_section_weight,
+               constrain_chin_loft, reconstruct_jaw_sections, mouth_pose_margin, limit_chin_mouth_pose, contour_targets, fair_jaw_rim)
+    helpers = f"CHIN_SECTION_FIELDS = {CHIN_SECTION_FIELDS!r}\n\n" + "\n\n".join(inspect.getsource(f) for f in helpers)
     source = replace_once(source, "from main_curve import is_collinear_refinement", helpers + "\n\nfrom main_curve import is_collinear_refinement")
     return replace_once(
-        source, anchor, '        report["jaw_rim_curve"] = fair_jaw_rim(data, C, report["ear_root_fit"])\n' + anchor,
+        source, anchor,
+        f'        report["jaw_rim_curve"] = fair_jaw_rim(data, C, report["ear_root_fit"], {sections_enabled!r})\n'
+        '        # SDF requires the same planar UV2 projection used before joining.\n'
+        '        for loop in data.loops:\n'
+        '            v = data.vertices[loop.vertex_index].co\n'
+        '            data.uv_layers["UV2"].data[loop.index].uv = faceuv(v.x, v.z + 0.021)\n' + anchor,
     )

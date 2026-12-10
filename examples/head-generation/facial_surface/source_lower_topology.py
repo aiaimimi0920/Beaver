@@ -33,6 +33,68 @@ def lower_front_band(row, cols, transition):
     return result
 
 
+def build_chin_sweep(verts, rows, outer):
+    """Continue the sparse chin rows directly into the cheek rail."""
+    assert len(rows) == len(outer) >= 3 and rows[0][-1] == outer[0]
+    underside, cheek = [], []
+    stations = list(range(0, len(rows), 2))
+    if stations[-1] != len(rows) - 1:
+        stations.append(len(rows) - 1)
+
+    # Keep the seam to the already accepted posterior collar byte-for-byte.
+    # Only the foremost band is re-routed: its front side vertex used to
+    # feed both the cap and a separate strip, concentrating the curvature.
+    for lo, hi in zip(stations, stations[1:]):
+        near, far = rows[lo], rows[hi]
+        for j in range(len(near) - 2):
+            underside.append((near[j+1], near[j], far[j], far[j+1]))
+        if lo == 0 and hi == 2:
+            shoulder = outer[1]
+            cheek.extend(((near[-1], near[-2], far[-2], shoulder),
+                          (far[-2], far[-1], outer[2], shoulder)))
+            # The first side station is no longer needed, but the next
+            # station is still the exact outer rail of the posterior collar.
+        else:
+            if hi - lo == 2:
+                mid = rows[lo+1][-1]
+                underside.extend(((near[-1], near[-2], far[-2], mid),
+                                  (mid, far[-2], far[-1])))
+            else:
+                underside.append((near[-1], near[-2], far[-2], far[-1]))
+            for k in range(lo, hi):
+                cheek.append((rows[k][-1], rows[k+1][-1], outer[k+1], outer[k]))
+    # Give the inner station a little of the same sweep without touching
+    # points used by the preserved lower rim or midline.
+    row = rows[stations[1]]
+    center, side = verts[row[0]], verts[row[-1]]
+    for j, i in enumerate(row[1:-1], 1):
+        t = j / (len(row) - 1)
+        q = t*t*(2-t)
+        old = verts[i]
+        target = (side[0] * t, center[1] + q*(side[1]-center[1]),
+                  center[2] + q*(side[2]-center[2]))
+        verts[i] = tuple(a + .32*(b-a) for a,b in zip(old,target))
+    return underside, cheek
+
+
+def orient_chin_transition(verts, cheek):
+    """Classify the single bent strip by its actual dominant outward axis."""
+    down, side = [], []
+    for face in cheek:
+        # Projected signed area (Newell normal). Existing pipeline checks
+        # validate the same face's final orientation after boundary fairing.
+        yz = xy = 0.0
+        for a, b in zip(face, face[1:] + face[:1]):
+            x, y, z = verts[a]
+            u, v, w = verts[b]
+            yz += y*w - z*v
+            xy += x*v - y*u
+        if max(yz, -xy) <= 1e-12:
+            raise ValueError(f"Inward chin transition face {face}: x={yz}, z={xy}")
+        (down if -xy >= yz else side).append(face)
+    return down, side
+
+
 def underside_bands(rows):
     """Omit every other interior depth row; preserve all lateral rim points."""
     faces = []
@@ -57,9 +119,10 @@ def compact_cage(verts, faces):
     return [verts[i] for i in retained], [tuple(remap[i] for i in f) for f in faces], remap
 
 
-def adapt_lower_topology(source):
+def adapt_lower_topology(source, sweep_enabled=True):
     anchor = "def build_face():"
-    functions = (lower_columns, lower_front_band, underside_bands, compact_cage)
+    chin_functions = (build_chin_sweep, orient_chin_transition) if sweep_enabled else (underside_bands,)
+    functions = (lower_columns, lower_front_band, *chin_functions, compact_cage)
     source = replace_once(
         source, anchor, "\n\n".join(inspect.getsource(f) for f in functions) + "\n\n" + anchor,
     )
@@ -94,9 +157,26 @@ def adapt_lower_topology(source):
         "    underside_count = len(shell_faces) - front_count",
         "        bottom_rows.append(current)\n"
         "        side_path.append(current[-1])\n"
-        "    shell_faces.extend(underside_bands(bottom_rows))\n"
-        "    underside_count = len(shell_faces) - front_count",
+        + ("" if sweep_enabled else "    shell_faces.extend(underside_bands(bottom_rows))\n")
+        + "    underside_count = len(shell_faces) - front_count",
     )
+    if sweep_enabled:
+        source = replace_once(
+            source,
+            "    underside_count = len(shell_faces) - front_count\n"
+            "    outer = [j * cols + cols - 1 for j in range(len(side_path))]\n"
+            "    shell_faces.append((outer[0], side_path[1], outer[1]))\n"
+            "    for j in range(1, len(side_path) - 1):\n"
+            "        shell_faces.append((side_path[j], side_path[j + 1], outer[j + 1], outer[j]))",
+            "    outer = [j * cols + cols - 1 for j in range(len(side_path))]\n"
+            "    underside, cheek = build_chin_sweep(verts, bottom_rows, outer)\n"
+            "    down, cheek = orient_chin_transition(verts, cheek)\n"
+            "    underside.extend(down)\n"
+            "    shell_faces.extend(underside)\n"
+            "    underside_count = len(underside)\n"
+            "    shell_faces.extend(cheek)\n"
+            "    side_path = [side_path[0], *side_path[2:]]",
+        )
     source = replace_once(
         source,
         '    face = mesh("Face shell editable half", verts, shell_faces, SKIN, mirror=True)',
@@ -108,11 +188,19 @@ def adapt_lower_topology(source):
         )
         + '    face = mesh("Face shell editable half", verts, shell_faces, SKIN, mirror=True)',
     )
+    if sweep_enabled:
+        source = replace_once(
+            source,
+            '        "chin_side_quads": len(side_path) - 2,\n        "chin_side_triangles": 1,',
+            '        "chin_side_quads": sum(len(f) == 4 for f in cheek),\n'
+            '        "chin_side_triangles": sum(len(f) == 3 for f in cheek),',
+        )
     return replace_once(
         source,
         '        "chin_underside_quads": underside_count,',
         '        "chin_underside_quads": sum(len(f) == 4 for f in shell_faces[front_count:front_count+underside_count]),\n'
         '        "lower_face_topology": {"half_columns_before": cols, "half_columns_after": len(base),\n'
         '                                "mouth_rim_preserved": True,\n'
-        '                                "lower_front_rows": mj0},',
+        + ('                                "continuous_chin_sweep": True,\n' if sweep_enabled else '')
+        + '                                "lower_front_rows": mj0},',
     )
