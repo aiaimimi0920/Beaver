@@ -17,6 +17,10 @@ pub(crate) fn notify() -> crate::object_task_planning_executor::Notify {
     std::sync::Arc::new(|_| {})
 }
 
+pub(crate) const PRE_BIND_PROBE: usize = 900;
+pub(crate) const PRE_BIND_REJECTION: &str =
+    "Planning round is not ready; no execution is authorized";
+
 pub(crate) fn launch(root: &Path, mode: &str, context: Value) -> Result<Launch> {
     let scratch = tempfile::tempdir()?;
     let mut command = Command::new(std::env::current_exe()?);
@@ -150,9 +154,54 @@ fn script(mode: &str) -> Vec<Value> {
             json!({"method":"error","params":{"threadId":"thread","turnId":"turn",
             "willRetry":false,"error":{"message":"Provider rejected test-provider-secret"}}}),
         ],
-        "hang" | "initialize-hang" | "root-with-live-helper" => vec![],
+        "hang"
+        | "initialize-hang"
+        | "root-with-live-helper"
+        | "early-provider"
+        | "early-completed"
+        | "early-bad-ack"
+        | "early-no-ack" => vec![],
         _ => vec![call(100, "beaver_propose_object_tasks", proposal)],
     }
+}
+
+fn early_notifications(out: &mut impl Write, mode: &str) -> Result<()> {
+    for event in [
+        json!({"method":"error","params":{"threadId":"wrong-thread","turnId":"turn","error":{"message":"wrong thread"}}}),
+        json!({"method":"error","params":{"threadId":"thread","turnId":"old-turn","error":{"message":"wrong turn"}}}),
+        json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":1}}}),
+        json!({"method":"error","params":{"threadId":"thread","turnId":"turn","willRetry":true,"error":{"message":"retry in progress"}}}),
+    ] {
+        writeln!(out, "{event}")?;
+    }
+    if matches!(mode, "early-provider" | "early-bad-ack" | "early-no-ack") {
+        writeln!(
+            out,
+            "{}",
+            json!({"method":"error","params":{"threadId":"thread","turnId":"turn",
+                "willRetry":false,"error":{"message":"Provider rejected test-provider-secret"}}})
+        )?;
+    }
+    if matches!(mode, "early-provider" | "early-completed") {
+        writeln!(
+            out,
+            "{}",
+            json!({"method":"turn/completed","params":{"threadId":"thread",
+                "turn":{"id":"turn","status":"completed"}}})
+        )?;
+    }
+    // Wait for the real executor to reject this request before sending the
+    // start response. FIFO proves the earlier notifications reached handshake.
+    writeln!(
+        out,
+        "{}",
+        call(
+            PRE_BIND_PROBE,
+            "beaver_propose_object_tasks",
+            serde_json::to_value(fixture::proposal())?,
+        )
+    )?;
+    Ok(())
 }
 
 #[test]
@@ -167,6 +216,7 @@ fn fake_server() -> Result<()> {
     publish_transcript(root, &transcript)?;
     let mode = std::env::var("BEAVER_PLANNING_FAKE_MODE")?;
     let mut messages = script(&mode).into_iter();
+    let mut early_ack = None;
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let input: Value = serde_json::from_str(&line?)?;
@@ -175,6 +225,39 @@ fn fake_server() -> Result<()> {
         transcript.extend_from_slice(&frame);
         publish_transcript(root, &transcript)?;
         let method = input["method"].as_str().unwrap_or("");
+        if method == "turn/start" && mode.starts_with("early-") {
+            early_notifications(&mut stdout, &mode)?;
+            early_ack = Some(input["id"].clone());
+            stdout.flush()?;
+            continue;
+        }
+        if input["id"] == PRE_BIND_PROBE {
+            let id = early_ack
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("missing reserved fixture acknowledgement"))?;
+            anyhow::ensure!(input["error"]["message"] == PRE_BIND_REJECTION);
+            if mode == "early-no-ack" {
+                continue;
+            }
+            if mode == "early-bad-ack" {
+                writeln!(
+                    stdout,
+                    "{}",
+                    json!({"id":id,"error":{"code":-32000,"message":"turn ack rejected"}})
+                )?;
+            } else {
+                writeln!(
+                    stdout,
+                    "{}",
+                    json!({"id":id,"result":{"turn":{"id":"turn"}}})
+                )?;
+                if let Some(message) = messages.next() {
+                    writeln!(stdout, "{message}")?;
+                }
+            }
+            stdout.flush()?;
+            continue;
+        }
         let result = match method {
             "initialize" if mode != "initialize-hang" => Some(json!({})),
             "thread/start" => Some(json!({"thread":{"id":"thread"}})),

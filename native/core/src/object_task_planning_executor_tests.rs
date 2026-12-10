@@ -255,3 +255,93 @@ async fn turn_start_sends_the_exact_checked_prompt_with_multilingual_evidence() 
     );
     Ok(())
 }
+
+#[test]
+fn early_terminal_retention_keeps_first_and_bounds_count_and_utf8_bytes() {
+    let mut buffered = EarlyTerminals::default();
+    buffered.insert("turn", "第一条");
+    buffered.insert("turn", "ignored successor message");
+    for index in 0..EARLY_TERMINALS {
+        buffered.insert(&format!("other-{index}"), "finished");
+    }
+    assert_eq!(buffered.entries.len(), EARLY_TERMINALS);
+    assert_eq!(buffered.entries[0], ("turn".into(), "第一条".into()));
+    assert_eq!(
+        buffered.bytes,
+        buffered
+            .entries
+            .iter()
+            .map(|(id, text)| id.len() + text.len())
+            .sum::<usize>()
+    );
+
+    let mut buffered = EarlyTerminals::default();
+    let oversized = "x".repeat(EARLY_TERMINAL_BYTES);
+    buffered.insert("a", &oversized);
+    assert!(buffered.entries.is_empty());
+    buffered.insert("a", &oversized[1..]);
+    buffered.insert("b", "already full");
+    assert_eq!(buffered.bytes, EARLY_TERMINAL_BYTES);
+    assert_eq!(buffered.entries.len(), 1);
+}
+
+#[tokio::test]
+async fn pre_ack_terminal_events_are_scoped_to_the_acknowledged_planning_turn() -> Result<()> {
+    for (mode, expected, bound) in [
+        ("early-good-proposal", None, true),
+        ("early-bad-ack", Some("turn ack rejected"), false),
+        ("early-no-ack", Some("OBJECT_PLANNING_TIMEOUT"), false),
+        (
+            "early-provider",
+            Some("Provider rejected [REDACTED_SECRET]"),
+            true,
+        ),
+        (
+            "early-completed",
+            Some("OBJECT_PLANNING_NO_PROPOSAL: submit a proposal or a question"),
+            true,
+        ),
+    ] {
+        let project = Fixture::new()?;
+        let start = planning::start(&project.runtime, &fixture::input())?.session;
+        let key = RoundKey::from(&start);
+        let output = tempfile::tempdir()?;
+        let context = round::context(&project.runtime, &key)?;
+        let mut launch = fake::launch(output.path(), mode, context)?;
+        launch.timeout = Duration::from_secs(3);
+        let home = launch.cwd.clone();
+        let (_hold, stop) = watch::channel(false);
+        let result = run(&project.runtime, &key, launch, stop, &fake::notify()).await;
+        fake::assert_closed(output.path())?;
+        assert!(!home.exists());
+        let transcript = fake::transcript(output.path())?;
+        assert_eq!(
+            transcript
+                .iter()
+                .filter(|r| r["method"] == "turn/start")
+                .count(),
+            1,
+            "{mode}"
+        );
+        assert!(transcript.iter().any(|r| r["id"] == fake::PRE_BIND_PROBE
+            && r["error"]["message"] == fake::PRE_BIND_REJECTION));
+        let session = fixture::session(&project.runtime)?;
+        assert_eq!(session.thread_id.as_deref(), Some("thread"), "{mode}");
+        assert_eq!(
+            session.turn_id.as_deref(),
+            bound.then_some("turn"),
+            "{mode}"
+        );
+        if let Some(expected) = expected {
+            assert!(session.proposal.is_none(), "{mode}");
+            assert_eq!(result.unwrap_err(), expected, "{mode}");
+        } else {
+            assert_eq!(result, Ok(()));
+            assert_eq!(session.status, planning::Status::Proposed);
+            let proposal = session.proposal.expect("accepted proposal persisted");
+            assert_eq!(proposal.tasks.len(), 1);
+            assert_eq!(proposal.tasks[0].id, "make-hero");
+        }
+    }
+    Ok(())
+}

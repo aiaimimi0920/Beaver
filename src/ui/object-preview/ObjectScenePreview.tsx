@@ -181,15 +181,19 @@ export function ObjectScenePreviewContent({
             <p role="alert">{result.integrityError}</p>
           )}
           {visibleImage && (
-            <img
-              key={
-                staticModel
-                  ? `${run.id}:${visibleImage.id}:${visibleImage.sha256}`
-                  : visibleImage.id
-              }
-              src={assetUrl("validation", `${run.id}/${visibleImage.id}`)}
-              alt={`${staticModel ? "静态模型预览" : engine + " 冻结场景"} ${target.path}`}
-              style={{ maxWidth: "100%" }}
+            <PreviewStillImage
+              key={JSON.stringify([
+                run.projectId,
+                run.id,
+                run.snapshotId,
+                visibleImage.id,
+                visibleImage.sha256,
+                result?.resolution,
+              ])}
+              runId={run.id}
+              evidenceId={visibleImage.id}
+              label={`${staticModel ? "静态模型预览" : engine + " 冻结场景"} ${target.path}`}
+              resolution={result?.resolution}
             />
           )}
           <p style={{ overflowWrap: "anywhere" }}>
@@ -236,5 +240,58 @@ export function ObjectScenePreviewContent({
         />
       )}
     </section>
+  );
+}
+
+function PreviewStillImage({
+  runId,
+  evidenceId,
+  label,
+  resolution,
+}: {
+  runId: string;
+  evidenceId: string;
+  label: string;
+  resolution?: { width: number; height: number };
+}) {
+  const [retry, setRetry] = useState(0);
+  const [error, setError] = useState("");
+  if (error)
+    return (
+      <div>
+        <p role="alert">{error} 可重读已保存的同一张预览图，不会重新渲染。</p>
+        <button
+          type="button"
+          onClick={() => {
+            setError("");
+            setRetry((value) => value + 1);
+          }}
+        >
+          重读此预览图
+        </button>
+      </div>
+    );
+  return (
+    <img
+      // Only bypass the browser response cache after an explicit retry. The
+      // native handler still reads and verifies the original evidence path.
+      src={assetUrl(
+        "validation",
+        `${runId}/${evidenceId}`,
+        retry ? String(retry) : "",
+      )}
+      alt={label}
+      style={{ maxWidth: "100%" }}
+      onError={() => setError("无法读取或解码冻结预览图。")}
+      onLoad={(event) => {
+        const { naturalWidth, naturalHeight } = event.currentTarget;
+        if (
+          resolution &&
+          (naturalWidth !== resolution.width ||
+            naturalHeight !== resolution.height)
+        )
+          setError("冻结预览图尺寸与回执不一致。");
+      }}
+    />
   );
 }

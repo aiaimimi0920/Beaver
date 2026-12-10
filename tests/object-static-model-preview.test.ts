@@ -226,13 +226,27 @@ test("completed static previews show exclusive read-only image, never interactio
       /src="http:\/\/beaver-asset\.localhost\/validation\/preview\/image"/,
     );
     assert.match(html(), /不计入验收/);
-    assert.doesNotMatch(html(), /打开交互预览|已保存交互帧|<canvas/);
+    assert.doesNotMatch(
+      html(),
+      /打开交互预览|已保存交互帧|<canvas|重读此预览图|\?v=/,
+    );
 
     const normal = result();
     response = { ...normal, integrityError: "checked evidence is corrupt" };
     await session.refresh();
     assert.match(html(), /checked evidence is corrupt/);
-    assert.doesNotMatch(html(), /<img|打开交互预览|已保存交互帧/);
+    assert.doesNotMatch(html(), /<img|打开交互预览|已保存交互帧|重读此预览图/);
+
+    response = {
+      ...normal,
+      run: { ...normal.run, id: "replacement", snapshotId: "new-snapshot" },
+    };
+    await session.refresh();
+    assert.match(html(), /\/validation\/replacement\/image"/);
+    assert.doesNotMatch(
+      html(),
+      /\/validation\/preview\/image|重读此预览图|\?v=/,
+    );
 
     response = { ...normal, run: { ...normal.run, status: "queued" } };
     await session.refresh();

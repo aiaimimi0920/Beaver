@@ -67,10 +67,63 @@ async fn cancelled(stop: &mut watch::Receiver<bool>) {
     }
 }
 
+const EARLY_TERMINALS: usize = 16;
+const EARLY_TERMINAL_BYTES: usize = 128 * 1024;
+
+#[derive(Default)]
+struct EarlyTerminals {
+    entries: Vec<(String, String)>,
+    bytes: usize,
+}
+
+impl EarlyTerminals {
+    fn insert(&mut self, turn: &str, reason: &str) {
+        // Retain only the first terminal message per possible turn. Keep no
+        // other payload and bound both the number and size of pending messages.
+        let Some(total) = self
+            .bytes
+            .checked_add(turn.len())
+            .and_then(|n| n.checked_add(reason.len()))
+        else {
+            return;
+        };
+        if total <= EARLY_TERMINAL_BYTES
+            && self.entries.len() < EARLY_TERMINALS
+            && !self.entries.iter().any(|(seen, _)| seen == turn)
+        {
+            self.bytes = total;
+            self.entries.push((turn.into(), reason.into()));
+        }
+    }
+}
+
+fn terminal<'a>(thread: &str, method: &str, params: &'a Value) -> Option<(&'a str, &'a str)> {
+    if params["threadId"] != thread {
+        return None;
+    }
+    let pair = match method {
+        "turn/completed" => (
+            params["turn"]["id"].as_str()?,
+            params["turn"]["error"]["message"]
+                .as_str()
+                .unwrap_or("OBJECT_PLANNING_NO_PROPOSAL: submit a proposal or a question"),
+        ),
+        "error" if params["willRetry"] != true => (
+            params["turnId"].as_str()?,
+            params["error"]["message"]
+                .as_str()
+                .unwrap_or("OBJECT_PLANNING_PROVIDER_ERROR"),
+        ),
+        _ => return None,
+    };
+    (!pair.0.is_empty()).then_some(pair)
+}
+
 async fn handshake(
     request: impl Future<Output = Result<Value, String>>,
     rpc: &Rpc,
     events: &mut broadcast::Receiver<Event>,
+    mut early: Option<(&str, &mut EarlyTerminals)>,
 ) -> Result<Value, String> {
     tokio::pin!(request);
     loop {
@@ -80,7 +133,14 @@ async fn handshake(
             event = events.recv() => match event.map_err(|_| "OBJECT_PLANNING_EVENT_STREAM_LOST")? {
                 Event::ServerRequest { id, .. } => rpc.reject(id, "Planning round is not ready; no execution is authorized").await?,
                 Event::Exit => return Err("OBJECT_PLANNING_PROCESS_EXITED".into()),
-                _ => {},
+                Event::Notification { method, params } => {
+                    if let Some((thread, pending)) = early.as_mut() {
+                        if let Some((turn, reason)) = terminal(thread, &method, &params) {
+                            pending.insert(turn, reason);
+                        }
+                    }
+                }
+                Event::Log(_) => {},
             }
         }
     }
@@ -96,8 +156,8 @@ async fn conversation(
     context: ContextText,
     notify: &Notify,
 ) -> Result<(), String> {
-    handshake(rpc.initialize(), rpc, events).await?;
-    let thread = handshake(rpc.request("thread/start", params), rpc, events).await?;
+    handshake(rpc.initialize(), rpc, events, None).await?;
+    let thread = handshake(rpc.request("thread/start", params), rpc, events, None).await?;
     let thread = identifier(&thread, "thread")?;
     round::bind(runtime, key, &thread, None).map_err(|error| error.to_string())?;
     notify(&key.project_id);
@@ -106,10 +166,26 @@ async fn conversation(
     // The owner can edit the draft or plan during the app-server handshake.
     // Check again before paying for a turn whose proposal cannot be adopted.
     round::require_launchable(runtime, key).map_err(|error| error.to_string())?;
-    let turn = handshake(rpc.request("turn/start", params), rpc, events).await?;
+    // A terminal notification can precede its start response on the pipe.
+    // It cannot affect the round until that exact turn is durably bound.
+    let mut early = EarlyTerminals::default();
+    let turn = handshake(
+        rpc.request("turn/start", params),
+        rpc,
+        events,
+        Some((&thread, &mut early)),
+    )
+    .await?;
     let turn = identifier(&turn, "turn")?;
     round::bind(runtime, key, &thread, Some(&turn)).map_err(|error| error.to_string())?;
     notify(&key.project_id);
+    if let Some((_, reason)) = early
+        .entries
+        .into_iter()
+        .find(|(candidate, _)| candidate == &turn)
+    {
+        return Err(reason);
+    }
     loop {
         match events
             .recv()
@@ -130,18 +206,11 @@ async fn conversation(
                     return Ok(());
                 }
             }
-            Event::Notification { method, params } if params["threadId"] == thread => {
-                if method == "turn/completed" && params["turn"]["id"] == turn {
-                    return Err(params["turn"]["error"]["message"]
-                        .as_str()
-                        .unwrap_or("OBJECT_PLANNING_NO_PROPOSAL: submit a proposal or a question")
-                        .into());
-                }
-                if method == "error" && params["turnId"] == turn && params["willRetry"] != true {
-                    return Err(params["error"]["message"]
-                        .as_str()
-                        .unwrap_or("OBJECT_PLANNING_PROVIDER_ERROR")
-                        .into());
+            Event::Notification { method, params } => {
+                if let Some((id, reason)) = terminal(&thread, &method, &params) {
+                    if id == turn {
+                        return Err(reason.into());
+                    }
                 }
             }
             Event::Exit => return Err("OBJECT_PLANNING_PROCESS_EXITED".into()),

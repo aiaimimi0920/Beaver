@@ -43,6 +43,29 @@ impl serde::Serialize for BorrowedReceipt<'_> {
     }
 }
 
+fn read_receipt(store: &Store, key: &str) -> Result<Option<Value>> {
+    use rusqlite::OptionalExtension;
+    let parsed = store
+        .connection
+        .query_row(
+            "SELECT value FROM entities WHERE kind=? AND id=?",
+            ["validationRequest", key],
+            |row| {
+                // Borrow only for the duration of this cursor; the returned JSON
+                // owns its contents. Preserve Store's original non-TEXT/UTF-8 errors.
+                let result = match row.get_ref(0)?.as_str() {
+                    Ok(text) => serde_json::from_str(text),
+                    Err(_) => serde_json::from_str(&row.get::<_, String>(0)?),
+                };
+                Ok(result)
+            },
+        )
+        .optional()?;
+    parsed
+        .map(|value| value.context("invalid stored entity JSON"))
+        .transpose()
+}
+
 pub struct Request {
     key: String,
     hash: String,
@@ -69,8 +92,8 @@ impl Request {
     }
 
     pub fn replay(&self, store: &Store) -> Result<Option<Value>> {
-        let record = store.get::<Value>("validationRequest", &self.key)?;
-        if let Some(record) = record {
+        let record = read_receipt(store, &self.key)?;
+        if let Some(mut record) = record {
             if record
                 .get("projectId")
                 .is_some_and(|id| id != &self.project_id)
@@ -80,7 +103,12 @@ impl Request {
             if record["hash"] != self.hash {
                 bail!("requestId was already used with different parameters");
             }
-            return Ok(Some(record["result"].clone()));
+            return Ok(Some(
+                record
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("result"))
+                    .unwrap_or(Value::Null),
+            ));
         }
         Ok(None)
     }

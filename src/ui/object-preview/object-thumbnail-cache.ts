@@ -59,6 +59,7 @@ export function catalogSceneTarget(
 }
 
 type Call = (method: string, input: unknown) => Promise<unknown>;
+export const deferredThumbnail = Symbol("catalog thumbnail deferred");
 type Thumbnail = {
   result: SceneResult;
   image: SceneResult["run"]["evidence"][number];
@@ -78,13 +79,26 @@ async function slot<T>(work: () => Promise<T>): Promise<T> {
 }
 
 // Read-only: list browsing never requests a capture or owns the render lifetime.
+export function readCatalogThumbnail(
+  target: SceneTarget,
+  call: Call,
+  signal: AbortSignal,
+): Promise<Thumbnail | null>;
+export function readCatalogThumbnail(
+  target: SceneTarget,
+  call: Call,
+  signal: AbortSignal,
+  eligible: () => boolean,
+): Promise<Thumbnail | null | typeof deferredThumbnail>;
 export async function readCatalogThumbnail(
   target: SceneTarget,
   call: Call,
   signal: AbortSignal,
-): Promise<Thumbnail | null> {
+  eligible: () => boolean = () => true,
+): Promise<Thumbnail | null | typeof deferredThumbnail> {
   return slot(async () => {
     if (signal.aborted) return null;
+    if (!eligible()) return deferredThumbnail;
     const session = new ObjectScenePreview(target, call);
     const close = () => session.close();
     signal.addEventListener("abort", close, { once: true });

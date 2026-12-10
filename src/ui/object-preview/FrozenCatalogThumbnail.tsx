@@ -2,9 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { assetUrl, call } from "../api";
 import type { ObjectCatalogRecord } from "./use-object-catalog";
 import { scenePreviewKind, type SceneTarget } from "./object-scene-preview";
-import { readCatalogThumbnail } from "./object-thumbnail-cache";
+import {
+  deferredThumbnail,
+  readCatalogThumbnail,
+} from "./object-thumbnail-cache";
 
-type Cached = Awaited<ReturnType<typeof readCatalogThumbnail>>;
+type Cached = Exclude<
+  Awaited<ReturnType<typeof readCatalogThumbnail>>,
+  typeof deferredThumbnail
+>;
 export function FrozenCatalogThumbnail({
   object,
   target,
@@ -27,15 +33,26 @@ export function FrozenCatalogThumbnail({
     if (!target) return;
     const controller = new AbortController();
     let started = false;
+    let visible = false;
     const read = () => {
-      if (started || document.hidden || controller.signal.aborted) return;
+      if (started || !visible || document.hidden || controller.signal.aborted)
+        return;
       started = true;
-      void readCatalogThumbnail(target, call, controller.signal)
+      void readCatalogThumbnail(
+        target,
+        call,
+        controller.signal,
+        () => visible && !document.hidden,
+      )
         .then((value) => {
-          if (!controller.signal.aborted) {
-            setCached(value);
-            setLoaded(true);
+          if (controller.signal.aborted) return;
+          if (value === deferredThumbnail) {
+            started = false;
+            read();
+            return;
           }
+          setCached(value);
+          setLoaded(true);
         })
         .catch((reason: unknown) => {
           if (!controller.signal.aborted) {
@@ -44,7 +61,6 @@ export function FrozenCatalogThumbnail({
           }
         });
     };
-    let visible = false;
     const observer = new IntersectionObserver((entries) => {
       visible = entries.some((entry) => entry.isIntersecting);
       if (visible) read();

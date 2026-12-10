@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   catalogSceneTarget,
+  deferredThumbnail,
   readCatalogThumbnail,
 } from "../src/ui/object-preview/object-thumbnail-cache";
 import { objectCatalogRecordSchema } from "../src/shared/object-catalog";
@@ -365,4 +366,61 @@ test("Blender thumbnails only read a completed receipt for the exact frozen owne
       input: blender,
     })),
   );
+});
+
+test("a card that scrolls out of view before its slot does not read until it re-enters", async () => {
+  const signal = new AbortController().signal;
+  const wake: (() => void)[] = [];
+  const started: string[] = [];
+  let retainedVisible = true;
+  const blockers = Array.from({ length: 3 }, (_, index) =>
+    readCatalogThumbnail(
+      target,
+      async (method) => {
+        started.push(method);
+        await new Promise<void>((done) => wake.push(done));
+        return result();
+      },
+      signal,
+      () => index !== 0 || retainedVisible,
+    ),
+  );
+  try {
+    assert.equal(wake.length, 3);
+    let visible = true;
+    let requested = 0;
+    const read = () =>
+      readCatalogThumbnail(
+        target,
+        async (method, input) => {
+          assert.equal(method, "object.scenePreview.get");
+          assert.deepEqual(input, target);
+          requested++;
+          return result();
+        },
+        signal,
+        () => visible,
+      );
+
+    const stale = read();
+    visible = false;
+    retainedVisible = false;
+    assert.equal(requested, 0);
+    wake[0]!();
+    const retained = await blockers[0];
+    assert.ok(retained && retained !== deferredThumbnail);
+    assert.equal(retained.image.id, "e");
+    assert.equal(await stale, deferredThumbnail);
+    assert.equal(requested, 0);
+
+    visible = true;
+    const reentered = await read();
+    assert.ok(reentered && reentered !== deferredThumbnail);
+    assert.equal(reentered.image.id, "e");
+    assert.equal(requested, 1);
+    assert.deepEqual(started, Array(3).fill("object.scenePreview.get"));
+  } finally {
+    for (const release of wake) release();
+    await Promise.all(blockers);
+  }
 });

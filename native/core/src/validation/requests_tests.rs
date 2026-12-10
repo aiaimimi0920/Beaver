@@ -114,3 +114,75 @@ fn borrowed_finish_keeps_original_envelope_and_rolls_back_on_receipt_failure() -
     assert_eq!(request.replay(&fixture.store)?, Some(result));
     Ok(())
 }
+
+#[test]
+fn validation_replay_preserves_nulls_scope_and_original_sqlite_errors() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let store = &fixture.store;
+    let request = Request::new(
+        "validation.fixture",
+        &json!({"projectId":"p","requestId":"same"}),
+    )?;
+    let other = Request::new(
+        "validation.fixture",
+        &json!({"projectId":"other","requestId":"same"}),
+    )?;
+    let result = json!({"nested":[true,null,{"text":"转义\r\n\""}],"number":-2.5});
+    let (kind, key, record) = request.record(&result);
+    let (_, other_key, other_record) = other.record(&result);
+    assert_eq!(request.replay(store)?, None);
+    store.put(kind, &key, &record)?;
+    store.put(kind, &other_key, &other_record)?;
+    store.connection.execute(
+        "UPDATE entities SET value=x'6e756c6c' WHERE kind=? AND id=?",
+        rusqlite::params![kind, other_key],
+    )?;
+    // A malformed receipt from another project's same requestId is not read.
+    let returned = request
+        .replay(store)?
+        .context("expected original scoped result")?;
+    assert_eq!(returned, result);
+    let mut updated = record.clone();
+    updated["result"] = json!({"updated":true});
+    store.put(kind, &key, &updated)?;
+    assert_eq!(request.replay(store)?, Some(updated["result"].clone()));
+    assert_eq!(returned, result);
+    assert!(other.replay(store).unwrap_err().is::<rusqlite::Error>());
+
+    let mut malformed = record.clone();
+    malformed["projectId"] = json!("other");
+    malformed["hash"] = json!("wrong");
+    store.put(kind, &key, &malformed)?;
+    assert_eq!(
+        request.replay(store).unwrap_err().to_string(),
+        "Validation request belongs to another project"
+    );
+
+    let mut legacy = record.clone();
+    legacy.as_object_mut().unwrap().remove("projectId");
+    legacy.as_object_mut().unwrap().remove("result");
+    store.put(kind, &key, &legacy)?;
+    assert_eq!(request.replay(store)?, Some(Value::Null));
+    assert_eq!(store.get::<Value>(kind, &key)?, Some(legacy.clone()));
+    legacy["result"] = Value::Null;
+    store.put(kind, &key, &legacy)?;
+    assert_eq!(request.replay(store)?, Some(Value::Null));
+
+    for sql in [
+        "UPDATE entities SET value='not-json' WHERE kind=? AND id=?",
+        "UPDATE entities SET value=CAST(x'ff' AS TEXT) WHERE kind=? AND id=?",
+        "UPDATE entities SET value=x'6e756c6c' WHERE kind=? AND id=?",
+    ] {
+        store
+            .connection
+            .execute(sql, rusqlite::params![kind, key])?;
+        let old = store.get::<Value>(kind, &key).unwrap_err();
+        let new = request.replay(store).unwrap_err();
+        assert_eq!(format!("{old:#}"), format!("{new:#}"));
+        assert_eq!(old.is::<rusqlite::Error>(), new.is::<rusqlite::Error>());
+        assert_eq!(old.is::<serde_json::Error>(), new.is::<serde_json::Error>());
+    }
+    store.remove(kind, &key)?;
+    assert_eq!(request.replay(store)?, None);
+    Ok(())
+}

@@ -11,6 +11,11 @@ import { RunDetail } from "./RunDetail";
 import { ValidationSettings } from "./ValidationSettings";
 import { validationRunMatchesTask } from "./validation-run-scope";
 import {
+  validationWorkbenchRunAction,
+  validationWorkbenchTarget,
+  type WorkbenchSelection,
+} from "./validation-workbench-target";
+import {
   label,
   running,
   shortId,
@@ -51,9 +56,9 @@ export function ValidationView({
   );
   const { busy, mutate } = useValidationMutation(projectId, refresh);
   const [taskId, setTaskId] = useState(initialTaskId);
-  const [selected, setSelected] = useState<{ flowId?: string; runId?: string }>(
-    { runId: initialRunId },
-  );
+  const [selected, setSelected] = useState<WorkbenchSelection>({
+    runId: initialRunId,
+  });
   const [editor, setEditor] = useState<{ flow?: Flow }>();
   const [page, setPage] = useState<"workbench" | "coverage" | "releases">(
     "workbench",
@@ -69,14 +74,24 @@ export function ValidationView({
         <button onClick={refresh}>刷新</button>
       </section>
     );
-  const activeRun = data.runs.find((r) => r.id === selected.runId);
-  const flowId = selected.flowId ?? activeRun?.flow?.id ?? "code";
-  const flow = data.flows.find((f) => f.id === flowId);
-  const history = data.runs.filter(
-    (r) =>
-      (flowId === "code" ? r.kind === "code" : r.flow?.id === flowId) &&
-      validationRunMatchesTask(r, taskId),
+  const target = validationWorkbenchTarget(
+    projectId,
+    selected,
+    data.flows,
+    data.runs,
   );
+  const { flowId, current: flow } = target;
+  const description = flow ?? target.historical;
+  const currentAction = validationWorkbenchRunAction(target);
+  const history =
+    target.kind === "history"
+      ? []
+      : data.runs.filter(
+          (r) =>
+            (target.kind === "code"
+              ? r.kind === "code"
+              : r.flow?.id === flowId) && validationRunMatchesTask(r, taskId),
+        );
   const runId = selected.runId ?? history[0]?.id;
   const openRun = (id: string) => {
     setSelected({ runId: id });
@@ -99,13 +114,10 @@ export function ValidationView({
           (run.kind === "code" ? "code" : run.flow?.id),
       ) === index,
   );
-  const runCurrent = () =>
-    flow
-      ? enqueue("validation.flow.run", {
-          flowId,
-          expectedRevision: flow.revision,
-        })
-      : enqueue("validation.code.run");
+  const runCurrent = () => {
+    if (!busy && currentAction)
+      enqueue(currentAction.method, currentAction.payload);
+  };
   return (
     <section className="validation-page validation-workbench">
       <header className="validation-workspace-header">
@@ -167,19 +179,28 @@ export function ValidationView({
             <header className="validation-flow-heading">
               <div>
                 <span className="validation-eyebrow">
-                  {flow ? "画面测试" : "代码测试"}
-                  {flow && ` / v${flow.revision}`}
+                  {description
+                    ? "画面测试"
+                    : target.kind === "code"
+                      ? "代码测试"
+                      : "历史记录"}
+                  {description && ` / v${description.revision}`}
                 </span>
-                <h2>{flow?.definition.name ?? "GUT 代码验收"}</h2>
-                <p className="muted" title={flow?.definition.purpose}>
-                  {flow?.definition.purpose ??
-                    "运行项目中的 GUT 测试，查看用例结果和错误。"}
+                <h2>
+                  {description?.definition.name ??
+                    (target.kind === "code" ? "GUT 代码验收" : "指定历史运行")}
+                </h2>
+                <p className="muted" title={description?.definition.purpose}>
+                  {description?.definition.purpose ??
+                    (target.kind === "code"
+                      ? "运行项目中的 GUT 测试，查看用例结果和错误。"
+                      : "核对历史运行，不会自动改用其他测试。")}
                 </p>
               </div>
               <div className="validation-toolbar">
                 <button
                   className="primary"
-                  disabled={busy || !!flow?.definition.retiredReason}
+                  disabled={busy || !currentAction}
                   onClick={runCurrent}
                 >
                   <Icon name="play" />
@@ -208,6 +229,11 @@ export function ValidationView({
                 )}
               </div>
             </header>
+            {target.kind !== "code" && !flow && (
+              <p className="validation-notice" role="status">
+                当前列表没有可运行的对应流程。仍可查看指定历史运行，或另选当前测试流程。
+              </p>
+            )}
             {flow?.definition.retiredReason && (
               <p className="validation-notice">
                 退役原因：{flow.definition.retiredReason}
@@ -265,7 +291,7 @@ export function ValidationView({
                 </p>
                 <button
                   className="primary"
-                  disabled={busy || !!flow?.definition.retiredReason}
+                  disabled={busy || !currentAction}
                   onClick={runCurrent}
                 >
                   <Icon name="play" />

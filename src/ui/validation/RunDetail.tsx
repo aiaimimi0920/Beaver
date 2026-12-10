@@ -31,6 +31,7 @@ import {
   type ValidationRun,
 } from "./types";
 import { perform, useValidationQuery } from "./useValidation";
+import { canRerunValidationHistory } from "./validation-workbench-target";
 
 export function RunDetail({
   projectId,
@@ -94,6 +95,7 @@ export function RunDetail({
         <button onClick={refresh}>刷新</button>
       </p>
     );
+  const rerunAvailable = canRerunValidationHistory(projectId, run);
   const first = run.evidence[0];
   const savedAttachment =
     selection?.scope === scope ? selection.attachment : draftAttachment;
@@ -163,8 +165,9 @@ export function RunDetail({
       )}
       <div className="validation-toolbar">
         <button
-          disabled={busy}
-          onClick={() =>
+          disabled={busy || !rerunAvailable}
+          onClick={() => {
+            if (busy || !rerunAvailable) return;
             perform(
               mutate<{ runIds: string[] }>("validation.run.rerun", {
                 runId: run.id,
@@ -172,8 +175,8 @@ export function RunDetail({
                 const firstRun = result.runIds[0];
                 if (firstRun) openRun(firstRun);
               }),
-            )
-          }
+            );
+          }}
         >
           <Icon name="refresh" />
           重跑此记录的流程
@@ -199,6 +202,9 @@ export function RunDetail({
           <Icon name="refresh" />
         </button>
       </div>
+      {!rerunAvailable && (
+        <p role="status">此记录没有可核对的原测试定义，不能重跑。</p>
+      )}
       {error && <p className="validation-error">{error}</p>}
       {run.error && <p className="validation-error">{run.error}</p>}
       {run.integrityError && (
