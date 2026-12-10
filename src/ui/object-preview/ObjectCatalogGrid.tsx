@@ -163,6 +163,7 @@ export function ObjectCatalogGrid({
                 <FrozenCatalogThumbnail
                   key={JSON.stringify(frozen)}
                   object={object}
+                  target={frozen}
                 />
               ) : (
                 // A missing live cover belongs to this resource revision only.

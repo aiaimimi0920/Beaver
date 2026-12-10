@@ -7,6 +7,7 @@ import {
 } from "react";
 import { call } from "../api";
 import { FrozenMedia } from "../FrozenMedia";
+import { FrozenVersionText } from "./FrozenVersionText";
 import { ObjectScenePreview } from "./ObjectScenePreview";
 import { scenePreviewLabel } from "./object-scene-preview";
 import {
@@ -228,16 +229,7 @@ function VersionFileContent({ response }: { response: VersionFileResponse }) {
     return (
       <>
         <p>内容摘要已校验；仅显示文本，不执行脚本或渲染场景。</p>
-        <pre
-          style={{
-            whiteSpace: "pre-wrap",
-            overflowWrap: "anywhere",
-            maxHeight: "32rem",
-            overflow: "auto",
-          }}
-        >
-          {content.text}
-        </pre>
+        <FrozenVersionText text={content.text} />
       </>
     );
   return <FrozenMedia content={content} name={response.request.path} />;

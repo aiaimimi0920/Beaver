@@ -1,23 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { assetUrl, call } from "../api";
 import type { ObjectCatalogRecord } from "./use-object-catalog";
-import { scenePreviewKind } from "./object-scene-preview";
-import {
-  catalogSceneTarget,
-  readCatalogThumbnail,
-} from "./object-thumbnail-cache";
+import { scenePreviewKind, type SceneTarget } from "./object-scene-preview";
+import { readCatalogThumbnail } from "./object-thumbnail-cache";
 
 type Cached = Awaited<ReturnType<typeof readCatalogThumbnail>>;
 export function FrozenCatalogThumbnail({
   object,
+  target,
 }: {
   object: ObjectCatalogRecord;
+  target: SceneTarget;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const [cached, setCached] = useState<Cached>(null);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
-  const target = catalogSceneTarget(object);
   const staticModel =
     target && scenePreviewKind(target.path) === "static-model";
   const source = staticModel ? "模型" : "场景";

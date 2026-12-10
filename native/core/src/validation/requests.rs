@@ -5,16 +5,42 @@ use serde_json::{json, Value};
 
 pub type Record = (&'static str, String, Value);
 
+fn write_record(db: &rusqlite::Connection, kind: &str, id: &str, data: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO entities(kind,id,value) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET value=excluded.value",
+        rusqlite::params![kind, id, data],
+    )?;
+    Ok(())
+}
+
+fn write_records(db: &rusqlite::Connection, records: Vec<Record>) -> Result<()> {
+    for (kind, id, value) in records {
+        write_record(db, kind, &id, &value.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn commit(store: &mut Store, records: Vec<Record>) -> Result<()> {
-    store.transaction(|db| {
-        for (kind, id, value) in records {
-            db.execute(
-                "INSERT INTO entities(kind,id,value) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET value=excluded.value",
-                rusqlite::params![kind, id, value.to_string()],
-            )?;
-        }
-        Ok(())
-    })
+    store.transaction(|db| write_records(db, records))
+}
+
+/// Serialize the same envelope/order as `record` without cloning its result.
+struct BorrowedReceipt<'a> {
+    fields: &'a serde_json::Map<String, Value>,
+    result: &'a Value,
+}
+
+impl serde::Serialize for BorrowedReceipt<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_map(
+            self.fields
+                .iter()
+                .map(|(key, value)| (key, if key == "result" { self.result } else { value })),
+        )
+    }
 }
 
 pub struct Request {
@@ -67,14 +93,17 @@ impl Request {
         )
     }
 
-    pub fn finish(
-        &self,
-        store: &mut Store,
-        result: Value,
-        mut records: Vec<Record>,
-    ) -> Result<Value> {
-        records.push(self.record(&result));
-        commit(store, records)?;
+    pub fn finish(&self, store: &mut Store, result: Value, records: Vec<Record>) -> Result<Value> {
+        let (kind, id, fields) = self.record(&Value::Null);
+        store.transaction(|db| {
+            // The receipt remains last in the same transaction.
+            write_records(db, records)?;
+            let receipt = BorrowedReceipt {
+                fields: fields.as_object().context("Invalid validation receipt")?,
+                result: &result,
+            };
+            write_record(db, kind, &id, &serde_json::to_string(&receipt)?)
+        })?;
         Ok(result)
     }
 }

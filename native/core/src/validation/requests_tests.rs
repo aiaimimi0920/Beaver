@@ -67,3 +67,50 @@ fn mutations_require_an_explicit_project_identity() {
         assert!(Request::new("validation.settings.save", &input).is_err());
     }
 }
+
+#[test]
+fn borrowed_finish_keeps_original_envelope_and_rolls_back_on_receipt_failure() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    let input = json!({"projectId":"p","requestId":"contended-receipt","ignoredWire":"转义\r\n"});
+    let request = Request::new("validation.preview.fixture", &input)?;
+    let result = json!({
+        "frame":{"dataUrl": "sample".repeat(65_536)},
+        "settings":{"id":"nested","script":"换行\n和引号\"","rows":[null,true,-0.25,["keep"]]}
+    });
+    let (kind, key, legacy) = request.record(&result);
+    let expected = legacy.to_string();
+    let before = json!({"fixture":"prior"});
+    fixture.store.put("validationSettings", "p", &before)?;
+    let mutation = || vec![("validationSettings", "p".into(), json!({"fixture":"after"}))];
+
+    fixture.store.connection.execute_batch(
+        "CREATE TEMP TRIGGER refuse_validation_receipt BEFORE INSERT ON entities
+         WHEN NEW.kind='validationRequest' BEGIN SELECT RAISE(ABORT,'fixture receipt write refused'); END;",
+    )?;
+    let error = request
+        .finish(&mut fixture.store, result.clone(), mutation())
+        .unwrap_err();
+    assert!(error.to_string().contains("fixture receipt write refused"));
+    assert_eq!(
+        fixture.store.get::<Value>("validationSettings", "p")?,
+        Some(before)
+    );
+    assert_eq!(request.replay(&fixture.store)?, None);
+    fixture
+        .store
+        .connection
+        .execute_batch("DROP TRIGGER refuse_validation_receipt;")?;
+
+    assert_eq!(
+        request.finish(&mut fixture.store, result.clone(), mutation())?,
+        result
+    );
+    let raw: String = fixture.store.connection.query_row(
+        "SELECT value FROM entities WHERE kind=? AND id=?",
+        rusqlite::params![kind, key],
+        |row| row.get(0),
+    )?;
+    assert_eq!(raw, expected);
+    assert_eq!(request.replay(&fixture.store)?, Some(result));
+    Ok(())
+}

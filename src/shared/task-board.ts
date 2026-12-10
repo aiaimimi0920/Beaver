@@ -51,3 +51,40 @@ export function taskAttention(task: Task): string {
   if (task.status === "completed" && !task.accepted) return "待验收";
   return "";
 }
+
+type TaskColumn = ReturnType<typeof taskColumn>;
+
+export function projectTaskBoard(
+  tasks: readonly Task[],
+  direction: TaskDirection | "all",
+  search: string,
+) {
+  const columns: Record<TaskColumn, Task[]> = {
+    queued: [],
+    running: [],
+    attention: [],
+    review: [],
+    done: [],
+  };
+  const query = search.toLowerCase();
+  // A query that includes the separator can match across title and prompt.
+  const crossesFields = query.includes("\n");
+  let total = 0;
+  for (const task of tasks) {
+    if (direction !== "all" && taskDirection(task) !== direction) continue;
+    if (
+      query &&
+      !(crossesFields
+        ? [String(task.title), String(task.prompt)]
+            .join("\n")
+            .toLowerCase()
+            .includes(query)
+        : String(task.title).toLowerCase().includes(query) ||
+          String(task.prompt).toLowerCase().includes(query))
+    )
+      continue;
+    columns[taskColumn(task)].push(task);
+    total++;
+  }
+  return { columns, total };
+}

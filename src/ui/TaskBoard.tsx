@@ -3,7 +3,7 @@ import type { Task } from "../shared/types";
 import {
   boardColumns,
   directions,
-  taskColumn,
+  projectTaskBoard,
   taskDirection,
   taskAttention,
   type TaskDirection,
@@ -28,13 +28,7 @@ export function TaskBoard({
 }) {
   const [query, setQuery] = useState("");
   const [direction, setDirection] = useState<TaskDirection | "all">("all");
-  const visible = tasks.filter(
-    (task) =>
-      (direction === "all" || taskDirection(task) === direction) &&
-      `${task.title}\n${task.prompt}`
-        .toLowerCase()
-        .includes(query.toLowerCase()),
-  );
+  const { columns, total } = projectTaskBoard(tasks, direction, query);
   return (
     <section className="creation-board">
       <header className="board-toolbar">
@@ -58,7 +52,7 @@ export function TaskBoard({
             </option>
           ))}
         </select>
-        <span className="board-total">{visible.length} 项</span>
+        <span className="board-total">{total} 项</span>
         <button className={composing ? "" : "primary"} onClick={create}>
           <Icon name="add" />
           {createLabel}
@@ -66,9 +60,7 @@ export function TaskBoard({
       </header>
       <div className="board-columns">
         {boardColumns.map((column) => {
-          const items = visible.filter(
-            (task) => taskColumn(task) === column.id,
-          );
+          const items = columns[column.id];
           return (
             <section
               className={`board-column column-${column.id}`}

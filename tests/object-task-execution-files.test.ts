@@ -3,7 +3,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { objectExecutionSchema } from "../src/shared/object-attempts";
-import { ObjectTaskCheckpointFiles } from "../src/ui/object-tasks/ObjectTaskCheckpointFiles";
+import { ObjectTaskCheckpointFileDetails } from "../src/ui/object-tasks/ObjectTaskCheckpointFiles";
 import { ObjectAttemptFile } from "../src/ui/object-tasks/object-attempt-file";
 import {
   execution,
@@ -30,7 +30,9 @@ test("frozen files show additions, removals, modifications and unchanged binary 
     },
   };
   const html = renderToStaticMarkup(
-    createElement(ObjectTaskCheckpointFiles, {
+    createElement(ObjectTaskCheckpointFileDetails, {
+      detailsOpen: true,
+      request: null,
       checkpoints: item.checkpoints,
       viewer,
       outputCaptured: true,
@@ -48,7 +50,9 @@ test("frozen files show additions, removals, modifications and unchanged binary 
 test("missing output is not mistaken for an empty checkpoint that deleted every input", () => {
   for (const captured of [false, true]) {
     const html = renderToStaticMarkup(
-      createElement(ObjectTaskCheckpointFiles, {
+      createElement(ObjectTaskCheckpointFileDetails, {
+        detailsOpen: true,
+        request: null,
         checkpoints: { input: { "keep.txt": a }, output: null },
         viewer,
         outputCaptured: captured,
@@ -59,7 +63,9 @@ test("missing output is not mistaken for an empty checkpoint that deleted every 
     assert.match(html, captured ? /请点击刷新文件清单读取/ : /输出尚未冻结/);
   }
   const empty = renderToStaticMarkup(
-    createElement(ObjectTaskCheckpointFiles, {
+    createElement(ObjectTaskCheckpointFileDetails, {
+      detailsOpen: true,
+      request: null,
       checkpoints: { input: { "keep.txt": a }, output: {} },
       viewer,
       outputCaptured: true,
@@ -76,7 +82,9 @@ test("large manifests render a bounded page without dropping the total count", (
     ]),
   );
   const html = renderToStaticMarkup(
-    createElement(ObjectTaskCheckpointFiles, {
+    createElement(ObjectTaskCheckpointFileDetails, {
+      detailsOpen: true,
+      request: null,
       checkpoints: { input, output: null },
       viewer,
       outputCaptured: false,

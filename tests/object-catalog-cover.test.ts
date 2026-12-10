@@ -138,3 +138,46 @@ test("an existing eligible frozen scene still wins on the card", () =>
     assert.match(markup, /等待读取冻结场景缓存/);
     assert.doesNotMatch(markup, /beaver-asset\.localhost|<img/);
   }));
+
+test("the frozen thumbnail uses the already verified current manifest", () =>
+  nativeAssetOrigin(() => {
+    const versionId = "scene-v1";
+    const manifest = {
+      schemaVersion: 1,
+      versionId,
+      projectId: art.projectId,
+      objectId: art.id,
+      status: "captured",
+      name: art.name,
+      components: [],
+      references: [],
+      files: [
+        {
+          path: "art/verified.blend",
+          role: "source",
+          bytes: 42,
+          sha256: "a".repeat(64),
+        },
+      ],
+    };
+    let manifestReads = 0;
+    const object = {
+      ...art,
+      thumbnailPath: null,
+      versions: [
+        {
+          versionId,
+          get manifest() {
+            manifestReads++;
+            return manifest;
+          },
+        },
+      ],
+    };
+    const markup = renderToStaticMarkup(
+      createElement(ObjectCatalogGrid, gridProps(object)),
+    );
+    assert.equal(manifestReads, 1);
+    assert.match(markup, /等待读取冻结场景缓存/);
+    assert.doesNotMatch(markup, /beaver-asset\.localhost|<img/);
+  }));

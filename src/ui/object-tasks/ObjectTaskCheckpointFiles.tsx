@@ -47,14 +47,55 @@ export function matchingCheckpointPaths(
   );
 }
 
-export function ObjectTaskCheckpointFiles({
+type CheckpointFilesProps = {
+  checkpoints: Checkpoints;
+  outputCaptured: boolean;
+  viewer: ObjectAttemptFile;
+};
+
+export function ObjectTaskCheckpointFiles(props: CheckpointFilesProps) {
+  const getRequest = () => props.viewer.getSnapshot().request;
+  const request = useSyncExternalStore(
+    props.viewer.subscribe,
+    getRequest,
+    getRequest,
+  );
+  // Preserve a preview already selected by the caller. All other tables stay
+  // out of the tree until visited, then keep their search and preview state.
+  const [disclosure, setDisclosure] = useState({ open: false, visited: false });
+  return (
+    <details
+      onToggle={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const open = event.currentTarget.open;
+        setDisclosure((previous) =>
+          previous.open === open
+            ? previous
+            : { open, visited: previous.visited || open },
+        );
+      }}
+    >
+      <summary>查看冻结输入/输出文件清单</summary>
+      {(disclosure.visited || request) && (
+        <ObjectTaskCheckpointFileDetails
+          {...props}
+          detailsOpen={disclosure.open}
+          request={request}
+        />
+      )}
+    </details>
+  );
+}
+
+export function ObjectTaskCheckpointFileDetails({
   checkpoints,
   outputCaptured,
   viewer,
-}: {
-  checkpoints: ObjectExecution["checkpoints"];
-  outputCaptured: boolean;
-  viewer: ObjectAttemptFile;
+  detailsOpen,
+  request,
+}: CheckpointFilesProps & {
+  detailsOpen: boolean;
+  request: ReturnType<ObjectAttemptFile["getSnapshot"]>["request"];
 }) {
   const [browseState, setBrowse] = useState<FileBrowse>();
   const browse =
@@ -67,15 +108,8 @@ export function ObjectTaskCheckpointFiles({
           changesOnly: false,
         };
   const search = useRef<HTMLInputElement>(null);
-  const [detailsOpen, setDetailsOpen] = useState(false);
   const pane = useId();
   const opener = useRef<HTMLButtonElement>(null);
-  const getRequest = () => viewer.getSnapshot().request;
-  const request = useSyncExternalStore(
-    viewer.subscribe,
-    getRequest,
-    getRequest,
-  );
   const close = () => {
     viewer.cancel();
     if (pinnedPath) search.current?.focus();
@@ -142,14 +176,7 @@ export function ObjectTaskCheckpointFiles({
     ? [...pagePaths, pinnedPath].sort()
     : pagePaths;
   return (
-    <details
-      onToggle={(event) => {
-        // Native details hides descendants without unmounting their sessions.
-        if (event.target === event.currentTarget)
-          setDetailsOpen(event.currentTarget.open);
-      }}
-    >
-      <summary>查看冻结输入/输出文件清单</summary>
+    <>
       <p>
         输入 {Object.keys(input).length} 个文件；
         {output === null
@@ -325,6 +352,6 @@ export function ObjectTaskCheckpointFiles({
           </button>
         </nav>
       )}
-    </details>
+    </>
   );
 }

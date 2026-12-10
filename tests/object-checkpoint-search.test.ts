@@ -63,21 +63,38 @@ test("missing checkpoint is not a deletion while a verified empty output is", ()
     matchingCheckpointPaths({ input, output: {} }, beforePaths, "", true),
     beforePaths,
   );
+});
+
+test("unopened checkpoint disclosures defer both file enumeration and preview mounting", () => {
+  let enumerations = 0;
+  const observed = (files: Record<string, string>) =>
+    new Proxy(files, {
+      ownKeys(target) {
+        enumerations++;
+        return Reflect.ownKeys(target);
+      },
+    });
+  let fileReads = 0;
   const viewer = new ObjectAttemptFile(
     { projectId: "project", runId: "run", attemptId: "attempt" },
     async () => {
+      fileReads++;
       throw Error("passive checkpoint render does not read files");
     },
   );
-  const html = renderToStaticMarkup(
-    createElement(ObjectTaskCheckpointFiles, {
-      checkpoints: missing,
-      outputCaptured: false,
-      viewer,
-    }),
-  );
-  assert.match(html, /type="checkbox" disabled=""\/>只看新增、修改和删除/);
-  assert.match(html, /待冻结/);
-  assert.match(html, /尚不可用/);
-  assert.doesNotMatch(html, /<td>删除<\/td>/);
+  for (const frozenOutput of [null, observed(output)]) {
+    const html = renderToStaticMarkup(
+      createElement(ObjectTaskCheckpointFiles, {
+        checkpoints: { input: observed(input), output: frozenOutput },
+        outputCaptured: frozenOutput !== null,
+        viewer,
+      }),
+    );
+    assert.equal(
+      html,
+      "<details><summary>查看冻结输入/输出文件清单</summary></details>",
+    );
+  }
+  assert.equal(enumerations, 0);
+  assert.equal(fileReads, 0);
 });
