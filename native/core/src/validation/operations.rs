@@ -144,14 +144,14 @@ pub fn enqueue(store: &mut Store, files: &Files, method: &str, input: &Value) ->
         "Project has unfinished file recovery"
     );
     let flows = match method {
-        "validation.code.run" => vec![None],
+        "validation.code.run" => Some(vec![None]),
         "validation.run.rerun" => {
             let run = owned_run(store, input)?;
             ensure!(
                 run.kind != "objectPreview",
                 "Use the frozen object preview operation to rerender"
             );
-            vec![run.flow]
+            Some(vec![run.flow])
         }
         "validation.flow.run" => {
             let flow: Flow = repository::get(store, "validationFlow", string(input, "flowId")?)?;
@@ -163,9 +163,18 @@ pub fn enqueue(store: &mut Store, files: &Files, method: &str, input: &Value) ->
                 input["expectedRevision"].as_u64() == Some(u64::from(flow.revision)),
                 "Flow changed; refresh before running"
             );
-            vec![Some(flow)]
+            Some(vec![Some(flow)])
         }
-        "validation.run.all" => std::iter::once(None)
+        "validation.run.all" => None,
+        _ => bail!("Unknown run operation"),
+    };
+    let snapshot = repository::snapshot(store, files, project)?;
+    repository::import_manifest(store, files, project, &snapshot)?;
+    // The manifest can add, revise, or retire flows for this exact snapshot.
+    // Explicit and rerun selections retain their original revision semantics.
+    let flows = match flows {
+        Some(selected) => selected,
+        None => std::iter::once(None)
             .chain(
                 repository::flows(store, project)?
                     .into_iter()
@@ -173,10 +182,7 @@ pub fn enqueue(store: &mut Store, files: &Files, method: &str, input: &Value) ->
                     .map(Some),
             )
             .collect(),
-        _ => bail!("Unknown run operation"),
     };
-    let snapshot = repository::snapshot(store, files, project)?;
-    repository::import_manifest(store, files, project, &snapshot)?;
     let task_id = input["taskId"].as_str().map(str::to_owned);
     if let Some(id) = &task_id {
         let task: Value = repository::get(store, "task", id)?;
@@ -232,3 +238,7 @@ pub fn source(store: &Store, files: &Files, input: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "operations_batch_snapshot_tests.rs"]
 mod batch_snapshot_tests;
+
+#[cfg(test)]
+#[path = "operations_manifest_enqueue_tests.rs"]
+mod manifest_enqueue_tests;

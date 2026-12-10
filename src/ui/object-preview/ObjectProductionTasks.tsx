@@ -2,6 +2,26 @@ import type { ObjectTaskRecord } from "../../shared/object-tasks";
 import type { ObjectTaskQueryState } from "../object-tasks/object-task-query";
 import { objectTaskStatusLabels } from "../object-tasks/object-task-status";
 
+export function productionDependencyTitles(
+  tasks: readonly Pick<ObjectTaskRecord, "id" | "title">[],
+  stages: readonly Pick<ObjectTaskRecord, "dependsOn">[],
+): ReadonlyMap<string, string> {
+  const unmatched = new Set<string>();
+  for (const stage of stages) {
+    for (const id of stage.dependsOn) unmatched.add(id);
+  }
+  const titles = new Map<string, string>();
+  if (!unmatched.size) return titles;
+  // Like find, use the first record. Unresolved IDs remain visible as IDs.
+  for (const task of tasks) {
+    const id = task.id;
+    if (!unmatched.delete(id)) continue;
+    titles.set(id, task.title);
+    if (!unmatched.size) break;
+  }
+  return titles;
+}
+
 export function ObjectProductionTasks({
   query,
   objectId,
@@ -54,6 +74,10 @@ export function ObjectProductionTasks({
     : [];
   const parent =
     selected && tasks.find((task) => task.id === selected.parentTaskId);
+  const dependencyTitles =
+    manufacture && selected
+      ? productionDependencyTitles(tasks, stages)
+      : undefined;
   return (
     <section className="op-production-tasks" aria-label="对象制作迭代">
       <header>
@@ -116,10 +140,7 @@ export function ObjectProductionTasks({
                   <p>
                     依赖：
                     {task.dependsOn
-                      .map(
-                        (id) =>
-                          tasks.find((item) => item.id === id)?.title ?? id,
-                      )
+                      .map((id) => dependencyTitles?.get(id) ?? id)
                       .join("、") || "无"}
                   </p>
                 </details>

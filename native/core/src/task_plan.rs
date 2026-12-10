@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashSet, fs, path::Path};
 
+#[path = "task_plan_eligibility.rs"]
+mod eligibility;
+pub use eligibility::eligible;
+pub(crate) use eligibility::SnapshotEligibility;
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
@@ -207,42 +212,6 @@ pub fn expand(store: &mut Store, files: &Files, parent: &mut Value) -> Result<()
             ],
         )?;
         Ok(())
-    })
-}
-
-pub fn eligible(task: &Value, tasks: &[Value]) -> bool {
-    if crate::external_run_recovery::blocked(task) {
-        return false;
-    }
-    if !task["supplementWithdrawal"].is_null() {
-        return false;
-    }
-    // Legacy history retained by a partition activation is never scheduled until converted.
-    if crate::object_framework::marked(task) || task.get("migrationRetained").is_some() {
-        return false;
-    }
-    if let Some(parent) = task["parentTaskId"]
-        .as_str()
-        .filter(|_| task["workspacePrepared"].is_boolean())
-    {
-        if !tasks.iter().any(|t| {
-            t["id"] == parent
-                && t["status"] == "waitingChildren"
-                && t["planPaused"] != true
-                && !crate::object_framework::marked(t)
-        }) {
-            return false;
-        }
-    }
-    task["dependsOn"].as_array().is_none_or(|ids| {
-        ids.iter().all(|id| {
-            tasks.iter().any(|t| {
-                t["id"] == *id
-                    && t["status"] == "completed"
-                    && t["accepted"] == true
-                    && !crate::object_framework::marked(t)
-            })
-        })
     })
 }
 

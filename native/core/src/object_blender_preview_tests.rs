@@ -69,6 +69,40 @@ if mode in {"collection-instance", "hidden-instance-layer"}:
     instance.location = (24, -11, 5)
     instance.rotation_euler = (0.2, -0.3, 0.6)
     instance.scale = (1.25, 0.7, 1.9)
+if mode in {"plain-font", "only-hidden-font", "only-extruded-font", "font-with-excluded-mesh"}:
+    from math import pi
+    bpy.data.objects.remove(bpy.context.object, do_unlink=True)
+    scene = bpy.context.scene
+    parent = bpy.data.objects.new("Sign World Parent", None)
+    scene.collection.objects.link(parent)
+    parent.location = (57, -39, 12)
+    parent.scale = (1.15, 1.3, .8)
+    parent.rotation_euler.z = .32
+    def label(name, owner, location):
+        data = bpy.data.curves.new(name, "FONT")
+        data.body = "EXIT"
+        data.align_x = "CENTER"
+        data.align_y = "CENTER"
+        data.materials.append(material)
+        text = bpy.data.objects.new(name, data)
+        owner.objects.link(text)
+        text.location = location
+        text.rotation_euler.x = pi / 2
+        return text
+    sign = label("Renderable Sign", scene.collection, (1, .05, .4))
+    sign.parent = parent
+    sign.hide_render = mode == "only-hidden-font"
+    sign.data.extrude = 0.1 if mode == "only-extruded-font" else 0
+    excluded = bpy.data.collections.new("Not Part of the Rendered Layer")
+    scene.collection.children.link(excluded)
+    label("Distant Excluded Text", excluded, (10000, 30000, 0))
+    if mode == "font-with-excluded-mesh":
+        bpy.ops.mesh.primitive_cube_add(location=(12000, 27000, 1))
+        cube = bpy.context.object
+        for owner in list(cube.users_collection):
+            owner.objects.unlink(cube)
+        excluded.objects.link(cube)
+    bpy.context.view_layer.layer_collection.children[excluded.name].exclude = True
 if mode in {"camera", "picking"}:
     bpy.ops.object.camera_add(location=(0, 0, 8))
     bpy.context.scene.camera = bpy.context.object
@@ -147,6 +181,10 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
         "only-excluded-direct",
         "collection-instance",
         "hidden-instance-layer",
+        "plain-font",
+        "only-hidden-font",
+        "only-extruded-font",
+        "font-with-excluded-mesh",
         "external",
     ] {
         let (f, target) = capture(&engine, mode)?;
@@ -183,7 +221,13 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
         assert_eq!(result["projectConfig"], "blender-frozen-v1");
         if matches!(
             mode,
-            "external" | "hidden-instance-layer" | "only-hidden-direct" | "only-excluded-direct"
+            "external"
+                | "hidden-instance-layer"
+                | "only-hidden-direct"
+                | "only-excluded-direct"
+                | "only-hidden-font"
+                | "only-extruded-font"
+                | "font-with-excluded-mesh"
         ) {
             let expected = if mode == "external" {
                 "BLENDER_PREVIEW_DEPENDENCY_NOT_FROZEN"
@@ -233,7 +277,7 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
         }
         if matches!(
             mode,
-            "automatic" | "collection-instance" | "direct-hidden-far"
+            "automatic" | "collection-instance" | "direct-hidden-far" | "plain-font"
         ) {
             for (x, y, pixel) in image.enumerate_pixels() {
                 if x < 10 || y < 10 || x >= image.width() - 10 || y >= image.height() - 10 {

@@ -86,6 +86,35 @@ def automatic_mesh_points(scene):
     return [minimum, maximum] if minimum is not None else []
 
 
+def automatic_font_points(scene):
+    view_layer = bpy.context.view_layer
+    # Keep mixed scenes on their existing framing and interactive orbit path.
+    if (any(obj.type == "MESH" for obj in scene.objects)
+            or [layer for layer in scene.view_layers if layer.use] != [view_layer]):
+        return []
+    visible = direct_render_membership(scene)
+    graph = bpy.context.evaluated_depsgraph_get()
+    points = []
+    for obj in scene.objects:
+        if (obj.type != "FONT" or obj.hide_render
+                or (visible is not None and obj.as_pointer() not in visible)):
+            continue
+        evaluated = obj.evaluated_get(graph)
+        data = evaluated.data
+        # Blender's planar FONT bounds do not attest extruded/beveled geometry.
+        if (data.dimensions != "2D" or data.fill_mode != "BOTH" or not data.body.strip()
+                or data.extrude or data.bevel_depth or data.bevel_object or data.taper_object
+                or data.follow_curve or obj.modifiers):
+            continue
+        bounds = [tuple(corner) for corner in evaluated.bound_box]
+        if all(corner == bounds[0] for corner in bounds[1:]):
+            continue
+        corners = [evaluated.matrix_world @ Vector(corner) for corner in bounds]
+        if all(math.isfinite(axis) for point in corners for axis in point):
+            points.extend(corners)
+    return points
+
+
 def prepare(source, root, width, height):
     root = Path(root).resolve()
     bpy.ops.wm.open_mainfile(filepath=source, load_ui=False, use_scripts=False)
@@ -98,7 +127,7 @@ def prepare(source, root, width, height):
     camera_source = "frozen"
     center = None
     if scene.camera is None:
-        points = automatic_mesh_points(scene)
+        points = automatic_mesh_points(scene) or automatic_font_points(scene)
         if not points:
             raise RuntimeError("BLENDER_PREVIEW_NO_CAMERA_OR_MESH")
         low = Vector(tuple(min(p[i] for p in points) for i in range(3)))

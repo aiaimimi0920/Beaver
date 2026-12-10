@@ -56,15 +56,23 @@ func definitely_transparent(mesh: MeshInstance3D) -> bool:
 
 
 
-func has_only_line_surfaces(mesh: Mesh) -> bool:
+enum AxialKind { NONE, LINES, POINTS }
+
+
+func axial_surface_kind(mesh: Mesh) -> AxialKind:
 	var array_mesh := mesh as ArrayMesh
 	if array_mesh == null or array_mesh.get_surface_count() == 0:
-		return false
+		return AxialKind.NONE
+	var kind := AxialKind.LINES
 	for index in array_mesh.get_surface_count():
-		var primitive := array_mesh.surface_get_primitive_type(index)
-		if primitive != Mesh.PRIMITIVE_LINES and primitive != Mesh.PRIMITIVE_LINE_STRIP:
-			return false
-	return true
+		match array_mesh.surface_get_primitive_type(index):
+			Mesh.PRIMITIVE_POINTS:
+				kind = AxialKind.POINTS
+			Mesh.PRIMITIVE_LINES, Mesh.PRIMITIVE_LINE_STRIP:
+				pass
+			_:
+				return AxialKind.NONE
+	return kind
 
 
 func invalid_bounds(bounds: AABB) -> bool:
@@ -92,20 +100,25 @@ func bounds_for(scene: Node) -> Dictionary:
 					return {"error": "PREVIEW_GLTF_INVALID_BOUNDS"}
 				var axes: Array[float] = [box.size.x, box.size.y, box.size.z]
 				axes.sort()
-				# Godot's zero-area meshes may have a tiny injected bound on each axis.
-				# Real line primitives need one span; other meshes still need two.
-				if axes[1] > MIN_SIZE or (axes[2] > MIN_SIZE and has_only_line_surfaces(mesh.mesh)):
-					if definitely_transparent(mesh):
-						if not filtering:
-							# Until the first exclusion, both boxes are identical.
-							filtering = true
-							framed_bounds = bounds
-							framed_count = count
-					elif filtering:
-						framed_bounds = box if framed_count == 0 else framed_bounds.merge(box)
-						framed_count += 1
-					bounds = box if count == 0 else bounds.merge(box)
-					count += 1
+				# Real lines and points only need one span. Triangles still need two.
+				var axial := AxialKind.NONE
+				if axes[1] <= MIN_SIZE and axes[2] > MIN_SIZE:
+					axial = axial_surface_kind(mesh.mesh)
+				if axes[1] > MIN_SIZE or axial != AxialKind.NONE:
+					var transparent := definitely_transparent(mesh)
+					# Don't change the empty classification of previously unframed
+					# one-axis points that are known to contribute no pixels.
+					if axial != AxialKind.POINTS or not transparent:
+						if transparent:
+							if not filtering:
+								filtering = true
+								framed_bounds = bounds
+								framed_count = count
+						elif filtering:
+							framed_bounds = box if framed_count == 0 else framed_bounds.merge(box)
+							framed_count += 1
+						bounds = box if count == 0 else bounds.merge(box)
+						count += 1
 		for child in node.get_children():
 			deferred.push_back(child)
 	if count == 0:

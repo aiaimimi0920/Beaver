@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useRef, useState } from "react";
 import { assetUrl } from "../api";
 import { Field } from "../components";
 import { Icon } from "../Icon";
+import { imagePointer } from "../object-preview/preview-region-gesture";
 import {
   guardEvidencePlayback,
   pairedBaselineKeyframeTime,
@@ -84,6 +85,65 @@ function Media({
   );
 }
 
+type ScreenshotDrag = {
+  pointer: number;
+  scope: string;
+  surface: HTMLDivElement;
+  image: HTMLImageElement;
+  bounds: DOMRect;
+  from: { x: number; y: number };
+};
+
+function visibleScreenshot(surface: HTMLDivElement) {
+  const image = surface.querySelector("img");
+  return image?.complete && image.naturalWidth > 0 && image.naturalHeight > 0
+    ? image
+    : null;
+}
+
+function clearScreenshotDrag(ref: { current: ScreenshotDrag | null }) {
+  const drag = ref.current;
+  ref.current = null;
+  if (drag?.surface.hasPointerCapture(drag.pointer))
+    drag.surface.releasePointerCapture(drag.pointer);
+}
+
+function sameScreenshotBounds(a: DOMRect, b: DOMRect) {
+  return (
+    a.left === b.left &&
+    a.top === b.top &&
+    a.width === b.width &&
+    a.height === b.height
+  );
+}
+
+type ScreenshotPoint = { x: number; y: number };
+
+export function evidenceRegion(
+  from: ScreenshotPoint,
+  to: ScreenshotPoint,
+): Region | undefined {
+  const { x, y } = from;
+  if (
+    ![x, y, to.x, to.y].every(Number.isFinite) ||
+    x < 0 ||
+    x > 1 ||
+    y < 0 ||
+    y > 1
+  )
+    return;
+  const clamp = (value: number) => Math.max(0, Math.min(1, value));
+  const endX = clamp(to.x),
+    endY = clamp(to.y);
+  const region: Region = [
+    Math.min(x, endX),
+    Math.min(y, endY),
+    Math.abs(x - endX),
+    Math.abs(y - endY),
+  ];
+  if (region[2] > 0.005 && region[3] > 0.005) return region;
+}
+
 export function EvidenceViewer({
   run,
   selection,
@@ -98,10 +158,22 @@ export function EvidenceViewer({
   const item = run.evidence.find((e) => e.id === selection.evidenceId);
   const video = useRef<HTMLVideoElement>(null);
   const baselineVideo = useRef<HTMLVideoElement>(null);
-  const start = useRef<[number, number] | null>(null);
+  const start = useRef<ScreenshotDrag | null>(null);
   const [cursor, setCursor] = useState(0);
   const [annotate, setAnnotate] = useState(false);
   const [compare, setCompare] = useState(false);
+  const screenshotScope = JSON.stringify([
+    run.projectId,
+    run.id,
+    run.snapshotId,
+    item?.id,
+    item?.sha256,
+  ]);
+  const canAnnotate = active && annotate && item?.kind === "image";
+  useLayoutEffect(
+    () => () => clearScreenshotDrag(start),
+    [screenshotScope, canAnnotate, compare],
+  );
   const baseline = run.baseline;
   const previous = baseline?.run.evidence.find(
     (e) => e.point === item?.point && e.kind === item?.kind,
@@ -154,7 +226,7 @@ export function EvidenceViewer({
                 aria-pressed={annotate}
                 onClick={() => {
                   setAnnotate(!annotate);
-                  start.current = null;
+                  clearScreenshotDrag(start);
                 }}
               >
                 <Icon name="maximize" />
@@ -186,44 +258,71 @@ export function EvidenceViewer({
                     : "validation-canvas"
                 }
                 onPointerDown={(e) => {
-                  if (!annotate || item.kind !== "image") return;
-                  const box = e.currentTarget.getBoundingClientRect();
-                  start.current = [
-                    (e.clientX - box.left) / box.width,
-                    (e.clientY - box.top) / box.height,
-                  ];
-                  e.currentTarget.setPointerCapture(e.pointerId);
+                  if (!canAnnotate || e.button !== 0 || !e.isPrimary) return;
+                  const previous = start.current;
+                  if (previous?.surface.hasPointerCapture(previous.pointer))
+                    return;
+                  // Pending capture can disappear before lostpointercapture fires.
+                  clearScreenshotDrag(start);
+                  const surface = e.currentTarget;
+                  const image = visibleScreenshot(surface);
+                  if (!image) return;
+                  const bounds = image.getBoundingClientRect();
+                  const from = imagePointer(bounds, e.clientX, e.clientY);
+                  if (
+                    !from ||
+                    from.x < 0 ||
+                    from.x > 1 ||
+                    from.y < 0 ||
+                    from.y > 1
+                  )
+                    return;
+                  try {
+                    surface.setPointerCapture(e.pointerId);
+                    if (!surface.hasPointerCapture(e.pointerId)) return;
+                  } catch {
+                    return;
+                  }
+                  start.current = {
+                    pointer: e.pointerId,
+                    scope: screenshotScope,
+                    surface,
+                    image,
+                    bounds,
+                    from,
+                  };
                 }}
                 onPointerUp={(e) => {
-                  if (!start.current) return;
-                  const box = e.currentTarget.getBoundingClientRect();
-                  const end: [number, number] = [
-                    Math.max(
-                      0,
-                      Math.min(1, (e.clientX - box.left) / box.width),
-                    ),
-                    Math.max(
-                      0,
-                      Math.min(1, (e.clientY - box.top) / box.height),
-                    ),
-                  ];
-                  const [x, y] = start.current;
-                  start.current = null;
-                  const region: Region = [
-                    Math.min(x, end[0]),
-                    Math.min(y, end[1]),
-                    Math.abs(x - end[0]),
-                    Math.abs(y - end[1]),
-                  ];
-                  if (region[2] > 0.005 && region[3] > 0.005)
-                    change({ ...selection, region });
+                  const drag = start.current;
+                  if (!drag || drag.pointer !== e.pointerId) return;
+                  const captured = drag.surface.hasPointerCapture(drag.pointer);
+                  clearScreenshotDrag(start);
+                  if (
+                    !captured ||
+                    !canAnnotate ||
+                    e.button !== 0 ||
+                    drag.scope !== screenshotScope ||
+                    drag.surface !== e.currentTarget ||
+                    visibleScreenshot(drag.surface) !== drag.image
+                  )
+                    return;
+                  const bounds = drag.image.getBoundingClientRect();
+                  if (!sameScreenshotBounds(drag.bounds, bounds)) return;
+                  const to = imagePointer(bounds, e.clientX, e.clientY);
+                  const region = to && evidenceRegion(drag.from, to);
+                  if (region) change({ ...selection, region });
                 }}
-                onPointerCancel={() => {
-                  start.current = null;
+                onPointerCancel={(e) => {
+                  if (start.current?.pointer === e.pointerId)
+                    clearScreenshotDrag(start);
+                }}
+                onLostPointerCapture={(e) => {
+                  if (start.current?.pointer === e.pointerId)
+                    clearScreenshotDrag(start);
                 }}
               >
                 <Media
-                  key={JSON.stringify([run.id, item.id])}
+                  key={screenshotScope}
                   runId={run.id}
                   item={item}
                   active={active}

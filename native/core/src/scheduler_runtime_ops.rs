@@ -166,6 +166,7 @@ pub(crate) fn claim_batch(
             break;
         }
         let mut selected = Vec::new();
+        let mut eligibility = crate::task_plan::SnapshotEligibility::new(&tasks);
         for task in tasks.iter().rev() {
             if selected.len() >= remaining {
                 break;
@@ -181,7 +182,7 @@ pub(crate) fn claim_batch(
             }
             if task["status"] == "queued"
                 && !task["waitingDelivery"].is_string()
-                && crate::task_plan::eligible(task, &tasks)
+                && eligibility.eligible(task)
             {
                 claimed_ids.insert(id.to_owned());
                 selected.push(task.clone());

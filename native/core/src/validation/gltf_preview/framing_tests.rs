@@ -344,3 +344,74 @@ fn gltf_static_preview_real_preserves_authored_static_morph_weights() -> Result<
     println!("gltf_static_morph_pose_frozen_pixel_parity_ok");
     Ok(())
 }
+
+#[test]
+#[ignore = "requires BEAVER_TEST_GODOT and an available graphical renderer"]
+fn gltf_static_preview_real_axis_aligned_point_clouds_require_visible_pixels() -> Result<()> {
+    let engine = std::env::var("BEAVER_TEST_GODOT")?;
+    const SOURCE: &str = "authored-point-markers.gltf";
+    let axis = |dimension: usize| -> Vec<[f32; 3]> {
+        (0..21)
+            .map(|index| {
+                let mut position = [0.0; 3];
+                position[dimension] = index as f32 / 10.0 - 1.0;
+                position
+            })
+            .collect()
+    };
+    for (label, vertices, transparent, visible) in [
+        ("x markers", axis(0), false, true),
+        ("y markers", axis(1), false, true),
+        ("z markers", axis(2), false, true),
+        ("collapsed markers", vec![[0.0; 3]; 3], false, false),
+        ("transparent markers", axis(0), true, false),
+    ] {
+        let f = Fixture::new()?;
+        let mut asset = single_primitive_gltf(0, &vertices)?;
+        if transparent {
+            let mut document: serde_json::Value = serde_json::from_slice(&asset)?;
+            let material = &mut document["materials"][0];
+            material["alphaMode"] = json!("BLEND");
+            material["pbrMetallicRoughness"]["baseColorFactor"][3] = json!(0.0);
+            asset = serde_json::to_vec(&document)?;
+        }
+        let hash = format!("{:x}", Sha256::digest(&asset));
+        let live = f.temp.path().join(SOURCE);
+        fs::write(&live, asset)?;
+        let (mut run, target) = queue_version(&f, SOURCE, &[SOURCE])?;
+        assert_eq!(target.sha256, hash);
+        fs::remove_file(live)?;
+        runner::execute(
+            &f.runtime.files(),
+            Path::new(&engine),
+            None,
+            &mut run,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        if !visible {
+            assert_eq!(run.status, "failed", "{label}: {:?}", run.error);
+            assert!(run
+                .error
+                .as_deref()
+                .is_some_and(|reason| reason.contains("PREVIEW_GLTF_NO_VISIBLE_GEOMETRY")));
+            assert!(run.evidence.is_empty());
+            continue;
+        }
+        assert_eq!(run.status, "completed", "{label}: {:?}", run.error);
+        let frame = run
+            .evidence
+            .first()
+            .context("Missing marker-frame evidence")?;
+        assert_eq!(run.evidence.len(), 1);
+        assert_eq!(frame.state["sourceSha256"], hash);
+        assert_eq!(frame.state["cameraSource"], CAMERA);
+        assert_eq!(frame.state["meshCount"], 1);
+        let path = evidence::media_path(&f.runtime.files(), &run, &frame.id)?;
+        let image = image::open(path)?.to_rgb8();
+        let observed = foreground(&image);
+        assert!(observed.count >= 8, "{label}: {observed:?}");
+    }
+    println!("gltf_static_axis_point_markers_visible_without_weakening_preflight");
+    Ok(())
+}
