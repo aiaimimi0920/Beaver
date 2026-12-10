@@ -6,6 +6,8 @@ from source_front_chin import front_chin_lift, shape_front_chin
 from source_chin_loft import (CHIN_SECTION_FIELDS, chin_section_weight, constrain_chin_loft,
                               limit_chin_mouth_pose, mouth_pose_margin, reconstruct_jaw_sections)
 
+from source_side_profile import shape_sagittal_profile, side_profile_offset
+
 
 
 def contour_targets(points):
@@ -155,6 +157,21 @@ def fair_jaw_rim(mesh, calibration, ear_reports, sections_enabled=True):
         if not loft or loft_scale == 0:
             raise ValueError("No topology-safe jaw section reconstruction")
 
+    sagittal, sagittal_scale = {}, 0.0
+    if sections_enabled:
+        sagittal = shape_sagittal_profile(coords, skin, faces, rim_ids, height)
+        sagittal = constrain_chin_loft(coords, faces, sagittal, .30, 1)
+        sagittal = limit_chin_mouth_pose(coords, sagittal, faces, [p.vector for p in mouth.data])
+        sagittal_base = {i: coords[i] for i in sagittal}
+        sagittal_faces = {j for i in sagittal for j in incident[i]}
+        for sagittal_scale in (1.0, .8, .6, .4, .2, 0.0):
+            for i, p in sagittal.items():
+                coords[i] = sagittal_base[i].lerp(p, sagittal_scale)
+            if valid(sagittal_faces):
+                break
+        if not sagittal or sagittal_scale == 0:
+            raise ValueError("No topology-safe side profile correction")
+
     floor = height * 0.004
     spacing = floor * 1.04
 
@@ -218,13 +235,15 @@ def fair_jaw_rim(mesh, calibration, ear_reports, sections_enabled=True):
         "front_chin_vertices": len(chin), "front_chin_scale": chin_scale,
         "front_chin_max_lift_m": chin_move, "front_chin_moves_posterior_rim": False,
         "jaw_section_vertices": len(loft), "jaw_section_scale": loft_scale,
+        "side_profile_vertices": len(sagittal), "side_profile_scale": sagittal_scale,
     }
 
 
 def adapt_jaw_contour(source, sections_enabled=True):
     anchor = '        report["ear_shared_seams"] = verify_ear_seams(data, report["ear_root_fit"])'
     helpers = (front_chin_lift, shape_front_chin, chin_section_weight,
-               constrain_chin_loft, reconstruct_jaw_sections, mouth_pose_margin, limit_chin_mouth_pose, contour_targets, fair_jaw_rim)
+               constrain_chin_loft, reconstruct_jaw_sections, mouth_pose_margin, limit_chin_mouth_pose,
+               side_profile_offset, shape_sagittal_profile, contour_targets, fair_jaw_rim)
     helpers = f"CHIN_SECTION_FIELDS = {CHIN_SECTION_FIELDS!r}\n\n" + "\n\n".join(inspect.getsource(f) for f in helpers)
     source = replace_once(source, "from main_curve import is_collinear_refinement", helpers + "\n\nfrom main_curve import is_collinear_refinement")
     return replace_once(
