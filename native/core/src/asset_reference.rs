@@ -43,26 +43,27 @@ pub fn capture(
     if decoded.width() != frame.width || decoded.height() != frame.height {
         bail!("Frame dimensions do not match pixels");
     }
-    let references: Vec<Reference> = store.list("asset-reference")?;
-    let mut unused: Vec<_> = references
-        .iter()
-        .filter(|r| r.task_id == task_id && !r.used)
-        .collect();
-    unused.sort_by_key(|r| r.frame.captured_at);
-    for old in unused.iter().take(unused.len().saturating_sub(7)) {
-        let location = files.observer_reference_location(task_id, &old.id)?;
-        let path = files.resolve_observer_reference(task_id, &old.id, &location)?;
+    let mut unused = Vec::new();
+    let mut used = 0;
+    store.visit_entities("asset-reference", |_, reference: Reference| {
+        if reference.task_id == task_id {
+            if reference.used {
+                used += 1;
+            } else {
+                unused.push((reference.id, reference.frame.captured_at));
+            }
+        }
+    })?;
+    unused.sort_by_key(|(_, captured_at)| *captured_at);
+    for (id, _) in unused.iter().take(unused.len().saturating_sub(7)) {
+        let location = files.observer_reference_location(task_id, id)?;
+        let path = files.resolve_observer_reference(task_id, id, &location)?;
         if path.exists() {
             fs::remove_file(path)?;
         }
-        store.remove("asset-reference", &old.id)?;
+        store.remove("asset-reference", id)?;
     }
-    if references
-        .iter()
-        .filter(|r| r.task_id == task_id && r.used)
-        .count()
-        >= 2 * asset_task::MAX_FEEDBACK + 4
-    {
+    if used >= 2 * asset_task::MAX_FEEDBACK + 4 {
         bail!("Task reference retention limit reached");
     }
     let id = uuid::Uuid::new_v4().to_string();
@@ -214,3 +215,7 @@ fn decode(bytes: &[u8]) -> Result<image::DynamicImage> {
 #[cfg(test)]
 #[path = "asset_reference_verify_tests.rs"]
 mod verify_tests;
+
+#[cfg(test)]
+#[path = "asset_reference_capture_tests.rs"]
+mod capture_tests;

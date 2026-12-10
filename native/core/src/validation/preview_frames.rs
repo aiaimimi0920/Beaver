@@ -15,6 +15,16 @@ pub(super) fn call(
     input: &Value,
     frame: Option<Value>,
 ) -> Result<Option<Value>> {
+    call_with_saved_verifier(state, method, input, frame, validate_saved)
+}
+
+fn call_with_saved_verifier(
+    state: &State,
+    method: &str,
+    input: &Value,
+    frame: Option<Value>,
+    verify_saved: impl Fn(&Value) -> Result<()>,
+) -> Result<Option<Value>> {
     let project = operations::string(input, "projectId")?;
     let storage = (state.storage)(project)?;
     ensure!(!storage.draining, "PROJECT_UNAVAILABLE");
@@ -33,6 +43,9 @@ pub(super) fn call(
     );
     let mut saved: Vec<Value> = store.get(KIND, &run.id)?.unwrap_or_default();
     if method == "validation.preview.saved" {
+        // The run and archive were read together. Image verification does not
+        // need the database mutex, but still holds the project work permit.
+        drop(store);
         for item in &saved {
             ensure!(
                 item["projectId"] == project
@@ -40,7 +53,7 @@ pub(super) fn call(
                     && item["snapshotId"] == run.snapshot_id,
                 "PREVIEW_SAVED_IDENTITY_MISMATCH"
             );
-            validate_saved(item)?;
+            verify_saved(item)?;
         }
         // Move the verified archive, including its already allocated PNG data.
         let mut result = json!({"projectId":project,"runId":run.id,"snapshotId":run.snapshot_id});

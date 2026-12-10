@@ -123,6 +123,12 @@ func run_preview() -> void:
 		await get_tree().create_timer(0.25).timeout
 
 
+static func presentation_pixel(coordinate: float) -> int:
+	var nearest := roundf(coordinate)
+	# Match saved captures: cancel only near-integer transform noise.
+	return int(nearest) if absf(coordinate - nearest) <= 1.0 / 256.0 else int(coordinate)
+
+
 func presentation(window: Window, render_size: Vector2i) -> Rect2i:
 	# Like saved validation captures: remove logical canvas transforms from the
 	# texture-to-window presentation, keeping the engine's actual margins.
@@ -137,7 +143,12 @@ func presentation(window: Window, render_size: Vector2i) -> Rect2i:
 	# Admit subpixel rounding before snapping; never resize off-window content.
 	if not Rect2(window_bounds).grow(1.0).encloses(bounds):
 		return Rect2i()
-	var content := Rect2i(bounds)
+	var content := Rect2i(
+		presentation_pixel(bounds.position.x),
+		presentation_pixel(bounds.position.y),
+		presentation_pixel(bounds.size.x),
+		presentation_pixel(bounds.size.y)
+	)
 	if not window_bounds.encloses(content) or not bounded_size(content.size):
 		return Rect2i()
 	return content

@@ -2,6 +2,7 @@ use crate::scheduler_runtime_ops::{close_sessions, interrupt_all, interrupt_task
 use crate::{
     executor::{Control, Outcome},
     files::Files,
+    object_attempt_view::WriterIdentity,
     scheduler_runtime::{RuntimeSource, TaskRuntime},
     scheduler_work::{self, Finished},
     store::Store,
@@ -53,7 +54,7 @@ enum Message {
 }
 struct Active {
     runtime: TaskRuntime,
-    object: Option<crate::object_run_preparation::Preparation>,
+    object: Option<WriterIdentity>,
     worker: Option<tokio::task::Id>,
     controls: mpsc::Sender<Control>,
     cancelled: Arc<AtomicBool>,
@@ -278,7 +279,7 @@ async fn run(
                                 runtime: runtime.clone(),
                                 object: match &claimed.work {
                                     scheduler_work::Work::Object(claim) => {
-                                        Some(claim.record().clone())
+                                        Some(WriterIdentity::from(claim.record()))
                                     }
                                     scheduler_work::Work::Legacy(_) => None,
                                 },

@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     object_attempt,
+    object_attempt_view::{Target, WriterIdentity},
     object_catalog_test_fixture::Fixture,
     object_framework::Baseline,
     object_run_preparation, object_task_queue,
@@ -63,7 +64,8 @@ fn duplicate_project_runtimes_count_one_running_object_and_claim_once() -> Resul
     let lease = start(&fixture)?;
     queue_fixture::enqueue(&fixture, &["independent"])?;
     let runtime = TaskRuntime::from_project(fixture.runtime.clone());
-    let slot = ActiveSlot::object(&runtime, &lease.record().preparation);
+    let writer = WriterIdentity::from(&lease.record().preparation);
+    let slot = ActiveSlot::object(&runtime, &writer);
     let batch = claim(&[runtime.clone(), runtime.clone()], &[slot], 2)?;
     assert!(batch.failure.is_none());
     assert_eq!(batch.claimed.len(), 1);
@@ -89,7 +91,8 @@ fn legacy_running_work_and_active_workers_share_the_object_slot_limit() -> Resul
     let runtimes = [TaskRuntime::from_project(fixture.runtime.clone())];
     assert!(claim(&runtimes, &[], 2)?.claimed.is_empty());
     let legacy = ActiveSlot::legacy(&runtimes[0], "legacy");
-    let object = ActiveSlot::object(&runtimes[0], &lease.record().preparation);
+    let writer = WriterIdentity::from(&lease.record().preparation);
+    let object = ActiveSlot::object(&runtimes[0], &writer);
     let not_in_store = ActiveSlot::legacy(&runtimes[0], "closing-worker");
     assert!(claim(&runtimes, &[legacy, object, not_in_store], 3)?
         .claimed
@@ -164,7 +167,8 @@ fn disjoint_durable_and_preparing_object_writers_reserve_two_slots() -> Result<(
     let Work::Object(writer) = &preparing.claimed[0].work else {
         panic!("fixture must own a preparation claim")
     };
-    let slot = ActiveSlot::object(&preparing.claimed[0].runtime, writer.record());
+    let writer = WriterIdentity::from(writer.record());
+    let slot = ActiveSlot::object(&preparing.claimed[0].runtime, &writer);
     let late = claim(&[runtime], &[slot], 2)?;
     assert!(late.failure.is_none());
     assert_eq!(
@@ -188,7 +192,7 @@ fn writer_identity_and_store_must_match_before_counting_overlap() -> Result<()> 
     let runtimes = std::slice::from_ref(&runtime);
     let replacement = Fixture::new()?;
     let other_store = TaskRuntime::from_project(replacement.runtime.clone()).draining();
-    let writer = &lease.record().preparation;
+    let writer = WriterIdentity::from(&lease.record().preparation);
     let mut wrong_generation = writer.clone();
     wrong_generation.generation += 1;
     let mut wrong_claim = writer.clone();
@@ -196,26 +200,69 @@ fn writer_identity_and_store_must_match_before_counting_overlap() -> Result<()> 
     let mut wrong_owner = writer.clone();
     wrong_owner.owner = "previous-owner".into();
     for (case, slot) in [
-        ("another Store", ActiveSlot::object(&other_store, writer)),
+        ("another Store", ActiveSlot::object(&other_store, &writer)),
         (
             "generation",
             ActiveSlot::object(&runtime, &wrong_generation),
         ),
         ("claim token", ActiveSlot::object(&runtime, &wrong_claim)),
         ("owner", ActiveSlot::object(&runtime, &wrong_owner)),
-        ("role", ActiveSlot::legacy(&runtime, &writer.medium.id)),
+        ("role", ActiveSlot::legacy(&runtime, &writer.task_id)),
     ] {
         let batch = claim(runtimes, &[slot], 2)?;
         assert!(batch.failure.is_none());
         assert!(batch.claimed.is_empty(), "{case} is not one writer");
     }
-    let matching = ActiveSlot::object(&runtime, writer);
+    let matching = ActiveSlot::object(&runtime, &writer);
     let batch = claim(runtimes, &[matching], 2)?;
     assert_eq!(batch.claimed.len(), 1);
     assert_eq!(
         batch.claimed[0].work.id(),
         scheduler_work::object_key("project-1", "independent")
     );
+    Ok(())
+}
+
+#[test]
+fn compact_writer_matches_preparation_without_using_fine_or_bound_rpc_fields() -> Result<()> {
+    let fixture = fixture()?;
+    let lease = start(&fixture)?;
+    let record = lease.record();
+    let original = &record.preparation;
+    let writer = WriterIdentity::from(original);
+    let target = Target::from_record(record);
+
+    for (field, value) in [
+        ("taskId", json!("other-task")),
+        ("runId", json!("other-run")),
+        ("objectId", json!("other-object")),
+        ("owner", json!("other-owner")),
+        ("claimToken", json!("other-claim")),
+        ("generation", json!(target.generation + 1)),
+        ("fineTaskId", json!("other-fine")),
+        ("attemptId", json!("other-attempt")),
+        ("threadId", json!("other-thread")),
+        ("turnId", json!("other-turn")),
+    ] {
+        let mut input = serde_json::to_value(&target)?;
+        input[field] = value;
+        let changed: Target = serde_json::from_value(input)?;
+        let previous_match = original.medium.id == changed.task_id
+            && original.run.id == changed.run_id
+            && original.run.object_id == changed.object_id
+            && original.owner == changed.owner
+            && original.claim_token == changed.claim_token
+            && original.generation == changed.generation;
+        assert_eq!(
+            changed.matches_writer(&original.project_id, &writer),
+            previous_match,
+            "{field}"
+        );
+    }
+    assert!(target.matches_writer(&original.project_id, &writer));
+    assert!(!target.matches_writer("other-project", &writer));
+    // An exact attempt/turn check is still performed by durable interruption,
+    // not by this broader scheduler-slot identity.
     Ok(())
 }
 

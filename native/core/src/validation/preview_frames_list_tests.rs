@@ -61,9 +61,21 @@ fn saved_preview_list_preserves_receipt_wire_and_validates_every_frame() -> Resu
         active: Mutex::new(BTreeMap::new()),
     };
     let input = json!({"projectId":"p","runId":run.id});
-    let read = || call(&state, "validation.preview.saved", &input, None);
+    let verified = std::cell::Cell::new(0);
+    let read = || {
+        super::call_with_saved_verifier(&state, "validation.preview.saved", &input, None, |item| {
+            assert!(
+                store.try_lock().is_ok(),
+                "archive verification held the store"
+            );
+            verified.set(verified.get() + 1);
+            super::validate_saved(item)
+        })
+    };
     let check_wire = |frames: &[Value]| -> Result<()> {
+        let previously_verified = verified.get();
         let listed = read()?.context("Saved preview list is missing")?;
+        assert_eq!(verified.get() - previously_verified, frames.len());
         let legacy =
             json!({"projectId":"p","runId":run.id,"snapshotId":run.snapshot_id,"frames":frames});
         assert_eq!(serde_json::to_vec(&listed)?, serde_json::to_vec(&legacy)?);
@@ -97,6 +109,7 @@ fn saved_preview_list_preserves_receipt_wire_and_validates_every_frame() -> Resu
             json!("wrong"),
             "PREVIEW_SAVED_DIGEST_MISMATCH",
         ),
+        ("frame", "width", json!(63), "PREVIEW_FRAME_DIMENSIONS"),
         (
             "frame",
             "sha256",

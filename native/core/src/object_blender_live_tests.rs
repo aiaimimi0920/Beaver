@@ -42,6 +42,12 @@ fn object_blender_real_collection_instance_orbits_around_generated_center() -> R
 }
 
 #[test]
+#[ignore = "requires BEAVER_TEST_BLENDER and a graphical Blender render device"]
+fn object_blender_real_orbit_ignores_render_hidden_mesh_bounds() -> Result<()> {
+    exercise("direct-hidden-far")
+}
+
+#[test]
 #[ignore = "requires BEAVER_TEST_BLENDER with the native mathutils engine"]
 fn object_blender_real_shared_vertex_cache_is_local_to_object() -> Result<()> {
     let engine = std::env::var("BEAVER_TEST_BLENDER").context("Set BEAVER_TEST_BLENDER")?;
@@ -169,6 +175,8 @@ fn exercise(mode: &str) -> Result<()> {
             view["camera"] = json!({"yaw":0.025,"pitch":0.01,"panX":0,"panY":0,"zoom":0});
         } else if mode == "collection-instance" {
             view["camera"] = json!({"yaw":100,"pitch":0,"panX":0,"panY":0,"zoom":0});
+        } else if mode == "direct-hidden-far" {
+            view["camera"] = json!({"yaw":36,"pitch":-13,"panX":0,"panY":0,"zoom":0});
         }
         service.preview("validation.preview.view", &view)?;
         let moved = wait(&service, &read, 1)?;

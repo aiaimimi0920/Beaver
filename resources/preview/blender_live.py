@@ -11,7 +11,7 @@ import bpy
 from mathutils import Matrix, Quaternion, Vector
 
 sys.path.insert(0, str(Path(__file__).parent))
-from preview import prepare
+from preview import direct_render_membership, prepare
 from blender_picking import FrozenMeshes
 
 
@@ -42,14 +42,23 @@ def run():
               for obj in scene.objects if obj.type == "MESH" and not obj.hide_render
               for corner in obj.bound_box]
     distance = 10.0
+    direct_center = None
     if points:
         low = Vector(tuple(min(p[i] for p in points) for i in range(3)))
         high = Vector(tuple(max(p[i] for p in points) for i in range(3)))
-        distance = (initial.translation - (low + high) / 2).dot(back)
+        direct_center = (low + high) / 2
+        distance = (initial.translation - direct_center).dot(back)
     distance = max(observer.data.clip_start * 10, min(distance, observer.data.clip_end / 2))
     orbit_distance = distance
-    if not points and automatic_center is not None:
-        # The automatic camera already framed an attested collection instance.
+    use_automatic_center = direct_center is None
+    if automatic_center is not None and direct_center is not None and direct_center != automatic_center:
+        visible = direct_render_membership(scene)
+        use_automatic_center = visible is not None and any(
+            obj.type == "MESH" and not obj.hide_render and obj.as_pointer() not in visible
+            for obj in scene.objects
+        )
+    if use_automatic_center and automatic_center is not None:
+        # Orbit the same visible subject that the automatic camera framed.
         orbit_distance = (initial.translation - automatic_center).dot(back)
         orbit_distance = max(observer.data.clip_start * 10, min(orbit_distance, observer.data.clip_end / 2))
     ortho = observer.data.ortho_scale

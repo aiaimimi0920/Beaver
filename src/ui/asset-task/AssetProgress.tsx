@@ -1,4 +1,5 @@
-import type { AssetTaskState } from "../../shared/asset-task";
+import { useRef, useState } from "react";
+import type { AssetStage, AssetTaskState } from "../../shared/asset-task";
 import type { TaskStatus } from "../../shared/types";
 import { productionPhaseLabel } from "./asset-delivery-presentation";
 
@@ -12,6 +13,72 @@ const stageNames: Record<string, string> = {
   checking: "需复核",
   failed: "失败",
 };
+
+const openStageStatuses = new Set([
+  "running",
+  "suspended",
+  "deciding",
+  "adjusting",
+  "checking",
+  "failed",
+]);
+
+function AssetStageProgress({
+  stage,
+  names,
+}: {
+  stage: AssetStage;
+  names: ReadonlyMap<string, string>;
+}) {
+  const [chosenOpen, chooseOpen] = useState<boolean | null>(null);
+  const nativeClick = useRef<boolean | null>(null);
+  return (
+    <li data-status={stage.status}>
+      <details
+        open={chosenOpen ?? openStageStatuses.has(stage.status)}
+        onToggle={(event) => {
+          if (
+            event.target !== event.currentTarget ||
+            nativeClick.current === null
+          )
+            return;
+          const open = nativeClick.current;
+          nativeClick.current = null;
+          chooseOpen(open);
+        }}
+      >
+        <summary
+          onClick={(event) => {
+            // Let the browser perform the toggle, including keyboard and
+            // assistive activation. A status-driven toggle is not user input.
+            if (event.defaultPrevented || event.button !== 0) return;
+            const details = event.currentTarget.parentElement;
+            if (details instanceof HTMLDetailsElement)
+              nativeClick.current = !details.open;
+          }}
+        >
+          <strong>{stage.name}</strong>
+          <span>{stageNames[stage.status] ?? stage.status}</span>
+        </summary>
+        <p className="asset-caption">
+          第 {stage.round} 轮 · {stage.id}
+        </p>
+        {stage.dependencies.length > 0 && (
+          <p>
+            依赖：
+            {stage.dependencies.map((id) => names.get(id) ?? id).join("、")}
+          </p>
+        )}
+        {stage.objects.length > 0 && (
+          <p>关联对象：{stage.objects.join("、")}</p>
+        )}
+        {stage.evidence && (
+          <p className="asset-evidence">结果依据：{stage.evidence}</p>
+        )}
+      </details>
+    </li>
+  );
+}
 
 export function AssetProgress({
   asset,
@@ -40,40 +107,16 @@ export function AssetProgress({
       )}
       <ol className="asset-stage-list">
         {asset.stages.map((stage) => (
-          <li key={stage.id} data-status={stage.status}>
-            <details
-              open={[
-                "running",
-                "suspended",
-                "deciding",
-                "adjusting",
-                "checking",
-                "failed",
-              ].includes(stage.status)}
-            >
-              <summary>
-                <strong>{stage.name}</strong>
-                <span>{stageNames[stage.status] ?? stage.status}</span>
-              </summary>
-              <p className="asset-caption">
-                第 {stage.round} 轮 · {stage.id}
-              </p>
-              {stage.dependencies.length > 0 && (
-                <p>
-                  依赖：
-                  {stage.dependencies
-                    .map((id) => names.get(id) ?? id)
-                    .join("、")}
-                </p>
-              )}
-              {stage.objects.length > 0 && (
-                <p>关联对象：{stage.objects.join("、")}</p>
-              )}
-              {stage.evidence && (
-                <p className="asset-evidence">结果依据：{stage.evidence}</p>
-              )}
-            </details>
-          </li>
+          <AssetStageProgress
+            key={JSON.stringify([
+              asset.projectId,
+              asset.taskId,
+              stage.round,
+              stage.id,
+            ])}
+            stage={stage}
+            names={names}
+          />
         ))}
       </ol>
       {asset.checkpoint && (

@@ -1,7 +1,7 @@
 //! Reserve scheduler capacity before scanning; receipt delivery never owns the worker.
 use super::{Active, Message, Scheduler};
 use crate::{
-    object_run_preparation::Preparation,
+    object_attempt_view::WriterIdentity,
     object_run_recovery::resume,
     project_runtime::ProjectRuntime,
     scheduler_runtime::TaskRuntime,
@@ -99,7 +99,7 @@ pub(super) fn precheck(
 pub(super) struct Selected {
     command: Request,
     runtime: TaskRuntime,
-    preparation: Preparation,
+    writer: WriterIdentity,
 }
 
 impl Selected {
@@ -138,7 +138,7 @@ pub(super) fn select(command: Request, visible: &[TaskRuntime]) -> Option<Select
         Ok(preparation) => Some(Selected {
             command,
             runtime: runtime.clone(),
-            preparation,
+            writer: WriterIdentity::from(&preparation),
         }),
         Err(error) => {
             command.reject(error);
@@ -151,7 +151,7 @@ pub(super) fn start(selected: Selected, context: Context<'_>) {
     let Selected {
         command: Request(project, request, reply),
         runtime: selected,
-        preparation,
+        writer,
     } = selected;
     // Keep dispatch, query and interrupt ownership scoped to the same project.
     let id = object_key(&request.project_id, &request.target.task_id);
@@ -161,7 +161,7 @@ pub(super) fn start(selected: Selected, context: Context<'_>) {
         id.clone(),
         Active {
             runtime: selected.clone(),
-            object: Some(preparation),
+            object: Some(writer),
             worker: None,
             controls,
             cancelled: cancelled.clone(),

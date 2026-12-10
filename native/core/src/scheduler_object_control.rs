@@ -166,7 +166,7 @@ fn matches(entry: &Active, runtime: &ProjectRuntime, view: &View) -> bool {
         && entry
             .object
             .as_ref()
-            .is_some_and(|prepared| view.target.matches_writer(&view.project_id, prepared))
+            .is_some_and(|writer| view.target.matches_writer(&view.project_id, writer))
 }
 
 fn query(
@@ -214,14 +214,14 @@ fn recovery_live(
         .get(&scheduler_work::object_key(project, &target.task_id))
         .is_some_and(|entry| {
             Arc::ptr_eq(&entry.runtime.store, &runtime.store())
-                && entry.object.as_ref().is_some_and(|prepared| {
-                    prepared.project_id == project
-                        && prepared.medium.id == target.task_id
-                        && prepared.run.id == target.run_id
-                        && prepared.run.object_id == target.object_id
-                        && prepared.owner == target.owner
-                        && prepared.claim_token == target.claim_token
-                        && prepared.generation == target.writer_generation
+                && entry.object.as_ref().is_some_and(|writer| {
+                    writer.project_id == project
+                        && writer.task_id == target.task_id
+                        && writer.run_id == target.run_id
+                        && writer.object_id == target.object_id
+                        && writer.owner == target.owner
+                        && writer.claim_token == target.claim_token
+                        && writer.generation == target.writer_generation
                 })
         })
 }
@@ -258,8 +258,8 @@ pub(super) fn handle(message: ObjectMessage, active: &mut HashMap<String, Active
             ));
             let live = entry.as_ref().is_some_and(|entry| {
                 Arc::ptr_eq(&entry.runtime.store, &runtime.store())
-                    && entry.object.as_ref().is_some_and(|prepared| {
-                        request.target.matches_writer(&request.project_id, prepared)
+                    && entry.object.as_ref().is_some_and(|writer| {
+                        request.target.matches_writer(&request.project_id, writer)
                     })
             });
             match control::request(&runtime, &request, live) {

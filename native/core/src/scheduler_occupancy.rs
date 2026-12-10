@@ -1,6 +1,6 @@
 //! Count the union of admitted in-memory workers and durable running writers.
 use crate::{
-    object_run_preparation::Preparation, object_task_queue::QueueEntry,
+    object_attempt_view::WriterIdentity, object_task_queue::QueueEntry,
     scheduler_runtime::TaskRuntime,
 };
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy)]
 enum Identity<'a> {
     Legacy(&'a str),
-    Object(&'a Preparation),
+    Object(&'a WriterIdentity),
 }
 
 #[derive(Clone, Copy)]
@@ -25,7 +25,7 @@ impl<'a> ActiveSlot<'a> {
         }
     }
 
-    pub(crate) fn object(runtime: &'a TaskRuntime, writer: &'a Preparation) -> Self {
+    pub(crate) fn object(runtime: &'a TaskRuntime, writer: &'a WriterIdentity) -> Self {
         Self {
             runtime,
             identity: Identity::Object(writer),
@@ -61,7 +61,7 @@ impl<'a> Usage<'a> {
                 return false;
             };
             entry.project_id == writer.project_id
-                && entry.task_id == writer.medium.id
+                && entry.task_id == writer.task_id
                 && entry.owner.as_deref() == Some(writer.owner.as_str())
                 && entry.claim_token.as_deref() == Some(writer.claim_token.as_str())
                 && entry.generation == writer.generation

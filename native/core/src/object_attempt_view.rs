@@ -24,6 +24,33 @@ pub(crate) const RUN_HISTORY_ROWS: &str =
        ELSE json_extract(value,'$.preparation.run.id') = ?2
      END ORDER BY rowid DESC";
 
+/// A registered scheduler writer needs its claim identity, not the frozen
+/// baseline, task definition or workspace. It does not confer execution rights.
+#[derive(Clone)]
+pub(crate) struct WriterIdentity {
+    pub(crate) project_id: String,
+    pub(crate) task_id: String,
+    pub(crate) run_id: String,
+    pub(crate) object_id: String,
+    pub(crate) owner: String,
+    pub(crate) claim_token: String,
+    pub(crate) generation: u64,
+}
+
+impl From<&Preparation> for WriterIdentity {
+    fn from(record: &Preparation) -> Self {
+        Self {
+            project_id: record.project_id.clone(),
+            task_id: record.medium.id.clone(),
+            run_id: record.run.id.clone(),
+            object_id: record.run.object_id.clone(),
+            owner: record.owner.clone(),
+            claim_token: record.claim_token.clone(),
+            generation: record.generation,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Target {
@@ -59,14 +86,14 @@ impl Target {
         }
     }
 
-    pub(crate) fn matches_writer(&self, project: &str, prepared: &Preparation) -> bool {
-        prepared.project_id == project
-            && prepared.medium.id == self.task_id
-            && prepared.run.id == self.run_id
-            && prepared.run.object_id == self.object_id
-            && prepared.owner == self.owner
-            && prepared.claim_token == self.claim_token
-            && prepared.generation == self.generation
+    pub(crate) fn matches_writer(&self, project: &str, writer: &WriterIdentity) -> bool {
+        writer.project_id == project
+            && writer.task_id == self.task_id
+            && writer.run_id == self.run_id
+            && writer.object_id == self.object_id
+            && writer.owner == self.owner
+            && writer.claim_token == self.claim_token
+            && writer.generation == self.generation
     }
 }
 
