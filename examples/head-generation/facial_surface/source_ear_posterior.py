@@ -135,6 +135,10 @@ def fit_posterior_ear_return(data, reports):
         data, [[remap_final(i) for i in ids] for ids in roots],
         [remap_final(i) for i in [*bridge, *bridge_triangles]],
     )
+    bowl = smooth_lobe_turn(
+        data, [[remap_final(i) for i in ids] for ids in roots],
+        [remap_final(i) for i in [*bridge, *bridge_triangles]], upper_bowl=True,
+    )
     for entry in reports:
         if "lower_bridge_vertex_ids" in entry:
             ids = [remap_id(i) for i in entry["lower_bridge_vertex_ids"]]
@@ -148,7 +152,7 @@ def fit_posterior_ear_return(data, reports):
             "maximum_lobe_lift_m": max(d.z * scale for d in offsets.values()),
             "maximum_lobe_tuck_m": max(abs(d.x) * scale for d in offsets.values()),
             "topology_unchanged": not (retopology["flipped_diagonals"] or fans["triangles_removed"] or cheek["triangles_removed"]), "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
-            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek, "lower_lobe_fairing": fair_lobe}
+            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek, "lower_lobe_fairing": fair_lobe, "upper_ear_bowl": bowl}
 
 
 def adapt_posterior_ear(pipeline, ear_source):

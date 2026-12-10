@@ -93,7 +93,7 @@ def solve_rim_fairing(points, faces, fold_pairs, edges, free, aim, poses):
 
 
 
-def smooth_lobe_turn(data, roots, protected):
+def smooth_lobe_turn(data, roots, protected, *, upper_bowl=False):
     """Refit only ear-local vertices, including a soft one-ring transition."""
     from collections import defaultdict
     import numpy as np
@@ -121,11 +121,17 @@ def smooth_lobe_turn(data, roots, protected):
         p = points[i]
         origin = points[roots[0 if p[0] < 0 else 1][0]]
         l, d, h = abs(p[0]) - abs(origin[0]), p[1] - origin[1], p[2] - origin[2]
+        if upper_bowl:
+            # Ease the lateral overhang of the middle helix, not the base or crown.
+            weight = (taper((l - 15) / 12) * taper((56 - l) / 12) *
+                      taper((h - 13) / 12) * taper((52 - h) / 13) *
+                      taper((d - 3) / 10) * taper((27 - d) / 8))
+            return (-6.5 * weight * np.sign(p[0]), 0., 0.)
         w = (taper((l - 2) / 7) * taper((35 - l) / 16) *
              taper((h + 12) / 6) * taper((13 - h) / 14) *
              taper((d + 4) / 8) * taper((28 - d) / 8))
         low, front = taper((5 - h) / 10), taper((12 - d) / 8)
-        return -6.72 * w * (low + (1. - low) * front)
+        return (0., -6.72 * w * (low + (1. - low) * front), 0.)
 
     # Preserve the two bridges supporting the underside silhouette.
     axis = np.array(list(edges), dtype=int)
@@ -143,7 +149,7 @@ def smooth_lobe_turn(data, roots, protected):
             fixed.update(stop[on_rim])
     may_move = members - fixed
     targets = {i: target(i) for i in may_move}
-    seeds = {i for i,v in targets.items() if abs(v) > 1e-4}
+    seeds = {i for i,v in targets.items() if any(abs(axis) > 1e-4 for axis in v)}
     free = set(seeds)
     for x,y in edges:
         if x in seeds and y in may_move:
@@ -163,7 +169,7 @@ def smooth_lobe_turn(data, roots, protected):
     guard_faces = np.array([f for f,r in zip(faces,tags) if r in ear and free.intersection(f)])
     work_pairs = np.array([[lookup[i] for i in pair] for pair in pairs])
     ids = np.array(sorted(free))
-    ideal = np.array([[0.,targets[i],0.] for i in ids])
+    ideal = np.array([targets[i] for i in ids])
     poses = (np.zeros_like(points), shape)
     solved = solve_rim_fairing(points, work_faces, work_pairs, np.array(connected), ids, ideal, poses)
 
@@ -204,6 +210,3 @@ def smooth_lobe_turn(data, roots, protected):
             return {"vertices": len(ids), "scale": gain,
                     "maximum_move_m": float(np.linalg.norm(final[ids]-points[ids],axis=1).max()/1000)}
     return {"vertices": 0}
-
-
-
