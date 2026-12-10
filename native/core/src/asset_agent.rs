@@ -85,7 +85,7 @@ impl Context {
                 asset_task::save(&db, &state)?;
                 drop(db);
                 return Ok(Reply {
-                    value: asset_tool::text_result(asset_tool::projection(&state)),
+                    value: asset_tool::state_result(&state),
                     delivered: None,
                 });
             }
@@ -111,12 +111,12 @@ impl Context {
                 });
             }
             let value = if input["feedbackOnly"] == true {
-                asset_tool::empty_feedback_poll(&state)
+                asset_tool::text_result(asset_tool::empty_feedback_poll(&state))
             } else {
-                asset_tool::projection(&state)
+                asset_tool::state_result(&state)
             };
             return Ok(Reply {
-                value: asset_tool::text_result(value),
+                value,
                 delivered: None,
             });
         }

@@ -37,10 +37,14 @@ pub fn definition() -> Value {
 
 /// Deferred text/images never enter a model turn before their production round.
 pub fn projection(state: &State) -> Value {
+    projection_with_work(state, &state.work)
+}
+
+fn projection_with_work(state: &State, work: &crate::asset_work::Work) -> Value {
     json!({
         "taskId":state.task_id,"round":state.round,"phase":state.phase,"revision":state.revision,
         "stages":state.stages,"checkpoint":state.checkpoint,"recovery":state.recovery,
-        "delivery":state.delivery,"work":state.work,
+        "delivery":state.delivery,"work":work,
         "currentFeedback":asset_task::eligible(state),
         "deferredCount":deferred_feedback_count(state),
         "completedFeedback":state.feedback.iter().filter(|f| f.terminal()).map(|f| json!({"id":f.id,"status":f.status})).collect::<Vec<_>>()
@@ -65,13 +69,26 @@ pub(crate) fn empty_feedback_poll(state: &State) -> Value {
 }
 
 pub fn text_result(value: Value) -> Value {
-    let mut reply = json!({"success":true,"contentItems":[{"type":"inputText"}]});
     // Use the compact JSON serializer directly instead of routing each chunk
     // through Display. Keep the previous formatter as the error fallback.
-    let text = serde_json::to_string(&value).unwrap_or_else(|_| value.to_string());
-    // The encoded text is already owned; do not serialize it into another String.
+    encoded_text(serde_json::to_string(&value).unwrap_or_else(|_| value.to_string()))
+}
+
+fn encoded_text(text: String) -> Value {
+    let mut reply = json!({"success":true,"contentItems":[{"type":"inputText"}]});
     reply["contentItems"][0]["text"] = Value::String(text);
     reply
+}
+
+#[path = "asset_tool_state_wire.rs"]
+mod state_wire;
+
+pub(crate) fn state_result(state: &State) -> Value {
+    let shell = projection_with_work(state, &crate::asset_work::Work::default());
+    match state_wire::encode(&shell, &state.work) {
+        Ok(text) => encoded_text(text),
+        Err(_) => text_result(projection(state)),
+    }
 }
 
 pub fn error_result(message: &str) -> Value {

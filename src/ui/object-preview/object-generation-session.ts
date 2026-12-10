@@ -59,11 +59,13 @@ export class ObjectGenerationSession {
   private state: {
     saved: Saved;
     busy: boolean;
+    unsavedEdits: boolean;
     error: string;
     recovery: Recovery;
   };
   private lastStored: string | null = null;
   private loadFailed = false;
+  private unsavedEdits = false;
   private key: string;
 
   constructor(
@@ -99,6 +101,7 @@ export class ObjectGenerationSession {
     this.state = {
       saved: this.saved,
       busy: false,
+      unsavedEdits: false,
       error,
       recovery: { kind: "idle" },
     };
@@ -116,21 +119,26 @@ export class ObjectGenerationSession {
     error = "",
     recovery: Recovery = { kind: "idle" },
   ) {
-    this.state = { saved: this.saved, busy, error, recovery };
+    this.state = {
+      saved: this.saved,
+      busy,
+      unsavedEdits: this.unsavedEdits,
+      error,
+      recovery,
+    };
     for (const listener of this.listeners) listener();
   }
   private assertStored() {
     if (this.loadFailed) throw new Error("草稿尚未恢复，已阻止操作");
     if (this.storage.getItem(this.key) !== this.lastStored)
-      throw new Error(
-        "本地草稿已在其他窗口更新。请关闭后重新打开；未覆盖现有草稿",
-      );
+      throw new Error("本地草稿已在其他窗口更新；未覆盖现有草稿");
   }
   private persist() {
     this.assertStored();
     const raw = JSON.stringify(this.saved);
     this.storage.setItem(this.key, raw);
     this.lastStored = raw;
+    this.unsavedEdits = false;
   }
   edit(fields: Partial<Fields>) {
     if (
@@ -141,13 +149,28 @@ export class ObjectGenerationSession {
     )
       return;
     this.saved = { ...this.saved, fields: { ...this.saved.fields, ...fields } };
+    this.unsavedEdits = true;
+    this.retryDraftSave();
+  }
+
+  retryDraftSave = () => {
+    if (
+      !this.unsavedEdits ||
+      this.state.busy ||
+      this.loadFailed ||
+      this.saved.pending ||
+      this.saved.receipt
+    )
+      return false;
     try {
       this.persist();
       this.publish();
+      return true;
     } catch (cause) {
-      this.publish(false, `草稿未保存：${message(cause)}`);
+      this.publish(false, "草稿未保存：" + message(cause));
+      return false;
     }
-  }
+  };
   newDraft() {
     if (!this.saved.receipt || this.state.busy) return;
     const previous = this.saved;

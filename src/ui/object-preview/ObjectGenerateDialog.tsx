@@ -1,4 +1,10 @@
-import { useRef, useState, useSyncExternalStore } from "react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Dialog } from "../components";
 import { call } from "../api";
 import { browserDraftStorage } from "./object-import-draft";
@@ -23,17 +29,49 @@ export function ObjectGenerateDialog({
     () => new ObjectGenerationSession(projectId, call, browserDraftStorage),
   );
   const nameField = useRef<HTMLInputElement>(null);
-  const { saved, busy, error, recovery } = useSyncExternalStore(
+  const [discarding, setDiscarding] = useState(false);
+  const explanationId = useId();
+  const stayButton = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const { saved, busy, error, recovery, unsavedEdits } = useSyncExternalStore(
     session.subscribe,
     session.getSnapshot,
     session.getSnapshot,
   );
   const { fields, pending, receipt } = saved;
   const locked = busy || Boolean(pending) || Boolean(receipt);
+  const confirmDiscard = discarding && unsavedEdits;
+  useLayoutEffect(() => {
+    if (confirmDiscard) {
+      stayButton.current?.focus();
+      return;
+    }
+    const previous = returnFocus.current;
+    returnFocus.current = null;
+    if (previous)
+      (previous.isConnected ? previous : closeButton.current)?.focus();
+    if (discarding) setDiscarding(false);
+  }, [confirmDiscard, discarding]);
+  const requestClose = () => {
+    if (!session.getSnapshot().unsavedEdits) {
+      close();
+    } else if (discarding) {
+      setDiscarding(false);
+    } else {
+      const focused = document.activeElement;
+      returnFocus.current =
+        focused instanceof HTMLElement &&
+        focused.closest(".op-object-generate-dialog")
+          ? focused
+          : closeButton.current;
+      setDiscarding(true);
+    }
+  };
   return (
     <Dialog
       title="生成对象"
-      close={close}
+      close={requestClose}
       className="op-object-generate-dialog"
     >
       <p className="op-muted">
@@ -42,7 +80,7 @@ export function ObjectGenerateDialog({
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          void session.submit();
+          if (!session.getSnapshot().unsavedEdits) void session.submit();
         }}
       >
         <fieldset disabled={locked}>
@@ -128,55 +166,96 @@ export function ObjectGenerateDialog({
           </section>
         )}
         {error && <p role="alert">{error}</p>}
+        {unsavedEdits && (
+          <p role="status">
+            本窗口的新输入仍在编辑框中。可重试仅保存草稿；如果另一窗口已更新，请先手动复制本窗口输入。不会覆盖另一窗口的草稿。
+          </p>
+        )}
         {receipt && (
           <p role="status">
             对象和制作任务已创建，尚未生成或验收。请在项目任务面板中查看和调度。
           </p>
         )}
-        <footer>
-          <button type="button" onClick={close}>
-            关闭并保留草稿
-          </button>
-          {receipt ? (
-            <>
-              <button type="button" onClick={() => session.newDraft()}>
-                创建另一个对象
-              </button>
+        {confirmDiscard ? (
+          <section aria-label="关闭未保存草稿">
+            <p id={explanationId}>
+              关闭会丢失本窗口未保存的新输入。要继续编辑还是放弃？
+            </p>
+            <footer>
               <button
+                ref={stayButton}
                 type="button"
-                className="primary"
-                onClick={() => {
-                  const run = receipt.runs[0];
-                  if (run)
-                    openManufacture(projectId, run.objectId, run.mediumTaskId);
-                }}
+                aria-describedby={explanationId}
+                onClick={() => setDiscarding(false)}
               >
-                前往制造任务
+                继续编辑
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const id = receipt.objectIds[0];
-                  if (id) openObject(projectId, id);
-                }}
-              >
-                打开对象
+              <button className="danger" type="button" onClick={close}>
+                放弃未保存输入并关闭
               </button>
-            </>
-          ) : (
-            <button
-              type="submit"
-              className="primary"
-              disabled={busy || !fields.prompt.trim()}
-            >
-              {busy
-                ? "正在确认…"
-                : pending
-                  ? "按原请求重试"
-                  : "确认创建对象和任务"}
+            </footer>
+          </section>
+        ) : (
+          <footer>
+            <button type="button" ref={closeButton} onClick={requestClose}>
+              {unsavedEdits ? "关闭窗口" : "关闭并保留草稿"}
             </button>
-          )}
-        </footer>
+            {unsavedEdits && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (session.retryDraftSave()) closeButton.current?.focus();
+                }}
+              >
+                重试仅保存草稿
+              </button>
+            )}
+            {receipt ? (
+              <>
+                <button type="button" onClick={() => session.newDraft()}>
+                  创建另一个对象
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    const run = receipt.runs[0];
+                    if (run)
+                      openManufacture(
+                        projectId,
+                        run.objectId,
+                        run.mediumTaskId,
+                      );
+                  }}
+                >
+                  前往制造任务
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = receipt.objectIds[0];
+                    if (id) openObject(projectId, id);
+                  }}
+                >
+                  打开对象
+                </button>
+              </>
+            ) : (
+              <button
+                type="submit"
+                className="primary"
+                disabled={busy || unsavedEdits || !fields.prompt.trim()}
+              >
+                {busy
+                  ? "正在确认…"
+                  : pending
+                    ? "按原请求重试"
+                    : "确认创建对象和任务"}
+              </button>
+            )}
+          </footer>
+        )}
       </form>
     </Dialog>
   );

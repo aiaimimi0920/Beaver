@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -84,10 +83,31 @@ type Props = {
 
 type AudioSelection = { path: string; sha256: string };
 type FilePreview =
-  | { kind: "image"; path: string; url: string }
+  | { kind: "image"; path: string; blob: Blob }
   | { kind: "text"; path: string; text: string }
   | (AudioSelection & { kind: "audio"; blob: Blob; readId: number })
   | (AudioSelection & { kind: "audio-pending" | "audio-error" });
+
+export function mountDeliveryImage(
+  image: Pick<HTMLImageElement, "src" | "removeAttribute">,
+  blob: Blob,
+) {
+  const url = URL.createObjectURL(blob);
+  image.src = url;
+  return () => {
+    if (image.src === url) image.removeAttribute("src");
+    URL.revokeObjectURL(url);
+  };
+}
+
+function DeliveryImage({ path, blob }: { path: string; blob: Blob }) {
+  const image = useRef<HTMLImageElement>(null);
+  useLayoutEffect(() => {
+    // A discarded React update never creates a URL without a mounted owner.
+    if (image.current) return mountDeliveryImage(image.current, blob);
+  }, [blob]);
+  return <img ref={image} alt={`已提交文件 ${path}`} />;
+}
 
 function DeliveryAudio({
   path,
@@ -169,12 +189,6 @@ function CandidateFiles({ candidate, projectId, run }: Props) {
       setPreview(null);
     }
   }, [preview, reads, visiblePreview]);
-  useEffect(
-    () => () => {
-      if (preview?.kind === "image") URL.revokeObjectURL(preview.url);
-    },
-    [preview],
-  );
   const readFile = async (
     path: string,
     current: () => boolean,
@@ -258,7 +272,7 @@ function CandidateFiles({ candidate, projectId, run }: Props) {
           setPreview({
             kind: "image",
             path,
-            url: URL.createObjectURL(new Blob([bytes], { type: format.mime })),
+            blob: new Blob([bytes], { type: format.mime }),
           });
         } else {
           setPreview({
@@ -384,9 +398,9 @@ function CandidateFiles({ candidate, projectId, run }: Props) {
             {visiblePreview.path} · 候选 {candidate.id}
           </figcaption>
           {visiblePreview.kind === "image" && (
-            <img
-              src={visiblePreview.url}
-              alt={`已提交文件 ${visiblePreview.path}`}
+            <DeliveryImage
+              path={visiblePreview.path}
+              blob={visiblePreview.blob}
             />
           )}
           {visiblePreview.kind === "text" && <pre>{visiblePreview.text}</pre>}

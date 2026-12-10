@@ -8,6 +8,7 @@ import {
 import type { Task } from "../shared/types";
 import { assetUrl, call, type Run } from "./api";
 import { PagedText } from "./PagedText";
+import { TaskResourceDownload } from "./TaskResourceDownload";
 import { PagedEditor } from "./PagedEditor";
 import { ModelPreview } from "./ModelPreview";
 import { listedObjMtl } from "./model-preview-obj";
@@ -224,30 +225,13 @@ function ScopedTaskResources({
         >
           刷新
         </button>
-        <button
-          disabled={!item?.exists || busy}
-          onClick={() =>
-            void run(async () => {
-              const data = await call<{ base64: string }>(
-                "task.resourceBytes",
-                { id: task.id, path: selected },
-              );
-              const bytes = Uint8Array.from(atob(data.base64), (c) =>
-                c.charCodeAt(0),
-              );
-              const href = URL.createObjectURL(
-                new Blob([bytes], { type: "application/octet-stream" }),
-              );
-              const a = document.createElement("a");
-              a.href = href;
-              a.download = selected.split(/[\\/]/).at(-1) ?? "resource";
-              a.click();
-              setTimeout(() => URL.revokeObjectURL(href), 1000);
-            })
-          }
-        >
-          下载原始文件
-        </button>
+        <TaskResourceDownload
+          key={JSON.stringify([task.projectId, task.id, revision, selected])}
+          taskId={task.id}
+          path={selected}
+          enabled={paneVisible && currentCatalog && !!item?.exists && !busy}
+          run={run}
+        />
       </header>
       <div className="resource-preview">
         {editing ? (

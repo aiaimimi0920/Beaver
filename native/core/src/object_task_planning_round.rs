@@ -272,6 +272,9 @@ pub fn propose(runtime: &ProjectRuntime, key: &RoundKey, mut proposal: PlanPropo
             crate::object_task_validation::validate_plan(db, &key.project_id, &plan, false)?;
             stage_order::validate(db, &plan, &proposal)?;
         }
+        // The merged copy is validation-only. Release it before allocating
+        // the serialized record of the separate frozen draft and proposal.
+        drop(plan);
         record.session.conflict = conflict.map(|error| error.to_string());
         record.session.proposal = Some(proposal);
         record.session.status = Status::Proposed;

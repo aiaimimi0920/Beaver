@@ -349,3 +349,87 @@ async fn asset_agent_feedback_only_poll_keeps_full_history_available() -> Result
     assert_eq!(schema["inputSchema"]["required"], json!(["operation"]));
     Ok(())
 }
+
+#[tokio::test]
+async fn full_asset_state_streams_work_history_without_changing_wire_or_store() -> Result<()> {
+    use crate::{asset_work, asset_work_contract};
+
+    let (temp, context, params) = fixture()?;
+    let state = {
+        let db = context.store.lock().unwrap();
+        let mut state = asset_task::get(&db, "asset")?;
+        let definition = asset_work_contract::Definition {
+            title: "导出角色部件".into(),
+            goal: "保留模型原始材质和比例".into(),
+            acceptance: "重新打开时核对纹理".into(),
+        };
+        let details = "部件：R\r\n原图 \"清晰\"，路径 A\\B 🦝".repeat(384);
+        for index in 0..24 {
+            let subtask = format!("subtask-{index}");
+            let attempt = format!("attempt-{index}");
+            state.work.subtasks.push(asset_work::Subtask {
+                id: subtask.clone(),
+                stage_id: "stage".into(),
+                definition: definition.clone(),
+                status: "completed".into(),
+                last_attempt_id: Some(attempt.clone()),
+                note: "人工保留原始内容".into(),
+            });
+            state.work.attempts.push(asset_work::Attempt {
+                id: attempt,
+                subtask_id: subtask,
+                stage_id: "stage".into(),
+                definition: definition.clone(),
+                status: "completed".into(),
+                thread_id: "thread".into(),
+                turn_id: format!("old-turn-{index}"),
+                session_id: Some("session".into()),
+                checkpoint: Some("mesh-original.blend".into()),
+                end_checkpoint: Some("mesh-checked.blend".into()),
+                asset_revision: state.revision,
+                input_candidates: vec!["prior".into()],
+                input_files: Some(vec![]),
+                inputs: json!({"z":["纹理", null],"a":{"ids":[i64::MIN,u64::MAX]}}),
+                outputs: json!({
+                    "opaque":details, "nested":{"zeta":-0.0,"alpha":[f64::from_bits(1),1e-40,f64::MAX]},
+                    "index":index,
+                }),
+                tools: vec![json!({"tool":"局部验证","z":"reported","a":{"controls":false}})],
+                summary: "当前部件已复核".into(),
+                recovery_note: String::new(),
+                started_at: "2026-12-01T01:00:00Z".into(),
+                ended_at: Some("2026-12-01T01:01:00Z".into()),
+            });
+        }
+        asset_task::save(&db, &state)?;
+        asset_task::get(&db, "asset")?
+    };
+    let expected = asset_tool::text_result(asset_tool::projection(&state));
+    let expected_wire = serde_json::to_vec(&expected)?;
+    let reply = context.call(&params).await?;
+    assert!(reply.delivered.is_none());
+    assert_eq!(serde_json::to_vec(&reply.value)?, expected_wire);
+    let mut poll = params;
+    poll["arguments"]["operation"] = json!("poll");
+    assert_eq!(
+        serde_json::to_vec(&context.call(&poll).await?.value)?,
+        expected_wire
+    );
+    poll["arguments"]["feedbackOnly"] = json!(true);
+    assert_eq!(
+        context.call(&poll).await?.value,
+        asset_tool::text_result(asset_tool::empty_feedback_poll(&state))
+    );
+    let connection = rusqlite::Connection::open_with_flags(
+        temp.path().join("beaver.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let saved: String = connection.query_row(
+        "SELECT value FROM entities WHERE kind='asset-task' AND id='asset'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(saved, serde_json::to_string(&state)?);
+    assert!(context.store.lock().unwrap().events("asset")?.is_empty());
+    Ok(())
+}

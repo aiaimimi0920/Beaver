@@ -3,7 +3,10 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DeliveryCandidate } from "../src/shared/asset-delivery";
-import { DeliveryFiles } from "../src/ui/asset-task/DeliveryFiles";
+import {
+  DeliveryFiles,
+  mountDeliveryImage,
+} from "../src/ui/asset-task/DeliveryFiles";
 
 function renderFile(path: string) {
   const hash = "a".repeat(64);
@@ -94,4 +97,45 @@ test("extensionless, ambiguous, and unfamiliar historical paths retain the origi
     "png",
   ])
     assert.match(renderFile(path), /<button>查看<\/button>/, path);
+});
+
+test("committed delivery image owners keep exact Blob identity and revoke only their own URL", (t) => {
+  const prior = new Blob([Uint8Array.of(137, 80, 78, 71)], {
+    type: "image/png",
+  });
+  const replacement = new Blob(["not decodable as PNG"], {
+    type: "image/png",
+  });
+  const create = t.mock.method(URL, "createObjectURL", (blob: Blob) =>
+    blob === prior ? "blob:fixture/prior" : "blob:fixture/replacement",
+  );
+  const revoke = t.mock.method(URL, "revokeObjectURL", (_url: string) => {});
+  const removed: string[] = [];
+  const image = {
+    src: "",
+    removeAttribute(attribute: string) {
+      removed.push(attribute);
+      this.src = "";
+    },
+  };
+  // An uncommitted preview holds its Blob only; no native URL is registered.
+  assert.equal(create.mock.callCount(), 0);
+  const releasePrior = mountDeliveryImage(image, prior);
+  assert.equal(image.src, "blob:fixture/prior");
+  assert.deepEqual(create.mock.calls[0]?.arguments, [prior]);
+
+  const releaseReplacement = mountDeliveryImage(image, replacement);
+  releasePrior();
+  assert.equal(image.src, "blob:fixture/replacement");
+  assert.deepEqual(removed, []);
+
+  // Decoder success is not required for the current image owner to clean up.
+  releaseReplacement();
+  assert.equal(image.src, "");
+  assert.deepEqual(removed, ["src"]);
+  assert.deepEqual(
+    revoke.mock.calls.map(({ arguments: [url] }) => url),
+    ["blob:fixture/prior", "blob:fixture/replacement"],
+  );
+  assert.deepEqual(create.mock.calls[1]?.arguments, [replacement]);
 });
