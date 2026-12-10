@@ -3,6 +3,8 @@
 import inspect
 from source_profile_edge import lower_outline_offset, fair_lower_outline
 from source_pinna_fold import lower_pinna_weight, fair_lower_pinna
+from source_lobe_fullness import lower_lobe_fullness, shape_lower_lobes
+from source_pinna_retopology import ear_triangle_quality, retopo_lower_pinna
 
 
 def _smooth_fade(value):
@@ -100,6 +102,8 @@ def fit_posterior_ear_return(data, reports):
 
     outline = fair_lower_outline(data, skin_or_ear - fixed)
     pinna = fair_lower_pinna(data, roots, bridge)
+    lobe = shape_lower_lobes(data, roots, bridge)
+    retopology = retopo_lower_pinna(data, roots, bridge)
 
     def runtime_anchor(i):
         p = data.vertices[i].co
@@ -120,7 +124,8 @@ def fit_posterior_ear_return(data, reports):
             "lower_root_depth_offsets_m": [offsets[i].y * scale for i in bridge],
             "maximum_lobe_lift_m": max(d.z * scale for d in offsets.values()),
             "maximum_lobe_tuck_m": max(abs(d.x) * scale for d in offsets.values()),
-            "topology_unchanged": True, "lower_outline": outline, "lower_pinna": pinna}
+            "topology_unchanged": True, "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
+            "lower_pinna_retopology": retopology}
 
 
 def adapt_posterior_ear(pipeline, ear_source):
@@ -138,7 +143,9 @@ def adapt_posterior_ear(pipeline, ear_source):
     )
     ear_source += "\n\n" + "\n".join(inspect.getsource(helper) for helper in (
         _smooth_fade, lower_return_weight, ear_transition_offset, lower_outline_offset,
-        fair_lower_outline, lower_pinna_weight, fair_lower_pinna, fit_posterior_ear_return,
+        fair_lower_outline, lower_pinna_weight, fair_lower_pinna,
+        lower_lobe_fullness, shape_lower_lobes,
+        ear_triangle_quality, retopo_lower_pinna, fit_posterior_ear_return,
     ))
     compile(pipeline, "<posterior ear pipeline>", "exec")
     compile(ear_source, "<posterior ear source>", "exec")
