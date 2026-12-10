@@ -170,3 +170,10 @@ effect on subdivided geometry. Eye selection still controls the axial profile
 fit, not whether the center ridge is retained. Standalone legacy recipes
 keep their existing smoothing behavior. Review the exported face under shared
 lighting from the front, below and an oblique angle.
+
+The lower-front support and underside use five rather than thirteen columns
+per half. Adjacent depth bands are merged inside the chin, while all original
+outer-rim stations remain. A short transition joins the existing full-density
+mouth perimeter without T junctions. The lip opening and inner mouth keep
+their own construction. Verify the actual exported triangles from the same
+upward angle; this is not a wireframe display filter.

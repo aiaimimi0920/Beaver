@@ -361,6 +361,10 @@ def depth(x, y):"""
                 boundary_path.write_text(boundary_source)
             if face_design_report is not None:
                 face_adapter.adapt_sources(snapshot, retained_width_stations)
+            if preserve_center_fold:
+                from source_lower_topology import adapt_lower_topology
+                shell_path = snapshot / "shell.py"
+                shell_path.write_text(adapt_lower_topology(shell_path.read_text()))
             if ear_design is not None:
                 boundary_path = snapshot / "ear_boundary.py"
                 boundary_path.write_text(
