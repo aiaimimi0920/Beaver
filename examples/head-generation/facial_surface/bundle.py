@@ -332,18 +332,10 @@ def depth(x, y):"""
                 from source_jaw_contour import adapt_jaw_contour
                 pipeline = adapt_jaw_contour(pipeline, sections_enabled=swept_chin)
                 pipeline = adapt_single_rim(pipeline)
-                # This lower-root support was verified on the lateral-elf profile.
-                ear_controls = component_parameters or {}
-                if (
-                    swept_chin and ear_design is None
-                    and ear_controls.get("ear_point_strength") == 1
-                    and ear_controls.get("ear_tip_length_scale") == 1.7
-                ):
-                    from source_ear_posterior import adapt_posterior_ear
-
-                    ear = snapshot / "ear_silhouette.py"
-                    pipeline, ear_source = adapt_posterior_ear(pipeline, ear.read_text())
-                    ear.write_text(ear_source)
+                from source_ear_posterior import apply_scoped_ear_return
+                pipeline = apply_scoped_ear_return(
+                    pipeline, snapshot, swept_chin, ear_design, component_parameters,
+                )
             pipeline = once(
                 pipeline,
                 "                if index in ear_root_ids:\n                    normal = normal.lerp",

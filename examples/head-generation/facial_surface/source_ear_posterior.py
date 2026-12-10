@@ -3,15 +3,17 @@
 import inspect
 
 
-def lower_return_weight(lateral, depth, height):
-    """Compact C1 support, measured from the first shared ear-root point."""
-    def fade(value):
-        t = max(0.0, min(1.0, value))
-        return t * t * (3 - 2 * t)
+def _smooth_fade(value):
+    t = max(0.0, min(1.0, value))
+    return t * t * (3 - 2 * t)
 
+
+def lower_return_weight(lateral, depth, height):
+    """Keep the shared facial attachment behind the pinna."""
+    fade = _smooth_fade
     return (
         fade((lateral + .028) / .025)
-        * fade((.037 - lateral) / .027)
+        * fade((.034 - lateral) / .028)
         * fade((depth + .027) / .026)
         * fade((.047 - depth) / .038)
         * fade((height + .030) / .022)
@@ -19,8 +21,32 @@ def lower_return_weight(lateral, depth, height):
     )
 
 
+def ear_transition_offset(lateral, depth, height):
+    """Round the lobe turn and distribute the return into the upper jaw."""
+    fade = _smooth_fade
+    lobe = (
+        fade((lateral + .001) / .018)
+        * fade((.067 - lateral) / .030)
+        * fade((depth + .011) / .028)
+        * fade((.057 - depth) / .027)
+        * fade((height + .031) / .027)
+        * fade((.027 - height) / .040)
+    )
+    cheek = (
+        fade((lateral + .025) / .020)
+        * fade((.017 - lateral) / .021)
+        * fade((depth + .019) / .021)
+        * fade((.032 - depth) / .018)
+        * fade((height + .026) / .020)
+        * fade((-.004 - height) / .008)
+    )
+    return (-.007 * lobe,
+            .0108 * lower_return_weight(lateral, depth, height) - .004 * lobe + .004 * cheek,
+            .003 * lobe)
+
+
 def fit_posterior_ear_return(data, reports):
-    """Move the existing lower seam rearward, never adding a parallel return."""
+    """Fair the existing welded transition without adding an edge."""
     from mathutils import Vector
     from mathutils.kdtree import KDTree
 
@@ -51,11 +77,12 @@ def fit_posterior_ear_return(data, reports):
     for i in sorted(skin_or_ear - fixed):
         point = before[i]
         anchor = anchors[0 if point.x < 0 else 1]
-        w = lower_return_weight(
+        lateral, depth, height = ear_transition_offset(
             abs(point.x) - abs(anchor.x), point.y - anchor.y, point.z - anchor.z
         )
-        if w > 0:
-            offsets[i] = Vector((0, .0108 * w, 0))
+        if lateral or depth or height:
+            sign = -1 if point.x < 0 else 1
+            offsets[i] = Vector((lateral * sign, depth, height))
 
     data.update()
     local = [(p, p.normal.copy()) for p in data.polygons
@@ -86,7 +113,9 @@ def fit_posterior_ear_return(data, reports):
     return {"moved_per_ear": counts, "scale": scale,
             "posterior_max_m": max(d.y * scale for d in offsets.values()),
             "lower_root_depth_offsets_m": [offsets[i].y * scale for i in bridge],
-            "depth_only": True, "topology_unchanged": True}
+            "maximum_lobe_lift_m": max(d.z * scale for d in offsets.values()),
+            "maximum_lobe_tuck_m": max(abs(d.x) * scale for d in offsets.values()),
+            "topology_unchanged": True}
 
 
 def adapt_posterior_ear(pipeline, ear_source):
@@ -99,8 +128,23 @@ def adapt_posterior_ear(pipeline, ear_source):
         '        report["ear_posterior_return"] = fit_posterior_ear_return(data, report["ear_root_fit"])\n'
         + marker,
     )
-    ear_source += "\n\n" + inspect.getsource(lower_return_weight) + "\n" + inspect.getsource(fit_posterior_ear_return)
+    ear_source += "\n\n" + "\n".join(inspect.getsource(helper) for helper in (
+        _smooth_fade, lower_return_weight, ear_transition_offset, fit_posterior_ear_return,
+    ))
     compile(pipeline, "<posterior ear pipeline>", "exec")
     compile(ear_source, "<posterior ear source>", "exec")
     return pipeline, ear_source
 
+
+
+def apply_scoped_ear_return(pipeline, snapshot, swept_chin, ear_design, controls):
+    """Only the validated lateral-pinna profile uses this local adjustment."""
+    controls = controls or {}
+    if (not swept_chin or ear_design is not None
+            or controls.get("ear_point_strength") != 1
+            or controls.get("ear_tip_length_scale") != 1.7):
+        return pipeline
+    ear = snapshot / "ear_silhouette.py"
+    pipeline, ear_source = adapt_posterior_ear(pipeline, ear.read_text())
+    ear.write_text(ear_source)
+    return pipeline

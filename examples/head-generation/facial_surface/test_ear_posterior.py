@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from source_ear_posterior import adapt_posterior_ear, lower_return_weight
+from source_ear_posterior import adapt_posterior_ear, ear_transition_offset, lower_return_weight
 
 
 class PosteriorEarTests(unittest.TestCase):
@@ -18,6 +18,26 @@ class PosteriorEarTests(unittest.TestCase):
                 depths = [d / 1000 for d in range(-32, 54)]
                 moved = [d + .0108 * lower_return_weight(lateral, d, height)
                          for d in depths]
+                self.assertTrue(all(b > a for a, b in zip(moved, moved[1:])))
+
+    def test_lobe_correction_keeps_attachment_and_fades_toward_tip(self):
+        root_lateral, root_depth, root_height = ear_transition_offset(0, 0, 0)
+        lobe_lateral, lobe_depth, lobe_height = ear_transition_offset(.027, .023, -.001)
+        self.assertGreater(root_depth, .010)
+        self.assertLess(abs(root_height), .0001)
+        self.assertLess(abs(root_lateral), .0002)
+        self.assertLess(lobe_lateral, -.004)
+        self.assertGreater(lobe_height, .002)
+        for point in ((.070, .023, 0), (.027, .023, .035),
+                      (-.034, 0, -.010), (0, -.033, 0)):
+            self.assertEqual(ear_transition_offset(*point), (0., 0., 0.))
+
+    def test_lobe_deformation_keeps_height_order(self):
+        for lateral in (0., .012, .027, .045):
+            for depth in (-.010, .010, .025, .045):
+                heights = [h / 1000 for h in range(-36, 36)]
+                moved = [h + ear_transition_offset(lateral, depth, h)[2]
+                         for h in heights]
                 self.assertTrue(all(b > a for a, b in zip(moved, moved[1:])))
 
     def test_native_source_insertion_does_not_replace_seam_validation(self):
