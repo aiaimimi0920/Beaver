@@ -193,7 +193,7 @@ async fn conversation(
             .map_err(|_| "OBJECT_PLANNING_EVENT_STREAM_LOST")?
         {
             Event::ServerRequest { id, method, params } => {
-                let result = dispatch(runtime, key, &thread, &turn, &method, &params);
+                let result = dispatch(runtime, key, &thread, &turn, &method, params);
                 let (reply, settled) = match result {
                     Ok((reply, settled)) => {
                         notify(&key.project_id);
@@ -234,7 +234,7 @@ fn dispatch(
     thread: &str,
     turn: &str,
     method: &str,
-    params: &Value,
+    mut params: Value,
 ) -> anyhow::Result<(Value, bool)> {
     anyhow::ensure!(
         method == "item/tool/call" && params["namespace"].is_null(),
@@ -253,11 +253,11 @@ fn dispatch(
             )),
         },
         Some("beaver_propose_object_tasks") => {
-            round::propose(
-                runtime,
-                key,
-                serde_json::from_value(params["arguments"].clone())?,
-            )?;
+            let arguments = params
+                .get_mut("arguments")
+                .map(Value::take)
+                .unwrap_or(Value::Null);
+            round::propose(runtime, key, serde_json::from_value(arguments)?)?;
             Ok((
                 json!({"status":"proposed","message":"Proposal saved for explicit user adoption. No tasks were committed or executed."}),
                 true,

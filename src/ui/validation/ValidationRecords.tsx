@@ -2,6 +2,7 @@ import type { Task } from "../../shared/types";
 import { Icon } from "../Icon";
 import { ReleaseExportHistory } from "./ReleaseExportHistory";
 import { ReleaseStatus } from "./ReleaseStatus";
+import { coverageTaskTitles } from "./validation-record-summary";
 import { label, shortId, time, type ValidationData } from "./types";
 
 export function ValidationRecords({
@@ -60,6 +61,7 @@ export function ValidationRecords({
         )}
       </section>
     );
+  const titles = coverageTaskTitles(data.coverage, tasks);
   return (
     <section className="validation-records validation-coverage">
       <header className="validation-record-heading">
@@ -72,8 +74,7 @@ export function ValidationRecords({
       {data.coverage.map((item) => (
         <article key={item.taskId}>
           <button onClick={() => openTask(item.taskId)}>
-            {tasks.find((task) => task.id === item.taskId)?.title ??
-              item.taskId}
+            {titles.get(item.taskId) ?? item.taskId}
           </button>
           <span
             className={

@@ -345,3 +345,81 @@ async fn pre_ack_terminal_events_are_scoped_to_the_acknowledged_planning_turn() 
     }
     Ok(())
 }
+
+#[test]
+fn owned_planning_proposal_arguments_keep_guard_order_and_explicit_adoption() -> Result<()> {
+    let project = Fixture::new()?;
+    let runtime = &project.runtime;
+    let started = planning::start(runtime, &fixture::input())?.session;
+    let key = RoundKey::from(&started);
+    round::bind(runtime, &key, "owned-thread", None)?;
+    round::bind(runtime, &key, "owned-thread", Some("owned-turn"))?;
+    let before = fixture::session(runtime)?;
+    let valid = json!({
+        "tool":"beaver_propose_object_tasks", "threadId":"owned-thread", "turnId":"owned-turn",
+        "arguments":fixture::proposal(),
+    });
+    let mut missing = valid.clone();
+    missing.as_object_mut().unwrap().remove("arguments");
+    let mut null = valid.clone();
+    null["arguments"] = Value::Null;
+    let mut malformed = valid.clone();
+    malformed["arguments"]["tasks"][0]["position"] = json!(-1);
+    let invalid_plan =
+        serde_json::from_value::<crate::object_tasks::PlanProposal>(malformed["arguments"].clone())
+            .unwrap_err()
+            .to_string();
+    let absent_plan = serde_json::from_value::<crate::object_tasks::PlanProposal>(Value::Null)
+        .unwrap_err()
+        .to_string();
+    let mut wrong_turn = malformed.clone();
+    wrong_turn["turnId"] = json!("old");
+    let mut wrong_namespace = wrong_turn.clone();
+    wrong_namespace["namespace"] = json!("unrelated");
+    for (method, params, error) in [
+        (
+            "wrong/method",
+            malformed.clone(),
+            "OBJECT_PLANNING_TOOL_DENIED",
+        ),
+        (
+            "item/tool/call",
+            wrong_namespace,
+            "OBJECT_PLANNING_TOOL_DENIED",
+        ),
+        (
+            "item/tool/call",
+            wrong_turn,
+            "OBJECT_PLANNING_RPC_IDENTITY_MISMATCH",
+        ),
+        ("item/tool/call", missing, absent_plan.as_str()),
+        ("item/tool/call", null, absent_plan.as_str()),
+        ("item/tool/call", malformed, invalid_plan.as_str()),
+    ] {
+        assert_eq!(
+            dispatch(runtime, &key, "owned-thread", "owned-turn", method, params)
+                .unwrap_err()
+                .to_string(),
+            error,
+        );
+        assert_eq!(fixture::session(runtime)?, before);
+    }
+
+    let (result, settled) = dispatch(
+        runtime,
+        &key,
+        "owned-thread",
+        "owned-turn",
+        "item/tool/call",
+        valid,
+    )?;
+    assert!(settled);
+    assert_eq!(result["status"], "proposed");
+    let proposed = fixture::session(runtime)?;
+    assert_eq!(proposed.status, planning::Status::Proposed);
+    assert_eq!(proposed.revision, before.revision + 1);
+    assert_eq!(proposed.proposal.unwrap().tasks[0].id, "make-hero");
+    assert!(proposed.adopted_draft.is_none());
+    assert_eq!(project.count("object_task")?, 0);
+    Ok(())
+}

@@ -241,11 +241,7 @@ func axis_aligned_clip_rect(control: Control) -> Rect2:
 
 func visible_clipped_center(node: Control, original: Vector2) -> Vector2:
 	# Keep existing positioning for unsupported canvases or transformed clips.
-	if (
-		node.get_viewport() != get_viewport()
-		or node.is_set_as_top_level()
-		or node.mouse_filter == Control.MOUSE_FILTER_IGNORE
-	):
+	if node.is_set_as_top_level() or node.mouse_filter == Control.MOUSE_FILTER_IGNORE:
 		return original
 	var visible := axis_aligned_clip_rect(node)
 	if not visible.has_area():
@@ -272,10 +268,12 @@ func visible_clipped_center(node: Control, original: Vector2) -> Vector2:
 
 func click_location(node: Control) -> Vector2:
 	var canvas_position: Vector2 = node.get_global_transform_with_canvas() * (node.size / 2)
-	canvas_position = visible_clipped_center(node, canvas_position)
 	var root_viewport := get_viewport()
 	var target := node.get_viewport()
-	if target != root_viewport and is_embedded_in(target, root_viewport):
+	var embedded := target != root_viewport and is_embedded_in(target, root_viewport)
+	if target == root_viewport or embedded:
+		canvas_position = visible_clipped_center(node, canvas_position)
+	if embedded:
 		# Normalize into the validation viewport before its existing input
 		# transform. Let Godot route the event through visible UI and overlays.
 		var screen_position := target.get_screen_transform() * canvas_position

@@ -11,6 +11,7 @@ import { PagedText } from "./PagedText";
 import { TaskResourceDownload } from "./TaskResourceDownload";
 import { PagedEditor } from "./PagedEditor";
 import { TaskResourceModel } from "./TaskResourceModel";
+import { TaskResourceAudio } from "./TaskResourceAudio";
 import { listedObjMtl } from "./model-preview-obj";
 import { saveExactDocument } from "./document-save-receipt";
 import {
@@ -332,9 +333,11 @@ function ScopedTaskResources({
             <TaskResourceVideo key={url} url={url} name={currentVideo} />
           ) : null
         ) : audio ? (
-          <audio
-            controls
-            src={url}
+          <TaskResourceAudio
+            key={url}
+            url={url}
+            name={selected}
+            visible={paneVisible}
             onError={() => setError("音频预览失败，请刷新或打开工作副本。")}
           />
         ) : /\.(glb|gltf|obj)$/i.test(selected) ? (
@@ -410,6 +413,21 @@ function ScopedTaskResources({
   );
 }
 
+export function taskResourceVideoStreamUrl(
+  url: string,
+  native: boolean,
+): string {
+  if (!native) return url;
+  const canonical =
+    /^(http:\/\/beaver-asset\.localhost\/task-[^/?#]+\/[^?#]+)(?:\?v=(\d+))?$/.exec(
+      url,
+    );
+  if (!canonical || !videoPath(canonical[1]!)) return url;
+  return (
+    url + (canonical[2] === undefined ? "?" : "&") + "stream=bounded-webm-v1"
+  );
+}
+
 export function TaskResourceVideo({
   url,
   name,
@@ -434,8 +452,11 @@ export function TaskResourceVideo({
       if (video) clearTaskResourceVideo(video);
     };
   }, []);
+  const playbackUrl = () =>
+    taskResourceVideoStreamUrl(url, "__TAURI__" in window);
   const fail = (video: HTMLVideoElement) => {
-    if (media.current !== video || video.getAttribute("src") !== url) return;
+    if (media.current !== video || video.getAttribute("src") !== playbackUrl())
+      return;
     clearTaskResourceVideo(video);
     setFailed(true);
   };
@@ -449,7 +470,7 @@ export function TaskResourceVideo({
             if (!video || document.hidden) return;
             setOpened(true);
             setFailed(false);
-            video.src = url;
+            video.src = playbackUrl();
             void video.play().catch(() => fail(video));
           }}
         >

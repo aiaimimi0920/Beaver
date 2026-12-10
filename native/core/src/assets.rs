@@ -1,8 +1,8 @@
 use crate::{
-    files::{safe_path, Files},
+    files::{Files, safe_path},
     store::Store,
 };
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -15,6 +15,7 @@ pub(crate) use verified::read as read_verified_asset;
 
 const MAX_ASSET_BODY: u64 = 256 * 1024 * 1024;
 const MAX_TASK_WEBM_RANGE_BODY: u64 = 8 * 1024 * 1024;
+const MIN_OPTED_TASK_WEBM_SIZE: u64 = 32 * 1024 * 1024;
 
 pub fn resolve_asset(store: &Store, files: &Files, uri_path: &str) -> Result<PathBuf> {
     let (id, encoded) = uri_path
@@ -147,7 +148,7 @@ pub struct AssetResponse {
     pub bytes: Vec<u8>,
 }
 pub fn read_asset(path: &Path, range: Option<&str>, head: bool) -> Result<AssetResponse> {
-    read_asset_scoped(path, range, head, false)
+    read_asset_scoped(path, range, head, AssetReadScope::General)
 }
 
 /// Long live task WebM playback has a bounded open-ended Range response.
@@ -157,21 +158,37 @@ pub fn read_task_workspace_asset(
     range: Option<&str>,
     head: bool,
 ) -> Result<AssetResponse> {
-    read_asset_scoped(path, range, head, true)
+    read_asset_scoped(path, range, head, AssetReadScope::Task)
+}
+
+/// Explicit Windows WebView2 playback opt-in for larger task WebM files.
+pub fn read_task_webm_playback_asset(
+    path: &Path,
+    range: Option<&str>,
+    head: bool,
+) -> Result<AssetResponse> {
+    read_asset_scoped(path, range, head, AssetReadScope::WebViewPlayback)
+}
+
+#[derive(Clone, Copy)]
+enum AssetReadScope {
+    General,
+    Task,
+    WebViewPlayback,
 }
 
 fn read_asset_scoped(
     path: &Path,
     range: Option<&str>,
     head: bool,
-    task_workspace: bool,
+    scope: AssetReadScope,
 ) -> Result<AssetResponse> {
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         bail!("不是文件");
     }
-    let (mut response, start) = describe_read(path, metadata.len(), range, head, task_workspace);
+    let (mut response, start) = describe_read(path, metadata.len(), range, head, scope);
     if !head && response.status != 416 {
         let size = response.length;
         if size > MAX_ASSET_BODY {
@@ -191,12 +208,16 @@ fn describe_read(
     total: u64,
     range: Option<&str>,
     head: bool,
-    task_workspace: bool,
+    scope: AssetReadScope,
 ) -> (AssetResponse, u64) {
     let (mut response, start) = describe(path, total, range);
+    let bounded_playback = match scope {
+        AssetReadScope::General => false,
+        AssetReadScope::Task => total > MAX_ASSET_BODY,
+        AssetReadScope::WebViewPlayback => total >= MIN_OPTED_TASK_WEBM_SIZE,
+    };
     if !head
-        && task_workspace
-        && total > MAX_ASSET_BODY
+        && bounded_playback
         && response.status == 206
         && response.content_type == "video/webm"
         && response.length > MAX_TASK_WEBM_RANGE_BODY
@@ -279,6 +300,10 @@ fn describe(path: &Path, length: u64, range: Option<&str>) -> (AssetResponse, u6
 }
 
 #[cfg(test)]
+#[path = "assets_task_video_tests.rs"]
+mod task_video_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -289,8 +314,13 @@ mod tests {
         let total = 300 * mib;
         let file = Path::new("output/creation.WEBM");
         for start in [0, 48 * mib, total - 3] {
-            let (reply, cursor) =
-                describe_read(file, total, Some(&format!("bytes={start}-")), false, true);
+            let (reply, cursor) = describe_read(
+                file,
+                total,
+                Some(&format!("bytes={start}-")),
+                false,
+                AssetReadScope::Task,
+            );
             let expected = (total - start).min(8 * mib);
             assert_eq!(cursor, start);
             assert_eq!(reply.status, 206);
@@ -312,7 +342,12 @@ mod tests {
             (Path::new("voice.ogg"), total, Some("bytes=0-"), false, true),
         ] {
             let (original, expected_start) = describe(path, length, range);
-            let (reply, actual_start) = describe_read(path, length, range, head, scoped);
+            let scope = if scoped {
+                AssetReadScope::Task
+            } else {
+                AssetReadScope::General
+            };
+            let (reply, actual_start) = describe_read(path, length, range, head, scope);
             assert_eq!(actual_start, expected_start);
             assert_eq!(reply.status, original.status);
             assert_eq!(reply.content_type, original.content_type);
@@ -391,13 +426,15 @@ mod tests {
             assert_eq!(std::fs::read(safe_path(&root, relative)?)?, bytes);
         }
         assert_eq!(std::fs::read(&source)?, bytes);
-        assert!(import_files(
-            &mut store,
-            &files,
-            &id,
-            &[source, temp.path().join("missing")]
-        )
-        .is_err());
+        assert!(
+            import_files(
+                &mut store,
+                &files,
+                &id,
+                &[source, temp.path().join("missing")]
+            )
+            .is_err()
+        );
         assert_eq!(std::fs::read_dir(root.join("references"))?.count(), 3);
         assert!(import_files(&mut store, &files, "invalid", &[]).is_err());
         assert!(import_files(&mut store, &files, &uuid::Uuid::new_v4().to_string(), &[]).is_err());

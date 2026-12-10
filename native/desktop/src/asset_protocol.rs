@@ -79,6 +79,7 @@ async fn read(
 ) -> Result<beaver_core::assets::AssetResponse> {
     let uri = request.uri().path().to_owned();
     let head = request.method() == "HEAD";
+    let bounded_task_video = cfg!(windows) && task_video_playback_query(request.uri().query());
     if uri.starts_with("/asset-task/") {
         let bytes = crate::asset_task_preview::image(backend, &uri).await?;
         return Ok(beaver_core::assets::AssetResponse {
@@ -100,12 +101,32 @@ async fn read(
         }
         let path = resolve_asset_path(&backend, &uri)?;
         if uri.starts_with("/task-") {
-            beaver_core::assets::read_task_workspace_asset(&path, range.as_deref(), head)
+            if bounded_task_video {
+                beaver_core::assets::read_task_webm_playback_asset(&path, range.as_deref(), head)
+            } else {
+                beaver_core::assets::read_task_workspace_asset(&path, range.as_deref(), head)
+            }
         } else {
             beaver_core::assets::read_asset(&path, range.as_deref(), head)
         }
     })
     .await?
+}
+
+fn task_video_playback_query(query: Option<&str>) -> bool {
+    // Only the exact marker or the renderer's existing numeric revision followed
+    // by that marker selects the alternate byte-range policy.
+    const MARKER: &str = "stream=bounded-webm-v1";
+    if query == Some(MARKER) {
+        return true;
+    }
+    let Some((revision, marker)) = query.and_then(|query| query.split_once('&')) else {
+        return false;
+    };
+    marker == MARKER
+        && revision.strip_prefix("v=").is_some_and(|value| {
+            !value.is_empty() && value.bytes().all(|digit| digit.is_ascii_digit())
+        })
 }
 
 fn resolve_asset_path(backend: &Backend, uri: &str) -> Result<PathBuf> {
@@ -149,7 +170,7 @@ fn asset_runtime_handles(
 
 #[cfg(test)]
 mod tests {
-    use super::asset_runtime_handles;
+    use super::{asset_runtime_handles, task_video_playback_query};
     use beaver_core::{
         project_storage::ProjectStore, project_storage_router::ProjectStorageRouter, store::Store,
     };
@@ -158,6 +179,30 @@ mod tests {
         fs,
         sync::{Arc, Mutex},
     };
+
+    #[test]
+    fn only_exact_task_video_playback_query_opts_in() {
+        for query in [
+            "stream=bounded-webm-v1",
+            "v=0&stream=bounded-webm-v1",
+            "v=42&stream=bounded-webm-v1",
+        ] {
+            assert!(task_video_playback_query(Some(query)), "{query}");
+        }
+        for query in [
+            None,
+            Some(""),
+            Some("v=1"),
+            Some("v=&stream=bounded-webm-v1"),
+            Some("v=1&stream=unknown"),
+            Some("stream=bounded-webm-v1&v=1"),
+            Some("v=1&stream=bounded-webm-v1&stream=bounded-webm-v1"),
+            Some("v=1&stream=bounded-webm-v1&other=1"),
+            Some("v=%31&stream=bounded-webm-v1"),
+        ] {
+            assert!(!task_video_playback_query(query), "{query:?}");
+        }
+    }
 
     #[test]
     fn project_asset_uses_open_project_runtime() -> anyhow::Result<()> {

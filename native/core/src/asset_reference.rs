@@ -12,6 +12,9 @@ use std::{
 };
 
 pub const MAX_IMAGE: usize = 4 * 1024 * 1024;
+const MAX_CAPTURE_WIDTH: u32 = 1280;
+const MAX_CAPTURE_HEIGHT: u32 = 960;
+const MAX_DECODE_BYTES: usize = 16 * 1024 * 1024;
 const INTEGRITY_ERROR: &str = "Reference image integrity check failed";
 mod marks;
 
@@ -29,8 +32,8 @@ pub fn capture(
     if bytes.len() > MAX_IMAGE
         || frame.width == 0
         || frame.height == 0
-        || frame.width > 1280
-        || frame.height > 960
+        || frame.width > MAX_CAPTURE_WIDTH
+        || frame.height > MAX_CAPTURE_HEIGHT
         || frame
             .view_matrix
             .iter()
@@ -39,10 +42,7 @@ pub fn capture(
     {
         bail!("Invalid preview frame");
     }
-    let decoded = decode(bytes)?;
-    if decoded.width() != frame.width || decoded.height() != frame.height {
-        bail!("Frame dimensions do not match pixels");
-    }
+    verify_capture_pixels(bytes, (frame.width, frame.height))?;
     let mut unused = Vec::new();
     let mut used = 0;
     store.visit_entities("asset-reference", |_, reference: Reference| {
@@ -201,13 +201,72 @@ pub fn annotated(
     Ok(png)
 }
 
+fn verify_capture_pixels(bytes: &[u8], size: (u32, u32)) -> Result<()> {
+    if !plain_capture_pixels(bytes, size).unwrap_or(false) {
+        // Keep the previous decoder, error and dimensional checks for formats
+        // outside the observer profile or when streaming verification fails.
+        let decoded = decode(bytes)?;
+        anyhow::ensure!(
+            (decoded.width(), decoded.height()) == size,
+            "Frame dimensions do not match pixels"
+        );
+    }
+    Ok(())
+}
+
+fn plain_capture_pixels(bytes: &[u8], size: (u32, u32)) -> Result<bool, png::DecodingError> {
+    use png::{BitDepth, ColorType, DecodingError, Transformations};
+    // The bundled Blender observer writes IDAT immediately after IHDR.
+    // This fixed-offset test selects the fast path; the codec verifies it.
+    if bytes.get(37..41) != Some(b"IDAT") {
+        return Ok(false);
+    }
+    let mut decoder = png::Decoder::new_with_limits(
+        std::io::Cursor::new(bytes),
+        png::Limits {
+            bytes: MAX_DECODE_BYTES,
+        },
+    );
+    decoder.set_ignore_text_chunk(false);
+    let header = decoder.read_header_info()?;
+    if header.interlaced
+        || header.bit_depth != BitDepth::Eight
+        || !matches!(header.color_type, ColorType::Rgb | ColorType::Rgba)
+        || (header.width, header.height) != size
+        || size.0 > MAX_CAPTURE_WIDTH
+        || size.1 > MAX_CAPTURE_HEIGHT
+    {
+        return Ok(false);
+    }
+    decoder.set_transformations(Transformations::EXPAND);
+    let mut reader = decoder.read_info()?;
+    if reader.info().animation_control.is_some()
+        || reader
+            .output_buffer_size()
+            .is_none_or(|length| length > MAX_DECODE_BYTES)
+    {
+        return Ok(false);
+    }
+    let length = reader
+        .output_line_size(size.0)
+        .ok_or(DecodingError::LimitsExceeded)?;
+    let mut row = vec![0; length];
+    let mut rows = 0;
+    // The final None flushes remaining image data and validates its CRC,
+    // like the full decoder's next_frame, without inspecting more chunks.
+    while reader.read_row(&mut row)?.is_some() {
+        rows += 1;
+    }
+    Ok(rows == size.1)
+}
+
 fn decode(bytes: &[u8]) -> Result<image::DynamicImage> {
     let mut reader =
         image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(1280);
-    limits.max_image_height = Some(960);
-    limits.max_alloc = Some(16 * 1024 * 1024);
+    limits.max_image_width = Some(MAX_CAPTURE_WIDTH);
+    limits.max_image_height = Some(MAX_CAPTURE_HEIGHT);
+    limits.max_alloc = Some(MAX_DECODE_BYTES as u64);
     reader.limits(limits);
     Ok(reader.decode()?)
 }

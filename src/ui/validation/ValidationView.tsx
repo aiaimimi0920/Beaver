@@ -7,6 +7,7 @@ import { FlowEditor } from "./FlowEditor";
 import { FlowList } from "./FlowList";
 import { ValidationFeedbackDrafts } from "./feedback-review-drafts";
 import { ValidationRecords } from "./ValidationRecords";
+import { validationRunCounts } from "./validation-record-summary";
 import { RunDetail } from "./RunDetail";
 import { ValidationSettings } from "./ValidationSettings";
 import { validationRunMatchesTask } from "./validation-run-scope";
@@ -20,7 +21,6 @@ import {
   running,
   shortId,
   time,
-  tone,
   verdictLabel,
   type ValidationData,
 } from "./types";
@@ -106,14 +106,7 @@ export function ValidationView({
         if (r.runIds[0]) openRun(r.runIds[0]);
       }),
     );
-  const latestRuns = data.runs.filter(
-    (run, index, runs) =>
-      runs.findIndex(
-        (item) =>
-          (item.kind === "code" ? "code" : item.flow?.id) ===
-          (run.kind === "code" ? "code" : run.flow?.id),
-      ) === index,
-  );
+  const counts = validationRunCounts(data.runs);
   const runCurrent = () => {
     if (!busy && currentAction)
       enqueue(currentAction.method, currentAction.payload);
@@ -313,18 +306,10 @@ export function ValidationView({
         />
       )}
       <footer className="validation-workspace-status">
-        <span className="validation-busy">
-          运行中 {data.runs.filter(running).length}
-        </span>
-        <span className="validation-good">
-          最近通过 {latestRuns.filter((run) => tone(run) === "good").length}
-        </span>
+        <span className="validation-busy">运行中 {counts.active}</span>
+        <span className="validation-good">最近通过 {counts.passed}</span>
         <span className="validation-attention">
-          需要关注{" "}
-          {
-            latestRuns.filter((run) => ["bad", "attention"].includes(tone(run)))
-              .length
-          }
+          需要关注 {counts.attention}
         </span>
         <span className="muted">每个流程按最近一次结果统计</span>
       </footer>

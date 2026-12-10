@@ -164,3 +164,84 @@ fn capture_still_prunes_unused_rows_before_reporting_used_limit() -> Result<()> 
         Ok(())
     })
 }
+
+#[test]
+fn plain_capture_checks_idat_and_dimensions_before_retaining_exact_png() -> Result<()> {
+    fixture(|store, files, frame, png| {
+        let size = (frame.width, frame.height);
+        assert!(plain_capture_pixels(png, size)?);
+        let mut damaged_crc = png.to_vec();
+        let idat_len = u32::from_be_bytes(png[33..37].try_into()?) as usize;
+        damaged_crc[41 + idat_len] ^= 1;
+        for bytes in [&damaged_crc[..], &png[..(41 + idat_len / 2)]] {
+            assert!(plain_capture_pixels(bytes, size).is_err());
+            let expected = decode(bytes).unwrap_err();
+            let error = capture(store, files, TASK, frame.clone(), bytes).unwrap_err();
+            assert_eq!(format!("{error:#}"), format!("{expected:#}"));
+            assert!(store.list::<Reference>("asset-reference")?.is_empty());
+            assert!(asset_task::get(store, TASK)?.last_frame.is_none());
+        }
+        assert!(store
+            .list::<Value>(&format!("framework-observation/{TASK}"))?
+            .is_empty());
+        let mut wrong = frame.clone();
+        wrong.height -= 1;
+        assert_eq!(
+            capture(store, files, TASK, wrong, png)
+                .unwrap_err()
+                .to_string(),
+            "Frame dimensions do not match pixels"
+        );
+        let saved = capture(store, files, TASK, frame.clone(), png)?;
+        assert_eq!(saved.sha256, format!("{:x}", Sha256::digest(png)));
+        assert_eq!(read(files, &saved)?, png);
+        let location = files.resolve_observer_reference(TASK, &saved.id, &saved.image_path)?;
+        assert_eq!(fs::read(location)?, png);
+        assert_eq!(
+            asset_task::get(store, TASK)?.last_frame.unwrap().id,
+            saved.id
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn capture_preserves_trailing_png_metadata_and_keeps_existing_fallback() -> Result<()> {
+    fixture(|store, files, frame, _| {
+        let mut with_text = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut with_text, frame.width, frame.height);
+            encoder.set_color(png::ColorType::Rgba);
+            let mut writer = encoder.write_header()?;
+            writer.write_image_data(
+                &[17, 65, 91, 255].repeat((frame.width * frame.height) as usize),
+            )?;
+            writer.write_text_chunk(&png::text_metadata::TEXtChunk::new(
+                "Note".to_owned(),
+                "retained after IDAT".to_owned(),
+            ))?;
+            writer.finish()?;
+        }
+        assert!(with_text.windows(4).any(|chunk| chunk == b"tEXt"));
+        assert!(plain_capture_pixels(
+            &with_text,
+            (frame.width, frame.height)
+        )?);
+        assert_eq!(decode(&with_text)?.width(), frame.width);
+        let saved = capture(store, files, TASK, frame.clone(), &with_text)?;
+        assert_eq!(read(files, &saved)?, with_text);
+
+        let mut grayscale = Cursor::new(Vec::new());
+        image::GrayImage::from_pixel(frame.width, frame.height, image::Luma([41]))
+            .write_to(&mut grayscale, image::ImageFormat::Png)?;
+        let grayscale = grayscale.into_inner();
+        assert!(!plain_capture_pixels(
+            &grayscale,
+            (frame.width, frame.height)
+        )?);
+        let saved = capture(store, files, TASK, frame.clone(), &grayscale)?;
+        assert_eq!(saved.sha256, format!("{:x}", Sha256::digest(&grayscale)));
+        assert_eq!(read(files, &saved)?, grayscale);
+        Ok(())
+    })
+}
