@@ -177,3 +177,14 @@ outer-rim stations remain. A short transition joins the existing full-density
 mouth perimeter without T junctions. The lip opening and inner mouth keep
 their own construction. Verify the actual exported triangles from the same
 upward angle; this is not a wireframe display filter.
+
+### Exterior jaw rim
+
+For the chin-to-ear silhouette, use the reference only to evaluate continuous
+rise, depth and spacing. Generate the arc from the new face's own end points
+and transport adjacent triangles with it; do not copy reference coordinates.
+Audit the connected exterior skin rim and the nearby skin vertices in 3D,
+including non-connected pairs. Reject if a distinct pair is closer than
+0.4% of face height after correction. Intentional lip and eyelid boundaries
+are separate from the exterior rim. The correction precedes corner normals
+and repeats the joined-ear edge validation.

@@ -323,6 +323,8 @@ def depth(x, y):"""
             pipeline = (recipe / "pipeline.py").read_text()
             if preserve_center_fold:
                 pipeline = instrument_pipeline(pipeline)
+                from source_jaw_contour import adapt_jaw_contour
+                pipeline = adapt_jaw_contour(pipeline)
             pipeline = once(
                 pipeline,
                 "                if index in ear_root_ids:\n                    normal = normal.lerp",
