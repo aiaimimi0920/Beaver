@@ -15,6 +15,17 @@ class LowerOutlineTests(unittest.TestCase):
         self.assertLess(lower_outline_offset(.22, -.09, .106)[0], -.002)
         self.assertGreater(lower_outline_offset(.36, .06, .287)[2], .001)
 
+    def test_ear_notch_patch_extends_the_cheek_towards_the_pinna(self):
+        # Pure junction sample: no jaw, shoulder or outer lobe influence.
+        outward, rear, height = lower_outline_offset(.290, .052, .285)
+        self.assertAlmostEqual(outward, .0007)
+        self.assertAlmostEqual(rear, .0016)
+        self.assertAlmostEqual(height, -.00085)
+        for point in ((.245, .052, .285), (.325, .130, .285),
+                      (.290, .009, .285), (.290, .083, .285),
+                      (.290, .052, .324)):
+            self.assertEqual(lower_outline_offset(*point), (0., 0., 0.))
+
     def test_outline_field_preserves_depth_and_height_order(self):
         for width in (.15, .2, .26, .32, .40):
             for level in (.085, .109, .16, .196, .26, .286, .31):

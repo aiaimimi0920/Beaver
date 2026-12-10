@@ -22,10 +22,14 @@ def lower_outline_offset(width, depth, level):
     lobe = (bell(level, .259, .282, .298, .363)
             * bell(depth, .008, .046, .084, .125)
             * fade((width - .305) / .023) * .60)
+    # Carry the upper cheek into the lower pinna without rounding the lobe away.
+    junction = (bell(level, .250, .280, .289, .322)
+                * bell(depth, .012, .039, .055, .079)
+                * bell(width, .249, .277, .302, .322))
     lift = max(0., min(1., (width - .30) / .08))
-    return (-.003 * (shoulder + lobe),
-            .010 * jaw - .001 * shoulder - .0012 * lobe,
-            .004 * lobe * lift)
+    return (-.003 * (shoulder + lobe) + .0007 * junction,
+            .010 * jaw - .001 * shoulder - .0012 * lobe + .0016 * junction,
+            .004 * lobe * lift - .00085 * junction)
 
 
 def fair_lower_outline(data, eligible):
