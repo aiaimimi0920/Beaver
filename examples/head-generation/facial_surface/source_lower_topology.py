@@ -18,6 +18,12 @@ def lower_front_band(row, cols, transition):
     for segment, (i, j) in enumerate(zip(columns, columns[1:])):
         if not transition:
             result.append((a+i, a+j, b+j, b+i))
+        elif j - i == 3:
+            # One centered quad receiving the high row; both corners get
+            # their own triangle rather than pulling all fine edges downhill.
+            result.extend(((a+i, a+j, b+i+2, b+i+1),
+                           (a+i, b+i+1, b+i),
+                           (a+j, b+j, b+i+2)))
         elif segment % 2 == 0:
             result.append((a+i, a+j, b+i+1, b+i))
             result.extend((a+j, b+k+1, b+k) for k in range(i+1, j))

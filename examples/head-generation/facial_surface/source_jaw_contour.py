@@ -2,6 +2,7 @@
 
 import inspect
 from source_mouth_templates import replace_once
+from source_front_chin import front_chin_lift, shape_front_chin
 
 
 def contour_targets(points):
@@ -120,6 +121,20 @@ def fair_jaw_rim(mesh, calibration, ear_reports):
         if valid(touched):
             break
 
+    # Front-only chin crown. Apply before spacing and normals; never move
+    # the disjoint posterior rim in this pass.
+    chin = shape_front_chin(coords, set(links), rim_ids, height)
+    chin_base = {i: coords[i] for i in chin}
+    chin_tris = {j for i in chin for j in incident[i]}
+    for chin_scale in (1.0, 0.8, 0.6, 0.4, 0.2, 0.0):
+        for i, p in chin.items():
+            coords[i] = chin_base[i].lerp(p, chin_scale)
+        if valid(chin_tris):
+            break
+    if not chin or chin_scale == 0:
+        raise ValueError("No topology-safe front chin correction")
+    chin_move = max((coords[i] - p).length for i, p in chin_base.items())
+
     floor = height * 0.004
     spacing = floor * 1.04
 
@@ -180,12 +195,14 @@ def fair_jaw_rim(mesh, calibration, ear_reports):
         "max_displacement_m": max((a - b).length for a, b in zip(coords, original)),
         "spacing_floor_m": floor, "near_pairs_before_spacing": before_spacing,
         "near_pairs_remaining": remaining,
+        "front_chin_vertices": len(chin), "front_chin_scale": chin_scale,
+        "front_chin_max_lift_m": chin_move, "front_chin_moves_posterior_rim": False,
     }
 
 
 def adapt_jaw_contour(source):
     anchor = '        report["ear_shared_seams"] = verify_ear_seams(data, report["ear_root_fit"])'
-    helpers = inspect.getsource(contour_targets) + "\n\n" + inspect.getsource(fair_jaw_rim)
+    helpers = "\n\n".join(inspect.getsource(f) for f in (front_chin_lift, shape_front_chin, contour_targets, fair_jaw_rim))
     source = replace_once(source, "from main_curve import is_collinear_refinement", helpers + "\n\nfrom main_curve import is_collinear_refinement")
     return replace_once(
         source, anchor, '        report["jaw_rim_curve"] = fair_jaw_rim(data, C, report["ear_root_fit"])\n' + anchor,

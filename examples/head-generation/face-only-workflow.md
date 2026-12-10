@@ -195,3 +195,12 @@ Use the continuous cheek and jaw skin as the sole posterior boundary. Do
 not extrude an overlapping return strip or reserve width for one during
 ear-opening fit. This leaves the back open, retains the actual joined ear
 roots, and applies the exterior spacing rule to the skin's own edge.
+
+### Front chin crown
+
+Join the coarse chin bands to the mouth-side row with centered quads and
+one end triangle at each side. Shape the front chin crown before final
+normals with a symmetric lift that leaves the central crease height intact
+and tapers toward the lips and rear. No exterior boundary vertex receives
+this front-chin displacement; the approved single-layer rear termination,
+ear-root join, and exterior spacing checks remain in force.
