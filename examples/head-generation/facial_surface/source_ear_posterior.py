@@ -139,10 +139,14 @@ def fit_posterior_ear_return(data, reports):
         data, [[remap_final(i) for i in ids] for ids in roots],
         [remap_final(i) for i in [*bridge, *bridge_triangles]], upper_bowl=True,
     )
+    crown, crown_remap = simplify_pinna_fans(
+        data, [[remap_final(i) for i in ids] for ids in roots],
+        [remap_final(i) for i in [*bridge, *bridge_triangles]], crown_patch=True,
+    )
     for entry in reports:
         if "lower_bridge_vertex_ids" in entry:
-            ids = [remap_id(i) for i in entry["lower_bridge_vertex_ids"]]
-            entry["lower_bridge_vertex_ids"] = [cheek_remap[i] for i in ids] if cheek_remap else ids
+            ids = [remap_final(i) for i in entry["lower_bridge_vertex_ids"]]
+            entry["lower_bridge_vertex_ids"] = [crown_remap[i] for i in ids] if crown_remap else ids
     counts = [sum(before[i].x * sign > 0 for i in offsets) for sign in (-1, 1)]
     if not all(counts) or not all(i in offsets for i in bridge):
         raise ValueError("Expected both lower ear returns")
@@ -151,8 +155,8 @@ def fit_posterior_ear_return(data, reports):
             "lower_root_depth_offsets_m": [offsets[i].y * scale for i in bridge],
             "maximum_lobe_lift_m": max(d.z * scale for d in offsets.values()),
             "maximum_lobe_tuck_m": max(abs(d.x) * scale for d in offsets.values()),
-            "topology_unchanged": not (retopology["flipped_diagonals"] or fans["triangles_removed"] or cheek["triangles_removed"]), "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
-            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek, "lower_lobe_fairing": fair_lobe, "upper_ear_bowl": bowl}
+            "topology_unchanged": not (retopology["flipped_diagonals"] or fans["triangles_removed"] or cheek["triangles_removed"] or crown["triangles_removed"]), "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
+            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek, "lower_lobe_fairing": fair_lobe, "upper_ear_bowl": bowl, "upper_crown_topology": crown}
 
 
 def adapt_posterior_ear(pipeline, ear_source):

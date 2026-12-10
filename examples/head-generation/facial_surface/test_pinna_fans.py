@@ -62,6 +62,20 @@ class PinnaFanTests(unittest.TestCase):
         result, _ = simplify_pinna_fans(mesh, roots, [], cheek_patch=True)
         self.assertEqual(result["removed_per_ear"], [1, 0])
 
+    def test_upper_crown_uses_its_own_height_scope(self):
+        mesh = self.fixture()
+        for i in range(1, 12):
+            if i == 6:
+                continue
+            mesh.vertices[i].co.x += -.017 if i < 6 else .017
+            mesh.vertices[i].co.z += .047
+        mesh.update()
+        roots = [[0], [6]]
+        unscoped, _ = simplify_pinna_fans(mesh, roots, [])
+        self.assertEqual(unscoped["triangles_removed"], 0)
+        crown, _ = simplify_pinna_fans(mesh, roots, [], crown_patch=True)
+        self.assertEqual(crown["removed_per_ear"], [1, 1])
+
     def test_protects_pinned_or_mixed_region_fans(self):
         mesh = self.fixture(different_region=True)
         result, remap = simplify_pinna_fans(mesh, [[0], [6]], [11])
