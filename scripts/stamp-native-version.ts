@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import path from "node:path";
+import { nativeExecutable } from "./native-paths";
 import { readProductVersion } from "./product-version";
 import { stampWindowsVersion, verifyWindowsVersion } from "./windows-version";
 
 async function main() {
   assert.equal(process.platform, "win32", "Windows native executable only");
-  const version = await readProductVersion();
+  const root = path.resolve(__dirname, "..");
+  const version = await readProductVersion(root);
   assert.deepEqual(
-    JSON.parse(await fs.readFile("dist-native/build.json", "utf8")),
+    JSON.parse(
+      await fs.readFile(path.join(root, "dist-native/build.json"), "utf8"),
+    ),
     version,
     "Rebuild the native frontend with the same version and channel first",
   );
-  const file = "target/release/Beaver.exe";
+  const file = nativeExecutable(root);
   const original = await fs.readFile(file);
   try {
     verifyWindowsVersion(original, version);

@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { readProductVersion } from "./product-version";
+import { nativeExecutable } from "./native-paths";
 import { verifyWindowsVersion } from "./windows-version";
 import {
   inventory,
@@ -40,9 +41,7 @@ async function main() {
     product,
     "Rebuild native frontend for the selected version and channel",
   );
-  const binary = await fs.readFile(
-    path.join(root, "target/release/Beaver.exe"),
-  );
+  const binary = await fs.readFile(nativeExecutable(root));
   verifyWindowsVersion(binary, product);
   const name = process.argv[2] ?? `Beaver-native-${product.version}-win32-x64`;
   assert.match(
