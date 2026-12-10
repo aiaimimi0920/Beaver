@@ -188,3 +188,10 @@ including non-connected pairs. Reject if a distinct pair is closer than
 0.4% of face height after correction. Intentional lip and eyelid boundaries
 are separate from the exterior rim. The correction precedes corner normals
 and repeats the joined-ear edge validation.
+
+### Single-layer exterior termination
+
+Use the continuous cheek and jaw skin as the sole posterior boundary. Do
+not extrude an overlapping return strip or reserve width for one during
+ear-opening fit. This leaves the back open, retains the actual joined ear
+roots, and applies the exterior spacing rule to the skin's own edge.

@@ -100,6 +100,8 @@ def build_request(
             from source_center_crease import adapt_underside, apply_profile, instrument_pipeline
 
             apply_profile(baseline_style["calibration"])
+            from source_single_rim import adapt_single_rim, configure_single_rim
+            configure_single_rim(baseline_style["calibration"])
 
         retained_width_stations = [
             row[:] for row in baseline_style["calibration"]["width_stations"]
@@ -325,6 +327,7 @@ def depth(x, y):"""
                 pipeline = instrument_pipeline(pipeline)
                 from source_jaw_contour import adapt_jaw_contour
                 pipeline = adapt_jaw_contour(pipeline)
+                pipeline = adapt_single_rim(pipeline)
             pipeline = once(
                 pipeline,
                 "                if index in ear_root_ids:\n                    normal = normal.lerp",
