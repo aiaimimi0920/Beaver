@@ -36,6 +36,17 @@ class MedialRuntimeTests(unittest.TestCase):
         e = 1e-6
         self.assertLess(abs(f(0.02 - e)) / e, 1e-7)
 
+    def test_preserved_ridge_does_not_disable_axial_or_cheek_shaping(self):
+        self.data["parameters"].update(axial_smoothing=0.5, cheek_roundness=0.3)
+        self.data["transverse"] = dict(axial=[1] * 8, rounding=[1] * 8)
+        f = lambda x: base_delta(x, 0.5, self.c, self.curve, self.data)
+        before = {x: f(x) for x in (0, 0.005, -0.005, 0.02, 0.04)}
+        self.data["preserve_center_fold"] = True
+        self.assertGreater(before[0.005], f(0.005))
+        self.assertEqual(f(0.005), f(-0.005))
+        for x in (0, 0.02, 0.04):
+            self.assertAlmostEqual(before[x], f(x))
+
     def test_activation_preserves_existing_target(self):
         f = lambda: base_delta(0.005, 0.5, self.c, self.curve, self.data)
         self.data["parameters"]["axial_smoothing"] = 0.5
@@ -59,6 +70,16 @@ class MedialNormalTests(unittest.TestCase):
             self.assertIs(
                 blend_medial_normal(normal, None, region, side, 0.6, c, data), normal
             )
+
+    def test_preserve_both_sides_of_the_forehead_partition(self):
+        from runtime_field import blend_medial_normal
+
+        data = {"preserve_center_fold": True, "parameters": {"axial_smoothing": .5}}
+        c = {"origin_y_m": 0.0, "height_m": 1.0}
+        for side in (-1, 1):
+            normal = object()
+            for h in (.2, .5, .65, .85):
+                self.assertIs(blend_medial_normal(normal, None, 1, side, h, c, data), normal)
 
     def test_active_weight_matches_reviewed_inline_formula(self):
         from runtime_field import blend_medial_normal

@@ -154,3 +154,17 @@ cheek shading bands remain an independent open quality issue.
 Record delivery status separately: source written, native generation completed,
 export checked, repeat matched, rendered review completed, code pushed/merged,
 and user acceptance. None of these statuses should silently stand in for another.
+
+## Stylized facial midline
+
+Fresh six-slot compositions use nonzero Blender Edge Crease (`crease_edge`)
+weights on the front-center cage from chin to forehead. The Catmull–Clark
+modifier uses those weights, and the exported shading retains the left/right
+skin corner normals. The generation report records edge count, height range,
+weight range and the evaluated effect of disabling only those edges. Eye
+selection still controls the axial profile fit, but no longer rounds this
+ridge away or merges the upper-face shading
+normals across the center. This is generated geometry and shading, not a
+texture stripe or a disconnected seam. Standalone legacy recipes keep their
+existing smoothing behavior. Review the exported face under shared lighting
+from the front and an oblique angle.

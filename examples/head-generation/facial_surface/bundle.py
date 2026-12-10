@@ -1,6 +1,5 @@
 """Package experimental fresh geometry; requires an explicitly reviewed bound."""
 
-import argparse
 import hashlib
 import importlib.util
 import json
@@ -44,6 +43,7 @@ def build_request(
     mouth_design=None,
     face_design=None,
     ear_design=None,
+    preserve_center_fold=False,
 ):
     if (
         silhouette_parameters
@@ -56,6 +56,7 @@ def build_request(
         or mouth_design
         or face_design
         or ear_design
+        or preserve_center_fold
     ) and prefix in {
         "assets/aster/general_face_eyes_795/",
         "assets/aster/general_face_eyes_796/",
@@ -73,6 +74,10 @@ def build_request(
     from source_normals import validate as validate_normals, adapt_pipeline
 
     normal_amount = validate_normals(normal_parameters)
+    if type(preserve_center_fold) is not bool:
+        raise ValueError("preserve_center_fold must be a boolean")
+    if preserve_center_fold and normal_amount:
+        raise ValueError("Lower medial normal blending would soften the preserved center fold")
     sys.path.insert(0, str(EYES))
     try:
         spec = importlib.util.spec_from_file_location(
@@ -90,6 +95,11 @@ def build_request(
             instrument_ear_constraints,
             transport_ear_constraints,
         )
+
+        if preserve_center_fold:
+            from source_center_crease import apply_profile, instrument_pipeline
+
+            apply_profile(baseline_style["calibration"])
 
         retained_width_stations = [
             row[:] for row in baseline_style["calibration"]["width_stations"]
@@ -199,6 +209,7 @@ def build_request(
             style["calibration"],
             parameters,
             baseline_iris_plane_slope=baseline_style["calibration"]["iris_plane_slope"],
+            preserve_center_fold=preserve_center_fold,
         )
         bound = report["surface"]["conservative_support_displacement_bound_m"]
         if lip_report is not None:
@@ -310,6 +321,8 @@ def depth(x, y):"""
                 json.dumps(baseline_style, indent=2)
             )
             pipeline = (recipe / "pipeline.py").read_text()
+            if preserve_center_fold:
+                pipeline = instrument_pipeline(pipeline)
             pipeline = once(
                 pipeline,
                 "                if index in ear_root_ids:\n                    normal = normal.lerp",
@@ -440,6 +453,8 @@ def depth(x, y):"""
         request["code"] += f'report["mouth_design"] = {mouth_record!r}\n'
     if silhouette_report is not None:
         report["silhouette"] = silhouette_report
+    if preserve_center_fold:
+        report["center_fold"] = "original_geometry_and_left_right_skin_normals"
     if normal_amount:
         report["lower_medial_normals"] = dict(
             amount=normal_amount,
@@ -494,37 +509,6 @@ def depth(x, y):"""
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--parameters", required=True)
-    parser.add_argument("--eyes", default="{}")
-    parser.add_argument("--silhouette", default="{}")
-    parser.add_argument("--lips", default="{}")
-    parser.add_argument("--normals", default="{}")
-    parser.add_argument("--prefix", required=True)
-    parser.add_argument("--workspace", type=Path, required=True)
-    parser.add_argument("--reviewed-support-bound-m", type=float, required=True)
-    parser.add_argument(
-        "--style-profile",
-        choices=["clean_emerald", "emerald_layered", "emerald_illustrated"],
-    )
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument(
-        "--blink", action="store_true", help="Experimental independent eyelid closure"
-    )
-    args = parser.parse_args()
-    args.output.write_text(
-        json.dumps(
-            build_request(
-                json.loads(args.parameters),
-                json.loads(args.eyes),
-                args.prefix,
-                args.workspace,
-                args.reviewed_support_bound_m,
-                args.style_profile,
-                blink=args.blink,
-                silhouette_parameters=json.loads(args.silhouette),
-                lip_parameters=json.loads(args.lips),
-                normal_parameters=json.loads(args.normals),
-            )
-        )
-    )
+    from source_cli import main
+
+    main(build_request, __doc__)

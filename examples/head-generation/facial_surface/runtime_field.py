@@ -24,6 +24,13 @@ def ease(t):
     return t * t * t * (10 + t * (-15 + 6 * t))
 
 
+def medial_smoothing_amount(data):
+    """Keep the original center ridge and split skin normals in authored mode."""
+    if data.get("preserve_center_fold", False):
+        return 0.0
+    return min(1.0, 2 * data["parameters"]["axial_smoothing"])
+
+
 def base_delta(x, y, c, curve, data):
     p = data["parameters"]
     h = (y - c["origin_y_m"]) / c["height_m"]
@@ -43,7 +50,7 @@ def base_delta(x, y, c, curve, data):
     center = 0.0
     if q < radius:
         center = -c["height_m"] * (back - front) * c["continuous_lateral_linear"]
-        center *= min(1.0, 2 * p["axial_smoothing"])
+        center *= medial_smoothing_amount(data)
         center *= q * (1 - q / radius) ** 3
         center *= ease((h - 0.1) / 0.1) * ease((0.9 - h) / 0.1)
     return (
@@ -73,10 +80,10 @@ def ocular_delta(x, y, data):
 
 
 def blend_medial_normal(normal, smooth_normal, region, side, z, calibration, data):
-    """Remove only the active upper-medial normal partition; zero is identity."""
+    """Soften the upper-medial partition only for the legacy smooth recipe."""
     if region not in (1, 2) or side == 0:
         return normal
-    amount = min(1.0, 2 * data["parameters"]["axial_smoothing"])
+    amount = medial_smoothing_amount(data)
     if amount == 0:
         return normal
     height = (z + 0.021 - calibration["origin_y_m"]) / calibration["height_m"]

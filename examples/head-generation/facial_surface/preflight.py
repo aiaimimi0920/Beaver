@@ -4,12 +4,15 @@ import ast
 from study import scope, fit_profile
 from transverse_fit import fit_response, continuous_base_bound
 from hypothesis import validate
-from runtime_field import base_delta, rim_slope_delta
+from runtime_field import base_delta, medial_smoothing_amount, rim_slope_delta
 from ocular_fit import fit_plane
 from interval_bounds import aperture_gap_bound, surface_motion_bound
 
 
-def prepare(source, calibration, parameters, *, baseline_iris_plane_slope=None):
+def prepare(
+    source, calibration, parameters, *, baseline_iris_plane_slope=None,
+    preserve_center_fold=False,
+):
     p = validate(parameters)
     fit = fit_profile(source, calibration)
     old = scope(source, calibration, fit, 0)
@@ -22,6 +25,8 @@ def prepare(source, calibration, parameters, *, baseline_iris_plane_slope=None):
         compile(ast.Module(body=[node], type_ignores=[]), "<eye contour>", "exec"), old
     )
     data = dict(parameters=p, segments=fit["segments"], transverse=fit_response(0.0001))
+    if preserve_center_fold:
+        data["preserve_center_fold"] = True
     changed = dict(old)
 
     def correction(x, y):
@@ -95,13 +100,15 @@ def prepare(source, calibration, parameters, *, baseline_iris_plane_slope=None):
         / 256
         * max(differences)
     )
-    center_bound *= min(1.0, 2 * p["axial_smoothing"])
+    center_bound *= medial_smoothing_amount(data)
     limits["maximum_depth_displacement_m"] = max(
         limits["maximum_depth_displacement_m"], bound + center_bound
     )
     limits["medial_correction_bound_m"] = center_bound
     limits["medial_support_disjoint_from_orbit"] = True
     limits["medial_correction_scope"] = (
+        "Original center ridge retained; no medial rounding displacement"
+        if preserve_center_fold else
         "C2 radial collar, q<0.2; vertical collar h=0.1..0.9; nasal relief retained"
     )
     support = max(

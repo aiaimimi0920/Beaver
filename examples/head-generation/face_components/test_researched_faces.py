@@ -112,6 +112,11 @@ class ResearchedFaceTests(unittest.TestCase):
         request=plan['generation'];writes=literal_writes(request['code'])
         style=json.loads(writes[prefix+'face_style.json'][0])
         preflight=json.loads(writes[prefix+'facial_surface_preflight.json'][0])
+        self.assertEqual(preflight["report"]["surface"]["medial_correction_bound_m"], 0)
+        profile = style["calibration"]["face_center_crease_profile"]
+        self.assertLessEqual(profile[0][0], 0)
+        self.assertGreaterEqual(profile[-1][0], 1)
+        self.assertTrue(all(.8 <= weight <= 1 for _, weight in profile))
         record=preflight['report']['face_design']
         report={'face_design':record,'facial_surface':preflight['report']}
         validate_face_report(resolve(selection),report,style,preflight['face_library_sources'])

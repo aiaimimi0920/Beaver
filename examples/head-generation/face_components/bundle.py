@@ -56,6 +56,8 @@ def build_raw_request(
             mouth_design=snapshot.get("mouth_design"),
             face_design=snapshot.get("face_design"),
             ear_design=snapshot.get("ear_design"),
+            # The stylized center fold is independent of the selected eyes.
+            preserve_center_fold=True,
         )
     finally:
         sys.path[:] = old_path
