@@ -18,14 +18,11 @@ pub(in crate::object_run_recovery) mod snapshot;
 pub(crate) fn read(connection: &Connection, project: &str, task: &str) -> Result<Vec<Attempt>> {
     let records = records::read(connection, project, task)?
         .context("DERIVATION_EXECUTION_PREPARATION_MISSING")?;
-    let mut chain = records.history.clone();
-    chain.push(
-        records
-            .attempt
-            .clone()
-            .context("DERIVATION_EXECUTION_ATTEMPT_REQUIRED")?,
-    );
-    let root = &chain[0];
+    let latest = records
+        .attempt
+        .as_ref()
+        .context("DERIVATION_EXECUTION_ATTEMPT_REQUIRED")?;
+    let root = records.history.first().unwrap_or(latest);
     ensure!(
         records.preparation.state == PreparationState::Ready
             && records.preparation.error.is_none()
@@ -37,7 +34,7 @@ pub(crate) fn read(connection: &Connection, project: &str, task: &str) -> Result
             && root.fine.status == "planned"
             // records::read validates every successor through the real retry/advance/rework
             // receipt. A same-fine Gate edge is valid only with that completed rework proof.
-            && chain.iter().all(|attempt| {
+            && records.history.iter().chain([latest]).all(|attempt| {
                 matches!(attempt.state, State::Failed | State::Interrupted | State::AwaitingGate)
                     && attempt.output.is_some()
                     && attempt.preparation == records.preparation
@@ -65,6 +62,11 @@ pub(crate) fn read(connection: &Connection, project: &str, task: &str) -> Result
                 || baseline.resolved_version_id == accepted),
         "OBJECT_BASELINE_CLAIM_ACCEPTANCE_MISMATCH"
     );
+    // All reads of the full recovery snapshot are complete. Transfer the
+    // already-checked history rather than copying its checkpoint trees.
+    let mut chain = records.history;
+    chain.extend(records.attempt);
+    let root = &chain[0];
     let tasks = super::resume::derivation::stages::initial_tasks(connection, &chain)?;
     // Identity remapping cannot preserve lexicographic tie-breaking. Reject that
     // ambiguous historical boundary instead of silently changing task positions.

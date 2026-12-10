@@ -25,6 +25,7 @@ export const call = async <T>(method: string, input?: unknown): Promise<T> =>
 export type Run = (
   work: () => Promise<unknown>,
   message?: string,
+  mode?: "read-only",
 ) => Promise<void>;
 export const assetUrl = (id: string, file: string, revision = "") =>
   `${"__TAURI__" in window ? "http://beaver-asset.localhost/" : "beaver-asset://"}${id}/${file.split("/").map(encodeURIComponent).join("/")}${revision ? `?v=${encodeURIComponent(revision)}` : ""}`;

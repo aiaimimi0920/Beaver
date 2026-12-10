@@ -1,5 +1,7 @@
 extends RefCounted
 
+const MAX_NODE_PATHS := 32
+
 
 # Clip triangles against the rectangle's camera frustum, including near/far.
 # This is a through-selection: occluded static meshes are intentionally included.
@@ -35,12 +37,19 @@ static func select(
 			):
 				continue
 			var bytes: int = item.path.to_utf8_buffer().size()
-			if paths.size() == 32 or bytes > 4096 or path_bytes + bytes > 32768:
+			if paths.size() == MAX_NODE_PATHS or bytes > 4096 or path_bytes + bytes > 32768:
 				truncated = true
 			else:
 				paths.append(item.path)
 				path_bytes += bytes
+			# No later geometry can change either the full list or known overflow.
+			if truncated and paths.size() == MAX_NODE_PATHS:
+				return selection_result(paths, true)
 			break
+	return selection_result(paths, truncated)
+
+
+static func selection_result(paths: Array[String], truncated: bool) -> Dictionary:
 	return {
 		"capability": "frozen-static-mesh-frustum",
 		"hit": null,

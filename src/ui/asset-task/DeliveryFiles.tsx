@@ -176,6 +176,9 @@ function CandidateFiles({ candidate, projectId, run }: Props) {
   );
   const [reads] = useState(() => new DeliveryFileReads());
   const [pendingPaths, setPendingPaths] = useState<string[]>([]);
+  // Reading frozen candidate bytes cannot change the task or its delivery state.
+  const runRead = (work: Parameters<Run>[0]) =>
+    run(work, undefined, "read-only");
   const visiblePreview =
     preview &&
     "sha256" in preview &&
@@ -245,7 +248,7 @@ function CandidateFiles({ candidate, projectId, run }: Props) {
     // ambiguous filenames keep their original full-read route up front.
     const nativeTextPrefix =
       format.kind === "text" && "__TAURI__" in window && hasFilenameStem(path);
-    return run(async () => {
+    return runRead(async () => {
       try {
         const file = await readFile(
           path,
@@ -295,7 +298,7 @@ function CandidateFiles({ candidate, projectId, run }: Props) {
     const ticket = reads.download(path);
     if (!ticket) return;
     setPendingPaths(reads.pendingPaths);
-    return run(async () => {
+    return runRead(async () => {
       try {
         const file = await readFile(path, ticket.current, "full");
         if (!file || !ticket.current()) return;

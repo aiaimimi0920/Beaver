@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AssetWindowState } from "../src/shared/asset-task";
-import { reconcileAssetWindowState } from "../src/ui/asset-task/use-asset-state";
+import {
+  createAssetActionRunner,
+  reconcileAssetWindowState,
+} from "../src/ui/asset-task/use-asset-state";
 
 function snapshot() {
   // Concise JSON-shaped fixture; the same revision still covers several
@@ -68,4 +71,65 @@ test("nested work, feedback, stage, task and project results remain visible at t
     assert.equal(current.asset.revision, previous.asset.revision);
     assert.strictEqual(reconcileAssetWindowState(previous, current), current);
   }
+});
+
+test("frozen reads still report errors without requesting another full asset snapshot", async () => {
+  const events: unknown[] = [];
+  const run = createAssetActionRunner(
+    async () => {
+      events.push("refresh");
+    },
+    (notice) => events.push(notice),
+  );
+  await run(
+    async () => {
+      events.push("read exact bytes");
+    },
+    undefined,
+    "read-only",
+  );
+  await run(
+    async () => {
+      throw new Error("frozen hash mismatch");
+    },
+    "incorrect success",
+    "read-only",
+  );
+  assert.deepEqual(events, [
+    "read exact bytes",
+    { tone: "error", text: "frozen hash mismatch" },
+  ]);
+});
+
+test("default actions still refresh in order when a frozen read is pending", async () => {
+  const events: unknown[] = [];
+  const run = createAssetActionRunner(
+    async () => {
+      events.push("refresh");
+    },
+    (notice) => events.push(notice),
+  );
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => (finish = resolve));
+  const lateRead = run(
+    async () => {
+      events.push("read started");
+      await pending;
+      events.push("read finished");
+    },
+    undefined,
+    "read-only",
+  );
+  await run(async () => {
+    events.push("write confirmed");
+  }, "saved");
+  finish();
+  await lateRead;
+  assert.deepEqual(events, [
+    "read started",
+    "write confirmed",
+    "refresh",
+    { tone: "success", text: "saved" },
+    "read finished",
+  ]);
 });

@@ -73,3 +73,56 @@ export function overviewBlueprint(
   const { name: _name, ...settings } = value;
   return { ...base, ...settings };
 }
+
+type OverviewChoiceField = Exclude<keyof ProjectOverview, "name">;
+
+function sameOverviewChoice(
+  field: OverviewChoiceField,
+  left: ProjectOverview,
+  right: ProjectOverview,
+) {
+  switch (field) {
+    case "genres":
+      return (
+        left.genres.length === right.genres.length &&
+        left.genres.every((genre, i) => genre === right.genres[i])
+      );
+    case "theme":
+      return (
+        left.theme.mode === right.theme.mode &&
+        left.theme.value === right.theme.value
+      );
+    case "online": {
+      const a = left.online;
+      const b = right.online;
+      return (
+        a.enabled === b.enabled &&
+        a.topology === b.topology &&
+        Object.is(a.playersPerSession, b.playersPerSession) &&
+        Object.is(a.peakCcu, b.peakCcu) &&
+        Object.is(a.serverCount, b.serverCount) &&
+        a.region === b.region
+      );
+    }
+    default:
+      return left[field] === right[field];
+  }
+}
+
+export function resolveOverviewChoiceDraft(
+  original: ProjectOverview,
+  local: ProjectOverview,
+  current: ProjectOverview,
+  field: OverviewChoiceField,
+):
+  | { kind: "unchanged" | "apply"; value: ProjectOverview }
+  | { kind: "conflict" } {
+  if (
+    sameOverviewChoice(field, original, local) ||
+    sameOverviewChoice(field, local, current)
+  )
+    return { kind: "unchanged", value: current };
+  if (!sameOverviewChoice(field, original, current))
+    return { kind: "conflict" };
+  return { kind: "apply", value: { ...current, [field]: local[field] } };
+}

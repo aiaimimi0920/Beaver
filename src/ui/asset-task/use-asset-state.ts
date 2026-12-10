@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AssetWindowState } from "../../shared/asset-task";
 import { call, type Run } from "../api";
 import { useNotify } from "../Notifications";
-import { errorMessage } from "../notification-state";
+import { errorMessage, type NotificationInput } from "../notification-state";
 import { sameObjectTaskContent } from "../object-tasks/object-task-content";
 
 export function reconcileAssetWindowState(
@@ -14,6 +14,21 @@ export function reconcileAssetWindowState(
   return current && sameObjectTaskContent(current, incoming)
     ? current
     : incoming;
+}
+
+export function createAssetActionRunner(
+  refresh: () => Promise<void>,
+  notify: (input: NotificationInput) => void,
+): Run {
+  return async (work, message, mode) => {
+    try {
+      await work();
+      if (mode !== "read-only") await refresh();
+      if (message) notify({ tone: "success", text: message });
+    } catch (failure) {
+      notify({ tone: "error", text: errorMessage(failure) });
+    }
+  };
 }
 
 export function useAssetState(id: string) {
@@ -56,16 +71,8 @@ export function useAssetState(id: string) {
       window.clearInterval(timer);
     };
   }, [id]);
-  const run: Run = useCallback(
-    async (work, message) => {
-      try {
-        await work();
-        await refreshRef.current();
-        if (message) notify({ tone: "success", text: message });
-      } catch (failure) {
-        notify({ tone: "error", text: errorMessage(failure) });
-      }
-    },
+  const run = useMemo(
+    () => createAssetActionRunner(() => refreshRef.current(), notify),
     [notify],
   );
   return { state, error, run };

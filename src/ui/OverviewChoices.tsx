@@ -14,6 +14,7 @@ import {
 } from "../shared/project-blueprint";
 import {
   overviewBlueprint,
+  resolveOverviewChoiceDraft,
   type ProjectOverview,
 } from "../shared/project-overview";
 import { Dialog, Field } from "./components";
@@ -111,7 +112,8 @@ export function OverviewChoices({
   apply: (value: ProjectOverview) => void;
   close: () => void;
 }) {
-  const [local, setLocal] = useState(() => structuredClone(value));
+  const [original] = useState(() => structuredClone(value));
+  const [local, setLocal] = useState(original);
   const [slot, setSlot] = useState<0 | 1>(0);
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState("catalog");
@@ -122,7 +124,7 @@ export function OverviewChoices({
       ? [
           ...genreChoices.map((g) => ({ ...g, icon: genreIcon(g.id) })),
           ...legacyGenreChoices
-            .filter((g) => value.genres.includes(g.id))
+            .filter((g) => original.genres.includes(g.id))
             .map((g) => ({ ...g, icon: genreIcon(g.id) })),
           ...(slot === 1
             ? [{ id: "", name: "无副类别", icon: "close" as const }]
@@ -166,8 +168,12 @@ export function OverviewChoices({
           ? ""
           : local[kind];
   const selected = choices.find((c) => c.id === selectedId);
+  const choiceDraft = resolveOverviewChoiceDraft(original, local, value, kind);
   const problems = blueprintProblems(
-    overviewBlueprint(local, defaultBlueprint()),
+    overviewBlueprint(
+      choiceDraft.kind === "conflict" ? local : choiceDraft.value,
+      defaultBlueprint(),
+    ),
   );
   const choose = (id: string) => {
     if (kind === "genres") {
@@ -397,6 +403,11 @@ export function OverviewChoices({
       {selected?.meaning && (
         <p className="choice-meaning">{selected.meaning}</p>
       )}
+      {choiceDraft.kind === "conflict" && (
+        <p className="blueprint-error" role="alert">
+          此项设定已更新。请取消后重新打开，核对最新值再应用。
+        </p>
+      )}
       {!!problems.length && (
         <p className="blueprint-error" role="alert">
           {problems.join("；")}
@@ -407,9 +418,10 @@ export function OverviewChoices({
         <button onClick={close}>取消</button>
         <button
           className="primary"
-          disabled={!!problems.length}
+          disabled={!!problems.length || choiceDraft.kind === "conflict"}
           onClick={() => {
-            apply(local);
+            if (choiceDraft.kind === "conflict" || problems.length) return;
+            if (choiceDraft.kind === "apply") apply(choiceDraft.value);
             close();
           }}
         >

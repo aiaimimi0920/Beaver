@@ -201,7 +201,7 @@ pub(super) fn build(
         schema_version,
         request: request.clone(),
         time,
-        source_digest: crate::framework_checks::digest(source)?,
+        source_digest: digest_source(source)?,
         output_digest: crate::framework_checks::digest(after)?,
         baseline_version_id: baseline.resolved_version_id.clone(),
         accepted_version_id_at_claim: baseline.accepted_version_id_at_claim.clone(),
@@ -224,4 +224,52 @@ pub(super) fn build(
         rules,
         blockers,
     })
+}
+
+fn digest_source(source: &impl serde::Serialize) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{BufWriter, Write};
+
+    // Keep the original compact JSON byte sequence without materializing a
+    // second copy of the complete frozen catalog and attempt history.
+    let mut hasher = Sha256::new();
+    {
+        let mut writer = BufWriter::with_capacity(4 * 1024, &mut hasher);
+        serde_json::to_writer(&mut writer, source)?;
+        writer.flush()?;
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+#[cfg(test)]
+mod digest_tests {
+    use super::*;
+    use serde::ser::SerializeSeq;
+    use serde_json::json;
+
+    #[test]
+    fn candidate_source_digest_preserves_compact_json_and_serialization_errors() -> Result<()> {
+        let snapshot = json!({
+            "z": "引号 \"，换行\r\n 和 \u{0}、🙂".repeat(400),
+            "a": {"evidence": [-0.0, 0.0, i64::MIN, u64::MAX, f64::from_bits(1), null]},
+        });
+        assert_eq!(
+            digest_source(&snapshot)?,
+            crate::framework_checks::digest(&snapshot)?
+        );
+
+        struct InvalidEvidence;
+        impl Serialize for InvalidEvidence {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut sequence = serializer.serialize_seq(None)?;
+                sequence.serialize_element(&"ordinary prefix".repeat(400))?;
+                Err(serde::ser::Error::custom("invalid frozen evidence"))
+            }
+        }
+        let old = crate::framework_checks::digest(&InvalidEvidence).unwrap_err();
+        let new = digest_source(&InvalidEvidence).unwrap_err();
+        assert!(new.is::<serde_json::Error>());
+        assert_eq!(format!("{new:#}"), format!("{old:#}"));
+        Ok(())
+    }
 }
