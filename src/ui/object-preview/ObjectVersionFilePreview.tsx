@@ -7,6 +7,8 @@ import {
 } from "react";
 import { call } from "../api";
 import { FrozenMedia } from "../FrozenMedia";
+import { ModelPreview } from "../ModelPreview";
+import { FROZEN_OBJ_PREVIEW_BYTES } from "../model-preview-frozen-obj";
 import { FrozenVersionText } from "./FrozenVersionText";
 import { ObjectScenePreview } from "./ObjectScenePreview";
 import { scenePreviewLabel } from "./object-scene-preview";
@@ -228,9 +230,52 @@ function VersionFileContent({ response }: { response: VersionFileResponse }) {
   if (content.kind === "text")
     return (
       <>
-        <p>内容摘要已校验；仅显示文本，不执行脚本或渲染场景。</p>
+        {/\.obj$/i.test(response.request.path) ? (
+          <FrozenObjMesh text={content.text} byteCount={response.byteCount} />
+        ) : (
+          <p>内容摘要已校验；仅显示文本，不执行脚本或渲染场景。</p>
+        )}
         <FrozenVersionText text={content.text} />
       </>
     );
   return <FrozenMedia content={content} name={response.request.path} />;
+}
+
+function FrozenObjMesh({
+  text,
+  byteCount,
+}: {
+  text: string;
+  byteCount: number;
+}) {
+  const meshId = useId();
+  const [show, setShow] = useState(false);
+  if (
+    byteCount > FROZEN_OBJ_PREVIEW_BYTES ||
+    text.length > FROZEN_OBJ_PREVIEW_BYTES
+  )
+    return (
+      <p>内容摘要已校验；此 OBJ 超过 500 KiB 网格预览上限，仍可查看原文。</p>
+    );
+  return (
+    <div>
+      <p>内容摘要已校验；保留原始文本，网格仅按需预览。</p>
+      <button
+        type="button"
+        aria-expanded={show}
+        aria-controls={show ? meshId : undefined}
+        onClick={() => setShow((value) => !value)}
+      >
+        {show ? "收起 OBJ 网格" : "查看冻结 OBJ 网格"}
+      </button>
+      {show && (
+        <div id={meshId}>
+          <p>
+            只展示冻结文件中的三角网格，不加载外部材质、贴图或当前工作副本，不作为验收。
+          </p>
+          <ModelPreview frozenObj={text} />
+        </div>
+      )}
+    </div>
+  );
 }

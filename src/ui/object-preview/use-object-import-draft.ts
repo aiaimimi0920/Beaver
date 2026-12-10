@@ -3,8 +3,8 @@ import { call } from "../api";
 import { ObjectImportSession } from "./object-import-session";
 import {
   browserDraftStorage,
+  createImportDraftWriter,
   loadImportDraft,
-  saveImportDraft,
 } from "./object-import-draft";
 
 export function useObjectImportDraft(projectId?: string) {
@@ -14,36 +14,29 @@ export function useObjectImportDraft(projectId?: string) {
   const [session] = useState(
     () => new ObjectImportSession(projectId, call, undefined, loaded.draft),
   );
+  const [storeDraft] = useState(() =>
+    createImportDraftWriter(
+      session.targetProjectId,
+      browserDraftStorage,
+      loaded.draft,
+    ),
+  );
   const [groupName, updateGroupName] = useState(loaded.draft?.groupName ?? "");
   const name = useRef(groupName);
   const [error, setError] = useState(loaded.error);
   useEffect(() => {
     const unsubscribe = session.subscribe(() => {
-      setError(
-        saveImportDraft(
-          session.targetProjectId,
-          browserDraftStorage,
-          session.getSnapshot(),
-          name.current,
-        ),
-      );
+      setError(storeDraft(session.getSnapshot(), name.current));
     });
     return () => {
       unsubscribe();
       session.cancel(true);
     };
-  }, [session]);
+  }, [session, storeDraft]);
   const setGroupName = (value: string) => {
     name.current = value;
     updateGroupName(value);
-    setError(
-      saveImportDraft(
-        session.targetProjectId,
-        browserDraftStorage,
-        session.getSnapshot(),
-        value,
-      ),
-    );
+    setError(storeDraft(session.getSnapshot(), value));
   };
   return {
     session,

@@ -16,6 +16,7 @@ import {
 } from "./model-preview-paint";
 
 import { ModelPreviewAnimation } from "./model-preview-animation";
+import { parseFrozenObjPreview } from "./model-preview-frozen-obj";
 import { modelPreviewEmbeddedTextures } from "./model-preview-gltf";
 import { applyObjDiffuse } from "./model-preview-obj";
 import { disposeModelPreview } from "./model-preview-resource-disposal";
@@ -42,15 +43,21 @@ type DefaultFrame = {
   extent: number;
 };
 
+type ModelPreviewProps = { fit?: boolean } & (
+  | {
+      url: string;
+      readObjMtl?: (libraries: unknown) => Promise<string | undefined>;
+      frozenObj?: never;
+    }
+  | { frozenObj: string; url?: never; readObjMtl?: never }
+);
+
 export function ModelPreview({
-  url,
+  url = "",
+  frozenObj,
   fit = false,
   readObjMtl,
-}: {
-  url: string;
-  fit?: boolean;
-  readObjMtl?: (libraries: unknown) => Promise<string | undefined>;
-}) {
+}: ModelPreviewProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
   const [loadedModel, setLoadedModel] = useState(false);
@@ -65,10 +72,20 @@ export function ModelPreview({
     setObjPreview(undefined);
     setError("");
     setLoadedModel(false);
+    let frozenModel: THREE.Group | undefined;
+    if (frozenObj !== undefined) {
+      try {
+        frozenModel = parseFrozenObjPreview(frozenObj);
+      } catch (error) {
+        setError(String(error));
+        return;
+      }
+    }
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true });
     } catch {
+      if (frozenModel) disposeModelPreview(frozenModel);
       setError("当前设备无法创建 WebGL 预览，可将模型交给 Codex 处理。");
       return;
     }
@@ -224,7 +241,9 @@ export function ModelPreview({
     const failed = (e: unknown) => {
       if (!dead) setError(String(e));
     };
-    if (new URL(url).pathname.toLowerCase().endsWith(".obj")) {
+    if (frozenModel) {
+      loaded(frozenModel);
+    } else if (new URL(url).pathname.toLowerCase().endsWith(".obj")) {
       new OBJLoader().load(
         url,
         (group) => {
@@ -283,7 +302,7 @@ export function ModelPreview({
         context.getExtension("WEBGL_lose_context")?.loseContext();
       renderer.domElement.remove();
     };
-  }, [url, fit]);
+  }, [url, fit, frozenObj]);
 
   useEffect(() => {
     if (
@@ -331,9 +350,19 @@ export function ModelPreview({
           <ClipControls key={url + fit} playback={playback} />
         )}
       </div>
-      {error && <div className="error-box">模型预览失败：{error}</div>}
+      {error && (
+        <div
+          className="error-box"
+          role={frozenObj === undefined ? undefined : "alert"}
+        >
+          模型预览失败：{error}
+        </div>
+      )}
       {!fit && (
-        <small className="muted">拖动旋转 · 滚轮缩放 · glTF / GLB / OBJ</small>
+        <small className="muted">
+          拖动旋转 · 滚轮缩放 ·{" "}
+          {frozenObj === undefined ? "glTF / GLB / OBJ" : "冻结 OBJ"}
+        </small>
       )}
     </>
   );

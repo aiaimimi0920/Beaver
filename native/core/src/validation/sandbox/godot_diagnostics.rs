@@ -27,6 +27,16 @@ pub(super) fn failure_detail(code: i32, text: &str) -> Option<String> {
                 .find(|(_, line)| line.starts_with("ERROR:") || line.starts_with("USER ERROR:"))
         })
     {
+        let embedded_frame = if headline.starts_with("SHADER ERROR:") {
+            Some("at: (null) (")
+        } else if headline
+            .strip_prefix("SCRIPT ERROR:")
+            .is_some_and(|tail| log_line(tail).starts_with("Parse Error:"))
+        {
+            Some("at: GDScript::reload (")
+        } else {
+            None
+        };
         let location = source_location(headline).or_else(|| {
             lines
                 .skip(index + 1)
@@ -34,11 +44,7 @@ pub(super) fn failure_detail(code: i32, text: &str) -> Option<String> {
                 .take_while(|line| is_stack_entry(line))
                 .find_map(|line| {
                     source_location(line).or_else(|| {
-                        if headline.starts_with("SHADER ERROR:") {
-                            embedded_shader_location(line)
-                        } else {
-                            None
-                        }
+                        embedded_frame.and_then(|frame| embedded_scene_location(line, frame))
                     })
                 })
         });
@@ -107,11 +113,10 @@ fn source_location(line: &str) -> Option<&str> {
     Some(&line[prefix.len() + 1..])
 }
 
-fn embedded_shader_location(line: &str) -> Option<&str> {
-    // Godot's shader compiler reports an embedded resource and a line within
-    // the shader text, not a line in the parent scene file.
-    const FRAME: &str = "at: (null) (";
-    let location = line.strip_prefix(FRAME)?.strip_suffix(')')?;
+fn embedded_scene_location<'a>(line: &'a str, frame: &str) -> Option<&'a str> {
+    // Godot's compiler reports a line inside the embedded resource, not a
+    // line in the parent scene file. This is a display location, not a source resolver.
+    let location = line.strip_prefix(frame)?.strip_suffix(')')?;
     let (resource, number) = location.strip_prefix("res://")?.rsplit_once(':')?;
     let (path, subresource) = resource.split_once("::")?;
     if resource.len() > PATH_BYTES
@@ -228,6 +233,64 @@ mod tests {
         assert_eq!(
             failure_detail(0, script).as_deref(),
             Some("SCRIPT ERROR: Not a shader")
+        );
+    }
+
+    #[test]
+    fn embedded_gdscript_parse_detail_names_exact_authored_scene_and_symbol() {
+        let headline = "SCRIPT ERROR: Parse Error: Expected expression for variable initial value after \"=\".";
+        let frame =
+            "at: GDScript::reload (res://scenes/Panel (UI & Source).tscn::GDScript_AuthorPanel:3)";
+        assert_eq!(
+            failure_detail(0, &format!("{headline}\n    {frame}\n")).as_deref(),
+            Some(concat!(
+                "SCRIPT ERROR: Parse Error: Expected expression for variable initial value after \"=\".",
+                " (res://scenes/Panel (UI & Source).tscn::GDScript_AuthorPanel:3)"
+            ))
+        );
+        let colored = headline.replacen("SCRIPT ERROR:", "\x1b[1;31mSCRIPT ERROR:\x1b[0m", 1);
+        assert_eq!(
+            failure_detail(0, &format!("{colored}\n    {frame}\n")).as_deref(),
+            Some(concat!(
+                "SCRIPT ERROR: Parse Error: Expected expression for variable initial value after \"=\".",
+                " (res://scenes/Panel (UI & Source).tscn::GDScript_AuthorPanel:3)"
+            ))
+        );
+        assert_eq!(
+            failure_detail(
+                1,
+                &format!("{headline}\n    at: GDScript::reload (res://main.gd:3)")
+            )
+            .unwrap(),
+            format!("{headline} (res://main.gd:3)")
+        );
+    }
+
+    #[test]
+    fn embedded_gdscript_parse_detail_requires_genuine_reload_and_safe_location() {
+        let headline = "SCRIPT ERROR: Parse Error: Unexpected newline";
+        let location = "res://a/scene.tscn::GDScript_Example:2";
+        for frame in [
+            format!("at: _ready ({location})"),
+            format!("at: (null) ({location})"),
+            "at: GDScript::reload (modules/gdscript/gdscript.cpp:2921)".into(),
+            "at: GDScript::reload (res://../scene.tscn::GDScript_Example:2)".into(),
+            "at: GDScript::reload (res://a/scene.tscn::GDScript_Example:0)".into(),
+            "at: GDScript::reload (res://a/scene.tscn::GDScript_Example:+2)".into(),
+            "at: GDScript::reload (res://a/scene.tres::GDScript_Example:2)".into(),
+            "at: GDScript::reload (res://a/scene.tscn::GDScript_Sub::Test:2)".into(),
+            format!("arbitrary output\nat: GDScript::reload ({location})"),
+        ] {
+            assert_eq!(
+                failure_detail(0, &format!("{headline}\n{frame}")).as_deref(),
+                Some(headline),
+                "{frame:?}"
+            );
+        }
+        let runtime = "SCRIPT ERROR: Invalid call";
+        assert_eq!(
+            failure_detail(0, &format!("{runtime}\nat: GDScript::reload ({location})")).as_deref(),
+            Some(runtime)
         );
     }
 }

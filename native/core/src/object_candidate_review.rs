@@ -81,23 +81,45 @@ fn read(connection: &Connection, request: &Request) -> Result<Source> {
             .all(|fine| fine.status == "accepted"),
         "OBJECT_STAGE_ORDER_MISMATCH"
     );
-    let mut statement =
-        connection.prepare("SELECT value FROM entities WHERE kind='object' ORDER BY id")?;
-    let json = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let objects = json
-        .iter()
-        .map(|text| serde_json::from_str::<ObjectRecord>(text))
-        .collect::<serde_json::Result<Vec<_>>>()?
-        .into_iter()
-        .filter(|object| object.project_id == request.project_id)
-        .collect();
+    let objects = read_catalog(connection, &request.project_id)?;
     Ok(Source {
         records,
         fines,
         objects,
     })
+}
+
+fn read_catalog(connection: &Connection, project: &str) -> Result<Vec<ObjectRecord>> {
+    let mut statement =
+        connection.prepare("SELECT value FROM entities WHERE kind='object' ORDER BY id")?;
+    let mut rows = statement.query([])?;
+    let mut objects = Vec::new();
+    let mut first_json_error = None;
+    while let Some(row) = rows.next()? {
+        let owned;
+        let text = match row.get_ref(0)?.as_str() {
+            Ok(text) => text,
+            // Preserve the original SQLite column type and UTF-8 error.
+            Err(_) => {
+                owned = row.get::<_, String>(0)?;
+                &owned
+            }
+        };
+        // The original query converted every row before decoding JSON, so
+        // even a later SQL error must take precedence over this JSON error.
+        if first_json_error.is_some() {
+            continue;
+        }
+        match serde_json::from_str::<ObjectRecord>(text) {
+            Ok(object) if object.project_id == project => objects.push(object),
+            Ok(_) => {}
+            Err(error) => first_json_error = Some(error),
+        }
+    }
+    if let Some(error) = first_json_error {
+        return Err(error.into());
+    }
+    Ok(objects)
 }
 
 fn checked(saved: Stored) -> Result<Report> {
@@ -313,3 +335,7 @@ pub(crate) fn visit_for_review(
 #[cfg(test)]
 #[path = "object_candidate_history_tests.rs"]
 mod history_tests;
+
+#[cfg(test)]
+#[path = "object_candidate_review_catalog_tests.rs"]
+mod catalog_tests;

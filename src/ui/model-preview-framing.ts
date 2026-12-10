@@ -1,5 +1,6 @@
 import {
   Box3,
+  BufferAttribute,
   Mesh,
   MeshStandardMaterial,
   Vector3,
@@ -68,7 +69,48 @@ function zeroMaskMaterial(material: Material) {
   );
 }
 
-/** Exclude only complete, constant-zero MASK leaves during static glTF framing. */
+const MAX_BASE_FRAMING_VERTICES = 200_000;
+
+/** Three's glTF box spans all morph targets even when none contribute. */
+function scanUndeformedBox(object: Object3D, remaining: number) {
+  if (
+    !(object instanceof Mesh) ||
+    object.constructor !== Mesh ||
+    object.children.length
+  )
+    return null;
+  const geometry = object.geometry;
+  const morphs = geometry.morphAttributes.position;
+  const weights = object.morphTargetInfluences;
+  if (
+    !geometry.morphTargetsRelative ||
+    !morphs?.length ||
+    !weights ||
+    weights.length !== morphs.length
+  )
+    return null;
+  // Indexed access rejects unknown/sparse values as well as active weights.
+  for (let i = 0; i < weights.length; i++) if (weights[i] !== 0) return null;
+  const positions = geometry.getAttribute("position");
+  if (
+    !(positions instanceof BufferAttribute) ||
+    !(positions.array instanceof Float32Array) ||
+    positions.normalized ||
+    positions.itemSize !== 3 ||
+    !Number.isSafeInteger(positions.count) ||
+    positions.count < 1 ||
+    positions.count > remaining
+  )
+    return null;
+  const bounds = new Box3()
+    .setFromBufferAttribute(positions)
+    .applyMatrix4(object.matrixWorld);
+  const valid =
+    !bounds.isEmpty() && [...bounds.min, ...bounds.max].every(Number.isFinite);
+  return { bounds: valid ? bounds : null, count: positions.count };
+}
+
+/** Use visible base bounds only for known static glTF poses. */
 export function modelPreviewGltfBounds(
   object: Object3D,
   sourceMaterials: unknown,
@@ -76,35 +118,49 @@ export function modelPreviewGltfBounds(
   const all = new Box3().setFromObject(object);
   if (
     !Array.isArray(sourceMaterials) ||
-    !sourceMaterials.some(
-      (material) =>
-        material?.alphaMode === "MASK" &&
-        material.pbrMetallicRoughness?.baseColorFactor?.[3] === 0,
-    ) ||
     all.isEmpty() ||
     ![...all.min, ...all.max].every(Number.isFinite)
   )
     return all;
 
-  // Top-level leaves can be left out without changing how Three derives
-  // animation, mixed surfaces or parented children's world bounds.
+  // Leave nested and animated geometry on Three's normal bounding behavior.
   if ("geometry" in object) return all;
-  const retained = object.children.filter((node) => {
-    if (
-      !(node instanceof Mesh) ||
-      node.constructor !== Mesh ||
-      node.children.length !== 0
-    )
-      return true;
-    const materials = Array.isArray(node.material)
-      ? node.material
-      : [node.material];
-    return materials.length === 0 || !materials.every(zeroMaskMaterial);
-  });
-  if (!retained.length || retained.length === object.children.length)
-    return all;
+  const hasKnownZeroMask = sourceMaterials.some(
+    (material) =>
+      material?.alphaMode === "MASK" &&
+      material.pbrMetallicRoughness?.baseColorFactor?.[3] === 0,
+  );
+  const retained = hasKnownZeroMask
+    ? object.children.filter((node) => {
+        if (
+          !(node instanceof Mesh) ||
+          node.constructor !== Mesh ||
+          node.children.length !== 0
+        )
+          return true;
+        const materials = Array.isArray(node.material)
+          ? node.material
+          : [node.material];
+        return materials.length === 0 || !materials.every(zeroMaskMaterial);
+      })
+    : object.children;
+  if (!retained.length) return all;
+
+  let changes: Map<Object3D, Box3> | undefined;
+  let remaining = MAX_BASE_FRAMING_VERTICES;
+  for (const node of retained) {
+    const scan = scanUndeformedBox(node, remaining);
+    if (!scan) continue;
+    remaining -= scan.count;
+    if (scan.bounds) (changes ??= new Map()).set(node, scan.bounds);
+  }
+  if (!changes && retained.length === object.children.length) return all;
 
   const visible = new Box3();
-  for (const node of retained) visible.expandByObject(node);
+  for (const node of retained) {
+    const base = changes?.get(node);
+    if (base) visible.union(base);
+    else visible.expandByObject(node);
+  }
   return visible.isEmpty() ? all : visible;
 }

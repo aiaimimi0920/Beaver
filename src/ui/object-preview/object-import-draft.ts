@@ -48,42 +48,103 @@ export function loadImportDraft(
   }
 }
 
-export function saveImportDraft(
-  target: string | undefined,
-  storage: DraftStorage,
+function importDraftFields(
   state: Readonly<ObjectImportState>,
   groupName: string,
+): ImportDraft {
+  const {
+    sourceMode,
+    path,
+    sourceProjectId,
+    selectedPaths,
+    fileGroups,
+    objectId,
+    versionId,
+  } = state;
+  return {
+    sourceMode,
+    path,
+    sourceProjectId,
+    selectedPaths,
+    fileGroups,
+    objectId,
+    versionId,
+    groupName,
+  };
+}
+
+function writeImportDraft(
+  target: string | undefined,
+  storage: DraftStorage,
+  fields: ImportDraft,
 ) {
   if (!target) return "";
   try {
-    const {
-      sourceMode,
-      path,
-      sourceProjectId,
-      selectedPaths,
-      fileGroups,
-      objectId,
-      versionId,
-    } = state;
     const value = schema.parse({
       schemaVersion: 1,
       targetProjectId: target,
-      fields: {
-        sourceMode,
-        path,
-        sourceProjectId,
-        selectedPaths,
-        fileGroups,
-        objectId,
-        versionId,
-        groupName,
-      },
+      fields,
     });
     storage.setItem(key(target), JSON.stringify(value));
     return "";
   } catch {
     return "无法保存本地导入草稿；关闭窗口可能丢失未保存输入。";
   }
+}
+
+export function saveImportDraft(
+  target: string | undefined,
+  storage: DraftStorage,
+  state: Readonly<ObjectImportState>,
+  groupName: string,
+) {
+  return writeImportDraft(target, storage, importDraftFields(state, groupName));
+}
+
+function samePaths(a: readonly string[], b: readonly string[]): boolean {
+  return a === b || (a.length === b.length && a.every((v, i) => v === b[i]));
+}
+
+function sameImportFields(a: ImportDraft, b: ImportDraft): boolean {
+  return (
+    a.sourceMode === b.sourceMode &&
+    a.path === b.path &&
+    a.sourceProjectId === b.sourceProjectId &&
+    a.objectId === b.objectId &&
+    a.versionId === b.versionId &&
+    a.groupName === b.groupName &&
+    samePaths(a.selectedPaths, b.selectedPaths) &&
+    (a.fileGroups === b.fileGroups ||
+      (a.fileGroups.length === b.fileGroups.length &&
+        a.fileGroups.every((group, i) => {
+          const other = b.fileGroups[i]!;
+          return (
+            group.id === other.id &&
+            group.name === other.name &&
+            samePaths(group.paths, other.paths)
+          );
+        })))
+  );
+}
+
+export function createImportDraftWriter(
+  target: string | undefined,
+  storage: DraftStorage,
+  persisted?: ImportDraft,
+) {
+  // Session arrays and paths are immutable. Only repeat a synchronous storage
+  // write when draft content actually changed or a prior write failed.
+  let last = persisted;
+  return (state: Readonly<ObjectImportState>, groupName: string) => {
+    const fields = importDraftFields(state, groupName);
+    if (last && sameImportFields(last, fields)) {
+      last = fields;
+      return "";
+    }
+    const error = writeImportDraft(target, storage, fields);
+    last = error ? undefined : fields;
+    return error;
+  };
 }
 
 // Access may itself throw when WebView storage is disabled.

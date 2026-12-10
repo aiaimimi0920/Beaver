@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  Bone,
   Box3,
   BoxGeometry,
+  BufferGeometry,
+  Float32BufferAttribute,
   Group,
+  InstancedMesh,
   Mesh,
   MeshStandardMaterial,
   PerspectiveCamera,
+  Skeleton,
+  SkinnedMesh,
   Texture,
+  Uint16BufferAttribute,
   Vector3,
 } from "three";
 import {
@@ -177,4 +184,153 @@ test("unknown, partial, mixed or hierarchical materials keep the exact prior GLT
       new Box3().setFromObject(root),
     );
   }
+});
+
+function morphPreviewMesh(count = 4) {
+  const positions = new Float32Array(count * 3);
+  const offsets = new Float32Array(positions.length);
+  for (let i = 0; i < count; i++) {
+    positions.set([i % 2, i % 3, i % 4], i * 3);
+    offsets.set([120, 18, -14], i * 3);
+  }
+  const geometry = new BufferGeometry();
+  const position = new Float32BufferAttribute(positions, 3);
+  geometry.setAttribute("position", position);
+  geometry.morphAttributes.position = [new Float32BufferAttribute(offsets, 3)];
+  geometry.morphTargetsRelative = true;
+  geometry.computeBoundingBox();
+  const material = new MeshStandardMaterial();
+  const mesh = new Mesh(geometry, material);
+  const clean = new Mesh(
+    new BufferGeometry().setAttribute("position", position),
+    material,
+  );
+  return { mesh, clean, geometry, material };
+}
+
+test("zero-weight relative positions match the ordinary GLTF pose under signed scale and rotation", () => {
+  const { mesh, clean, geometry, material } = morphPreviewMesh();
+  const parent = new Group();
+  parent.rotation.x = 0.4;
+  parent.position.set(-6, 4, 1);
+  parent.scale.set(1, -1.5, 0.6);
+  mesh.position.set(4, 2, -3);
+  mesh.rotation.y = 0.81;
+  mesh.scale.set(-1.5, 0.7, 1.4);
+  parent.add(mesh);
+  const control = new Group();
+  control.position.copy(parent.position);
+  control.rotation.copy(parent.rotation);
+  control.scale.copy(parent.scale);
+  clean.position.copy(mesh.position);
+  clean.rotation.copy(mesh.rotation);
+  clean.scale.copy(mesh.scale);
+  control.add(clean);
+  const withoutMorph = new Box3().setFromObject(control);
+  const original = new Box3().setFromObject(parent);
+  const storedBox = geometry.boundingBox!.clone();
+  const positions = Array.from(geometry.getAttribute("position").array);
+  assert(original.getSize(new Vector3()).length() > 100);
+  assert.deepEqual(modelPreviewGltfBounds(parent, []), withoutMorph);
+  assert.deepEqual(new Box3().setFromObject(parent), original);
+  assert.deepEqual(geometry.boundingBox, storedBox);
+  assert.deepEqual(
+    Array.from(geometry.getAttribute("position").array),
+    positions,
+  );
+  assert.deepEqual(mesh.morphTargetInfluences, [0]);
+  assert.equal(mesh.material, material);
+});
+
+test("active, absolute, unknown, nested and instanced morphs retain prior GLTF bounds", () => {
+  for (const weight of [0.25, -0.25, NaN, undefined]) {
+    const { mesh } = morphPreviewMesh();
+    if (weight === undefined) delete mesh.morphTargetInfluences![0];
+    else mesh.morphTargetInfluences![0] = weight;
+    const root = new Group().add(mesh);
+    assert.deepEqual(
+      modelPreviewGltfBounds(root, []),
+      new Box3().setFromObject(root),
+    );
+  }
+
+  const { mesh, geometry, material } = morphPreviewMesh();
+  const parent = new Group().add(mesh);
+  assert.deepEqual(
+    modelPreviewGltfBounds(parent, undefined),
+    new Box3().setFromObject(parent),
+  );
+  geometry.morphTargetsRelative = false;
+  assert.deepEqual(
+    modelPreviewGltfBounds(parent, []),
+    new Box3().setFromObject(parent),
+  );
+  geometry.morphTargetsRelative = true;
+  const nested = new Group().add(parent);
+  assert.deepEqual(
+    modelPreviewGltfBounds(nested, []),
+    new Box3().setFromObject(nested),
+  );
+  const instanced = new Group().add(new InstancedMesh(geometry, material, 1));
+  assert.deepEqual(
+    modelPreviewGltfBounds(instanced, []),
+    new Box3().setFromObject(instanced),
+  );
+});
+
+test("the base-position scan is bounded cumulatively and keeps unscanned geometry in view", () => {
+  const { mesh, clean } = morphPreviewMesh(100_001);
+  const other = morphPreviewMesh(99_999);
+  const control = new Group().add(clean, other.clean);
+  assert.deepEqual(
+    modelPreviewGltfBounds(new Group().add(mesh, other.mesh), []),
+    new Box3().setFromObject(control),
+  );
+  const oneOver = morphPreviewMesh(100_000);
+  const fallback = new Group().add(mesh, oneOver.mesh);
+  assert.deepEqual(
+    modelPreviewGltfBounds(fallback, []),
+    new Box3()
+      .setFromObject(clean)
+      .union(new Box3().setFromObject(oneOver.mesh)),
+  );
+  const singleHuge = new Group().add(morphPreviewMesh(200_001).mesh);
+  assert.deepEqual(
+    modelPreviewGltfBounds(singleHuge, []),
+    new Box3().setFromObject(singleHuge),
+  );
+});
+
+test("bone-deformed and unavailable position bounds do not get guessed", () => {
+  const { geometry, material, clean } = morphPreviewMesh();
+  geometry.setAttribute(
+    "skinIndex",
+    new Uint16BufferAttribute(new Uint16Array(16), 4),
+  );
+  const weights = new Float32Array(16);
+  for (let i = 0; i < weights.length; i += 4) weights[i] = 1;
+  geometry.setAttribute("skinWeight", new Float32BufferAttribute(weights, 4));
+  const bone = new Bone();
+  const skinned = new SkinnedMesh(geometry, material);
+  skinned.add(bone);
+  skinned.bind(new Skeleton([bone]));
+  bone.position.x = 90;
+  const root = new Group().add(skinned);
+  root.updateMatrixWorld(true);
+  const original = new Box3().setFromObject(root);
+  assert(original.min.x > new Box3().setFromObject(clean).max.x);
+  assert.deepEqual(modelPreviewGltfBounds(root, []), original);
+
+  const invalid = morphPreviewMesh(4);
+  // Preserve Three's cached finite bound if the raw pose cannot yield one.
+  invalid.geometry.getAttribute("position").setX(0, NaN);
+  const exactLimit = morphPreviewMesh(200_000);
+  const both = new Group().add(invalid.mesh, exactLimit.mesh);
+  const fallback = new Box3().setFromObject(both);
+  assert.deepEqual(modelPreviewGltfBounds(both, []), fallback);
+  const alone = new Group().add(exactLimit.mesh);
+  assert.deepEqual(
+    modelPreviewGltfBounds(alone, []),
+    new Box3().setFromObject(exactLimit.clean),
+  );
 });
