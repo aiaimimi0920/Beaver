@@ -19,7 +19,10 @@ pub fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 pub fn digest(value: &impl Serialize) -> Result<String> {
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
+    // Feed the original compact JSON directly to the hash, including large frames.
+    let mut hasher = Sha256::new();
+    serde_json::to_writer(&mut hasher, value)?;
+    Ok(format!("{:x}", hasher.finalize()))
 }
 pub fn get<T: DeserializeOwned>(store: &Store, kind: &str, id: &str) -> Result<T> {
     store.get(kind, id)?.context("Validation record not found")
@@ -251,3 +254,7 @@ pub use super::manifest::import_manifest;
 #[cfg(test)]
 #[path = "recovery_phase_tests.rs"]
 mod recovery_phase_tests;
+
+#[cfg(test)]
+#[path = "repository_digest_tests.rs"]
+mod digest_tests;

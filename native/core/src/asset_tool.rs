@@ -65,7 +65,10 @@ pub(crate) fn empty_feedback_poll(state: &State) -> Value {
 }
 
 pub fn text_result(value: Value) -> Value {
-    json!({"success":true,"contentItems":[{"type":"inputText","text":value.to_string()}]})
+    let mut reply = json!({"success":true,"contentItems":[{"type":"inputText"}]});
+    // The encoded text is already owned; do not serialize it into another String.
+    reply["contentItems"][0]["text"] = Value::String(value.to_string());
+    reply
 }
 
 pub fn error_result(message: &str) -> Value {
@@ -89,6 +92,57 @@ pub fn image_result(feedback: &Feedback, png: &[u8]) -> Value {
     result["contentItems"][0]["text"] = Value::String(text);
     result["contentItems"][1]["imageUrl"] = Value::String(url);
     result
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+    use crate::{asset_stages, asset_task::Stage, store::Store};
+    use anyhow::Result;
+
+    fn assert_exact(value: Value) -> Result<()> {
+        let expected =
+            json!({"success":true,"contentItems":[{"type":"inputText","text":value.to_string()}]});
+        let actual = text_result(value.clone());
+        assert_eq!(serde_json::to_vec(&actual)?, serde_json::to_vec(&expected)?);
+        assert_eq!(
+            serde_json::from_str::<Value>(actual["contentItems"][0]["text"].as_str().unwrap())?,
+            value
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn text_reply_moves_json_without_changing_wire_or_typed_state() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(temp.path())?;
+        let mut state = asset_task::enable(&store, &json!({"id":"asset","projectId":"project"}))?;
+        let evidence = "角色 🦝：保留\n当前材质的 \"引号\" 和 \\ 路径。".repeat(180);
+        let stages = (0..8)
+            .map(|index| Stage {
+                id: format!("stage-{index}"),
+                name: format!("冻结观察 {index}"),
+                status: "completed".into(),
+                dependencies: Vec::new(),
+                objects: vec!["face".into()],
+                evidence: evidence.clone(),
+                round: 1,
+            })
+            .collect();
+        asset_stages::update(&mut state, 0, stages)?;
+        asset_task::save(&store, &state)?;
+        assert_exact(projection(&asset_task::get(&store, "asset")?))?;
+        for value in [
+            Value::Null,
+            json!(false),
+            json!(u64::MAX),
+            json!({"multiline":"A\r\nB\u{0}\t\u{1}","path":"角色/空 名.glb","zero":-0.0}),
+            json!([null, 0, "", {}, [true]]),
+        ] {
+            assert_exact(value)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

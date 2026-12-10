@@ -3,6 +3,7 @@ import { Mesh, MeshPhongMaterial, SRGBColorSpace, type Object3D } from "three";
 type Diffuse = readonly [number, number, number];
 type Material = {
   diffuse?: Diffuse;
+  emissive?: Diffuse;
   usable: boolean;
   opacity?: number;
   opacityKey?: string;
@@ -51,9 +52,19 @@ function rgb(value: string): Diffuse | undefined {
   return [parsed[0]!, parsed[1]!, parsed[2]!];
 }
 
-function ordinaryOpacity(property: string, value: string) {
-  if (property === "Ke") return rgb(value)?.every((x) => x === 0) === true;
-  return harmless.has(property);
+function emits(color: Diffuse | undefined) {
+  return color?.some((channel) => channel !== 0) === true;
+}
+
+function readEmissive(material: Material, value: string) {
+  const emissive = rgb(value);
+  if (
+    !emissive ||
+    (material.emissive && (emits(material.emissive) || emits(emissive)))
+  )
+    return false;
+  material.emissive = emissive;
+  return true;
 }
 
 function readOpacity(material: Material, key: string, args: string) {
@@ -92,7 +103,9 @@ function diffusePalette(text: string): Map<string, Material> | undefined {
         if (!current.diffuse) current.usable = false;
       } else if (key === "d" || key === "Tr") {
         if (!readOpacity(current, key, args)) current.usable = false;
-      } else if (!ordinaryOpacity(key, args)) {
+      } else if (key === "Ke") {
+        if (!readEmissive(current, args)) current.usable = false;
+      } else if (!harmless.has(key)) {
         current.usable = false;
       }
     } else {
@@ -102,7 +115,7 @@ function diffusePalette(text: string): Map<string, Material> | undefined {
   return records;
 }
 
-/** Apply only a fully known, untextured diffuse palette to existing materials. */
+/** Apply only a fully known, untextured color palette to existing materials. */
 export function applyObjDiffuse(model: Object3D, text: string) {
   const palette = diffusePalette(text);
   if (!palette) return;
@@ -127,15 +140,18 @@ export function applyObjDiffuse(model: Object3D, text: string) {
     }
   });
   if (!complete || updates.size === 0) return;
-  const original = Array.from(updates.keys(), (material) => ({
+  const original = Array.from(updates, ([material, state]) => ({
     material,
     color: material.color.clone(),
+    emissive: emits(state.emissive) ? material.emissive.clone() : undefined,
     opacity: material.opacity,
     transparent: material.transparent,
     depthWrite: material.depthWrite,
   }));
   for (const [material, state] of updates) {
     material.color.setRGB(...state.diffuse, SRGBColorSpace);
+    if (state.emissive && emits(state.emissive))
+      material.emissive.setRGB(...state.emissive, SRGBColorSpace);
     if ((state.opacity ?? 1) < 1) {
       material.opacity = state.opacity!;
       material.transparent = true;
@@ -147,11 +163,13 @@ export function applyObjDiffuse(model: Object3D, text: string) {
     for (const {
       material,
       color,
+      emissive,
       opacity,
       transparent,
       depthWrite,
     } of original) {
       material.color.copy(color);
+      if (emissive) material.emissive.copy(emissive);
       if (
         material.opacity !== opacity ||
         material.transparent !== transparent ||

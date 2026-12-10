@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { decodeBase64Bytes } from "../shared/base64-bytes";
 import type { FrozenMediaContent } from "../shared/frozen-media";
 
@@ -71,10 +71,13 @@ function FrozenImage({
 export function FrozenMedia({
   content,
   name,
+  visible,
 }: {
   content: FrozenMediaContent;
   name: string;
+  visible?: boolean;
 }) {
+  const audio = useRef<HTMLAudioElement>(null);
   const [url, setUrl] = useState("");
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -86,6 +89,16 @@ export function FrozenMedia({
     setError(false);
     return () => URL.revokeObjectURL(source);
   }, [content]);
+  // A visited checkpoint stays mounted even after its disclosure closes.
+  useLayoutEffect(() => {
+    const player = audio.current;
+    if (!player || visible === undefined) return;
+    const pause = () => {
+      if (!player.paused) player.pause();
+    };
+    if (!visible) pause();
+    return pause;
+  }, [content.kind, error, url, visible]);
   return (
     <>
       <p>内容摘要已校验。</p>
@@ -103,10 +116,14 @@ export function FrozenMedia({
           />
         ) : (
           <audio
+            ref={audio}
             src={url}
             aria-label={name}
             controls
             preload="metadata"
+            onPlay={({ currentTarget }) => {
+              if (visible === false) currentTarget.pause();
+            }}
             onError={() => setError(true)}
           />
         ))

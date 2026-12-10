@@ -164,6 +164,87 @@ func has_no_pixels(frame: Image) -> bool:
 	return frame == null or frame.is_empty() or frame.is_invisible()
 
 
+func apply_authored_static_morphs(state: GLTFState, model: Node) -> void:
+	# Older importers may not expose the generated NodePath. Do not guess from author names.
+	if not ClassDB.class_has_method(&"GLTFNode", &"get_scene_node_path"):
+		return
+	var document := state.get_json()
+	var declared_nodes: Variant = document.get("nodes", [])
+	var animations: Variant = document.get("animations", [])
+	if not declared_nodes is Array or not animations is Array or not animations.is_empty():
+		return
+	var nodes := state.get_nodes()
+	var meshes := state.get_meshes()
+	if nodes.size() != declared_nodes.size() or nodes.size() > MAX_NODES:
+		return
+	var seen := {}
+	var pending := []
+	for index in nodes.size():
+		var imported := nodes[index]
+		var source_node: Variant = declared_nodes[index]
+		if imported == null or not source_node is Dictionary or imported.skin >= 0:
+			continue
+		var mesh_index := imported.mesh
+		if mesh_index < 0 or mesh_index >= meshes.size() or source_node.get("mesh", -1) != mesh_index:
+			continue
+		var gltf_mesh := meshes[mesh_index]
+		if gltf_mesh == null:
+			continue
+		var source_mesh := gltf_mesh.get_mesh()
+		if source_mesh == null:
+			continue
+		var count := source_mesh.get_blend_shape_count()
+		if count <= 0 or count > 128:
+			continue
+		var node_path: NodePath = imported.call(&"get_scene_node_path", state, false)
+		if not safe_morph_path(node_path):
+			continue
+		var instance := model.get_node_or_null(node_path) as MeshInstance3D
+		if instance == null or (instance != model and not model.is_ancestor_of(instance)):
+			continue
+		if instance.mesh != source_mesh.get_mesh() or instance.get_blend_shape_count() != count:
+			continue
+		var identity := instance.get_instance_id()
+		if seen.has(identity):
+			# Don't apply either declaration to an ambiguously addressed instance.
+			return
+		seen[identity] = true
+		var weights: Variant = source_node.get("weights") if source_node.has("weights") else gltf_mesh.get_blend_weights()
+		if bounded_morph_weights(weights, count):
+			pending.append([instance, weights])
+	for entry in pending:
+		var instance: MeshInstance3D = entry[0]
+		var weights: Variant = entry[1]
+		for shape in weights.size():
+			var weight := float(weights[shape])
+			if instance.get_blend_shape_value(shape) != weight:
+				instance.set_blend_shape_value(shape, weight)
+
+
+func safe_morph_path(path: NodePath) -> bool:
+	if path.is_empty() or path.is_absolute() or path.get_subname_count() != 0:
+		return false
+	if path == NodePath("."):
+		return true
+	for index in path.get_name_count():
+		if path.get_name(index) in [&"", &".", &".."]:
+			return false
+	return true
+
+
+func bounded_morph_weights(weights: Variant, count: int) -> bool:
+	if (not weights is Array and not weights is PackedFloat32Array) or weights.size() != count:
+		return false
+	var total := 0.0
+	for weight in weights:
+		if (not weight is int and not weight is float) or not is_finite(float(weight)) or float(weight) < 0.0:
+			return false
+		total += float(weight)
+	# The existing imported box encloses the base and individual morph targets.
+	# Convex poses stay in that envelope without a new bounds calculation.
+	return total <= 1.0
+
+
 func capture() -> void:
 	config = JSON.parse_string(FileAccess.get_file_as_string("res://preview.json"))
 	if DisplayServer.get_name() == "headless":
@@ -185,6 +266,7 @@ func capture() -> void:
 	view.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	root.add_child(view)
 	view.add_child(model)
+	apply_authored_static_morphs(state, model)
 	var summary := bounds_for(model)
 	if summary.has("error"):
 		receipt(summary.error)

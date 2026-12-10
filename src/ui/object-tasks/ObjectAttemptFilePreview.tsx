@@ -58,6 +58,7 @@ export function ObjectAttemptFilePreview({
           key={JSON.stringify(state.request)}
           content={content}
           name={state.request.path}
+          visible={visible}
         />
       )}
       {content?.kind === "binary" && (

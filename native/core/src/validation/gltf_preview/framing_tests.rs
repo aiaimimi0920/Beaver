@@ -290,3 +290,57 @@ fn single_primitive_gltf(mode: u8, positions: &[[f32; 3]]) -> Result<Vec<u8>> {
         "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0
     }))?)
 }
+
+#[test]
+#[ignore = "requires BEAVER_TEST_GODOT and an available graphical renderer"]
+fn gltf_static_preview_real_preserves_authored_static_morph_weights() -> Result<()> {
+    use fixture::MorphPose::*;
+    let engine = std::env::var("BEAVER_TEST_GODOT")?;
+    let capture = |pose| -> Result<image::RgbImage> {
+        let f = Fixture::new()?;
+        let asset = fixture::morph_glb(pose)?;
+        let hash = format!("{:x}", Sha256::digest(&asset));
+        let live = f.temp.path().join(MODEL);
+        fs::write(&live, asset)?;
+        let (mut run, target) = queue_version(&f, MODEL, &[MODEL])?;
+        fs::remove_file(live)?;
+        assert_eq!(target.sha256, hash);
+        assert_eq!(run.snapshot[MODEL], hash);
+        let snapshot_id = run.snapshot_id.clone();
+        runner::execute(
+            &f.runtime.files(),
+            Path::new(&engine),
+            None,
+            &mut run,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert_eq!(run.status, "completed", "{pose:?}: {:?}", run.error);
+        assert_eq!(run.runner_version, RUNNER);
+        assert_eq!(run.snapshot_id, snapshot_id);
+        let frame = run
+            .evidence
+            .first()
+            .context("Missing rendered model evidence")?;
+        assert_eq!(run.evidence.len(), 1);
+        assert_eq!(frame.state["sourceSha256"], hash);
+        assert_eq!(frame.state["cameraSource"], CAMERA);
+        let path = evidence::media_path(&f.runtime.files(), &run, &frame.id)?;
+        let image = image::open(path)?.to_rgb8();
+        let visible = foreground(&image);
+        assert!(visible.red > 100 && visible.min[0] > 8 && visible.max[0] + 8 < image.width());
+        Ok(image)
+    };
+    let baked = capture(Baked)?;
+    let rest = capture(Rest)?;
+    assert_ne!(baked.as_raw(), rest.as_raw());
+    for pose in [MeshDefault, NodeOverride] {
+        assert_eq!(capture(pose)?.as_raw(), baked.as_raw(), "{pose:?}");
+    }
+    for pose in [ExplicitRest, OutOfEnvelope] {
+        assert_eq!(capture(pose)?.as_raw(), rest.as_raw(), "{pose:?}");
+    }
+    assert_eq!(capture(Paired)?.as_raw(), capture(PairedBaked)?.as_raw());
+    println!("gltf_static_morph_pose_frozen_pixel_parity_ok");
+    Ok(())
+}

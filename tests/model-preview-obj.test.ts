@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BoxGeometry, Group, Mesh, MeshPhongMaterial } from "three";
+import {
+  BoxGeometry,
+  Color,
+  Group,
+  Mesh,
+  MeshPhongMaterial,
+  SRGBColorSpace,
+} from "three";
 import { applyObjDiffuse, listedObjMtl } from "../src/ui/model-preview-obj";
 
 const path = "assets/样机/prop.obj";
@@ -154,5 +161,71 @@ test("ambiguous or unsupported opacity leaves every previous material state inta
     assert.equal(ruby.opacity, 1);
     assert.equal(ruby.transparent, false);
     assert.equal(ruby.depthWrite, true);
+  }
+});
+
+test("ordinary OBJ emission restores the prior emissive and diffuse state without changing opacity", () => {
+  const value = model();
+  const [ruby, lagoon] = value.materials;
+  ruby!.emissive.set("#182133");
+  lagoon!.emissive.set("#093452");
+  const before = value.materials.map((material) => material.emissive.toArray());
+
+  const undo = applyObjDiffuse(
+    value.group,
+    palette.replace("Ke 0 0 0", "Ke .11 .73 .17"),
+  );
+  assert(undo);
+  assert.deepEqual(value.colors(), ["cc1f0f", "1fb8cc"]);
+  assert.deepEqual(ruby!.emissive.toArray(), before[0]);
+  assert.deepEqual(
+    lagoon!.emissive.toArray(),
+    new Color().setRGB(0.11, 0.73, 0.17, SRGBColorSpace).toArray(),
+  );
+  assert.equal(lagoon!.opacity, 1);
+  assert.equal(lagoon!.transparent, false);
+  assert.equal(lagoon!.depthWrite, true);
+
+  undo();
+  assert.deepEqual(value.colors(), original);
+  assert.deepEqual(
+    value.materials.map((material) => material.emissive.toArray()),
+    before,
+  );
+});
+
+test("black emission stays compatible but ambiguous or unsupported emission keeps the whole palette unchanged", () => {
+  const legacy = model();
+  legacy.materials[1]!.emissive.set("#093452");
+  const prior = legacy.materials[1]!.emissive.toArray();
+  const undo = applyObjDiffuse(
+    legacy.group,
+    palette.replace("Ke 0 0 0", "Ke 0 0 0\nKe -0 0.0 0"),
+  );
+  assert(undo);
+  assert.deepEqual(legacy.colors(), ["cc1f0f", "1fb8cc"]);
+  assert.deepEqual(legacy.materials[1]!.emissive.toArray(), prior);
+  undo();
+
+  for (const declaration of [
+    "Ke .11 .73 .17\nKe 0 0 0",
+    "Ke 0 0 0\nKe .11 .73 .17",
+    "Ke .11 .73 .17\nKe .11 .73 .17",
+    "Ke .11 .73 .17\nmap_Ke not-authorized.png",
+    "Ke -.11 .73 .17",
+    "Ke .11 1.73 .17",
+    "Ke .11 Infinity .17",
+    "Ke .11 .73",
+    "Ke .11 .73 .17 0",
+    "Ke spectral unlisted.rfl",
+  ]) {
+    const value = model();
+    value.materials[1]!.emissive.set("#093452");
+    assert.equal(
+      applyObjDiffuse(value.group, palette.replace("Ke 0 0 0", declaration)),
+      undefined,
+    );
+    assert.deepEqual(value.colors(), original);
+    assert.deepEqual(value.materials[1]!.emissive.toArray(), prior);
   }
 });

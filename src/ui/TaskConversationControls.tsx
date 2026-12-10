@@ -1,8 +1,18 @@
-import type { Dispatch, SetStateAction } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import type { Task } from "../shared/types";
 import { call, type Run } from "./api";
 import { Dialog } from "./components";
 import { SupplementWithdrawal } from "./SupplementWithdrawal";
+import {
+  matchesTaskRollback,
+  prepareTaskRollback,
+} from "./task-rollback-intent";
 
 export function TaskConversationTabs({
   task,
@@ -123,6 +133,8 @@ export function TaskConversationFiles({
   setFilePage: (page: number) => void;
   setRollback: (value: boolean) => void;
 }) {
+  const currentPaths = new Set(task.changes.map((change) => change.path));
+  const missingKeep = keep.filter((path) => !currentPaths.has(path));
   return (
     <div className="conversation-files">
       {task.changes
@@ -152,6 +164,20 @@ export function TaskConversationFiles({
             </small>
           </label>
         ))}
+      {missingKeep.length > 0 && (
+        <p role="status">
+          有 {missingKeep.length}{" "}
+          个已选保留文件不再属于当前变更。核对后请更新保留选择。
+          <button
+            type="button"
+            onClick={() =>
+              setKeep((old) => old.filter((path) => currentPaths.has(path)))
+            }
+          >
+            移除失效的保留选择
+          </button>
+        </p>
+      )}
       <footer className="page-controls">
         <button
           disabled={!currentFilePage}
@@ -189,22 +215,65 @@ export function TaskRollbackDialog({
   run: Run;
   close: () => void;
 }) {
+  const [intent] = useState(() => prepareTaskRollback(task, keep));
+  const matches = !!intent && matchesTaskRollback(intent, task, keep);
+  const [expired, setExpired] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [attempted, setAttempted] = useState(false);
+  const pending = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!matches) setExpired(true);
+  }, [matches]);
+  const submit = () => {
+    if (!intent || !matches || expired || pending.current) return;
+    pending.current = true;
+    setSubmitting(true);
+    setAttempted(true);
+    void run(async () => {
+      await call("task.rollback", { id: intent.taskId, keep: intent.keep });
+      if (mounted.current) close();
+    }).finally(() => {
+      pending.current = false;
+      if (mounted.current) setSubmitting(false);
+    });
+  };
   return (
     <Dialog title="标准回退" close={close}>
       <p>
-        撤销此任务的修改，保留勾选的 {keep.length}{" "}
-        个文件。遇到后续修改冲突时停止，不强行覆盖。
+        撤销本次核对的 {intent?.changes.size ?? 0} 个文件中的修改，保留勾选的
+        {intent?.keep.length ?? 0} 个文件。遇到后续修改冲突时停止，不强行覆盖。
       </p>
+      {!!intent?.keep.length && (
+        <details>
+          <summary>核对本次保留的文件</summary>
+          <ul aria-label="回退时保留的文件">
+            {intent.keep.map((path) => (
+              <li key={path}>{path}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {(!matches || expired) && (
+        <p role="alert">
+          {attempted
+            ? "当前任务或文件范围已变化。请先核对已发出请求的结果，不要使用旧确认。"
+            : "当前任务或文件范围已变化，未发送回退。请关闭后重新检查文件变更和保留选择。"}
+        </p>
+      )}
+      {submitting && <p role="status">正在回退；关闭窗口后请求仍可能完成。</p>}
       <footer>
         <button onClick={close}>取消</button>
         <button
           className="danger"
-          onClick={() =>
-            void run(async () => {
-              await call("task.rollback", { id: task.id, keep });
-              close();
-            })
-          }
+          disabled={!matches || expired || submitting}
+          onClick={submit}
         >
           确认回退
         </button>

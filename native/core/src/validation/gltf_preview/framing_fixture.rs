@@ -94,3 +94,105 @@ pub(super) fn glb(parts: &[Part]) -> Result<Vec<u8>> {
     glb.extend(payload);
     Ok(glb)
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum MorphPose {
+    Baked,
+    MeshDefault,
+    NodeOverride,
+    Rest,
+    ExplicitRest,
+    Paired,
+    PairedBaked,
+    OutOfEnvelope,
+}
+
+pub(super) fn morph_glb(pose: MorphPose) -> Result<Vec<u8>> {
+    use MorphPose::*;
+    let baked = matches!(pose, Baked | PairedBaked);
+    let paired = matches!(pose, Paired | PairedBaked);
+    let mesh_default = match pose {
+        MeshDefault | ExplicitRest | Paired => 1.0,
+        OutOfEnvelope => 2.0,
+        _ => 0.0,
+    };
+    let mut bytes = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut coordinates = |positions: [[f32; 3]; 3]| {
+        let offset = bytes.len();
+        bytes.extend(
+            positions
+                .iter()
+                .flatten()
+                .flat_map(|value| value.to_le_bytes()),
+        );
+        views.push(json!({"buffer":0,"byteOffset":offset,"byteLength":36,"target":34962}));
+        let min: Vec<_> = (0..3)
+            .map(|axis| positions.iter().map(|p| p[axis]).reduce(f32::min).unwrap())
+            .collect();
+        let max: Vec<_> = (0..3)
+            .map(|axis| positions.iter().map(|p| p[axis]).reduce(f32::max).unwrap())
+            .collect();
+        accessors.push(json!({
+            "bufferView":views.len()-1,"componentType":5126,"count":3,"type":"VEC3",
+            "min":min,"max":max
+        }));
+        accessors.len() - 1
+    };
+    let anchor = coordinates([[-1.6, -0.32, 0.0], [-0.7, -0.32, 0.0], [-1.15, 0.29, 0.0]]);
+    let rest = [[0.1, -0.45, 0.0], [1.1, -0.45, 0.0], [0.58, 0.55, 0.0]];
+    let red = coordinates(if baked {
+        rest.map(|[x, y, z]| [x + 3.0, y, z])
+    } else {
+        rest
+    });
+    let mut meshes = vec![json!({"primitives":[{"attributes":{"POSITION":anchor},"material":0}]})];
+    let mut target = json!({"primitives":[{"attributes":{"POSITION":red},"material":1}]});
+    if !baked {
+        let deltas = coordinates([[3.0, 0.0, 0.0]; 3]);
+        target["primitives"][0]["targets"] = json!([{"POSITION":deltas}]);
+        target["weights"] = json!([mesh_default]);
+    }
+    meshes.push(target);
+    let mut target_node = json!({"name":"Deformation","mesh":1});
+    if matches!(pose, NodeOverride | ExplicitRest) {
+        target_node["weights"] = json!([if matches!(pose, NodeOverride) {
+            1.0
+        } else {
+            0.0
+        }]);
+    }
+    let mut nodes = vec![json!({"name":"Anchor","mesh":0}), target_node];
+    if paired {
+        let mut rest_node = json!({"name":"Deformation","mesh":1,"translation":[-2.3,0.54,0.1]});
+        if baked {
+            let ordinary = coordinates(rest);
+            rest_node["mesh"] = json!(2);
+            meshes.push(json!({"primitives":[{"attributes":{"POSITION":ordinary},"material":1}]}));
+        } else {
+            rest_node["weights"] = json!([0.0]);
+        }
+        nodes.push(rest_node);
+    }
+    let materials: Vec<_> = [[0.02,1.0,0.05,1.0], [1.0,0.02,0.03,1.0]]
+        .into_iter().map(|color| json!({
+            "doubleSided":true,"pbrMetallicRoughness":{"baseColorFactor":color,"metallicFactor":0}
+        })).collect();
+    let mut document = serde_json::to_vec(&json!({
+        "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":(0..nodes.len()).collect::<Vec<_>>() }],
+        "buffers":[{"byteLength":bytes.len()}],"bufferViews":views,"accessors":accessors,
+        "nodes":nodes,"meshes":meshes,"materials":materials
+    }))?;
+    document.resize((document.len() + 3) & !3, b' ');
+    let mut glb = b"glTF".to_vec();
+    glb.extend(2u32.to_le_bytes());
+    glb.extend(((28 + document.len() + bytes.len()) as u32).to_le_bytes());
+    glb.extend((document.len() as u32).to_le_bytes());
+    glb.extend(b"JSON");
+    glb.extend(document);
+    glb.extend((bytes.len() as u32).to_le_bytes());
+    glb.extend(b"BIN\0");
+    glb.extend(bytes);
+    Ok(glb)
+}
