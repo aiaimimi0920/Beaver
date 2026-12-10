@@ -18,6 +18,7 @@ mod game_runtime;
 mod game_storage;
 mod instance;
 mod migration_runtime;
+mod naccount;
 mod object_attempt_runtime;
 mod object_task_catalog;
 mod object_task_planning_runtime;

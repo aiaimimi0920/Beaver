@@ -1,11 +1,13 @@
 import type { Project, Task, Settings, Feature } from "../shared/types";
 import type { WindowCommand, WindowState } from "../shared/window";
+import type { NAccountAction, NAccountStatus } from "./naccount-types";
 declare global {
   interface Window {
     beaver: {
       windowControl(command: WindowCommand): Promise<WindowState>;
       onWindowState(listener: (state: WindowState) => void): () => void;
       call(method: string, input?: unknown): Promise<unknown>;
+      account?(action: NAccountAction): Promise<NAccountStatus>;
       subscribe(listener: () => void): () => void;
       onPlanningChange?(
         projectId: string,

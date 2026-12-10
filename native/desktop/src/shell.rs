@@ -71,6 +71,7 @@ pub(crate) fn run() {
             let mut store = Store::open(&root)?;
             project_runtime_lifecycle::recover(&mut store, &Files::new(root.clone()))?;
             let store = Arc::new(Mutex::new(store));
+            app.manage(crate::naccount::Account::new(store.clone()));
             let project_storage = Arc::new(
                 beaver_core::project_storage_router::ProjectStorageRouter::new(store.clone()),
             );
@@ -209,7 +210,11 @@ pub(crate) fn run() {
                 .build(app)?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![crate::beaver_call, beaver_window])
+        .invoke_handler(tauri::generate_handler![
+            crate::beaver_call,
+            beaver_window,
+            crate::naccount::beaver_account
+        ])
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                 api.prevent_close();

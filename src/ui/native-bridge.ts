@@ -1,4 +1,5 @@
 import type { WindowState } from "../shared/window";
+import type { NAccountStatus } from "./naccount-types";
 import { createNativeChangeFeed } from "./native-change-feed";
 import { nativeTitlebarCommand } from "./native-titlebar";
 
@@ -58,6 +59,8 @@ if (native && !window.beaver) {
   window.beaver = {
     call: (method, input) =>
       native.core.invoke("beaver_call", { method, input: input ?? null }),
+    account: (action) =>
+      native.core.invoke<NAccountStatus>("beaver_account", { action }),
     windowControl: (command) =>
       native.core.invoke<WindowState>("beaver_window", { command }),
     onWindowState: (listener) =>

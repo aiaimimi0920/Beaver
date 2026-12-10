@@ -1,0 +1,45 @@
+.naccount-label,
+.naccount-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.naccount-dialog {
+  width: min(440px, calc(100vw - 32px));
+  border: 1px solid var(--line, #48505c);
+  border-radius: 12px;
+  padding: 18px;
+  color: var(--text, #e6e9ef);
+  background: var(--panel, #171b22);
+}
+.naccount-dialog::backdrop {
+  background: rgb(0 0 0 / 48%);
+}
+.naccount-dialog p {
+  line-height: 1.65;
+  margin: 12px 0;
+}
+.naccount-header,
+.naccount-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.naccount-header h2 {
+  margin: 0;
+  font-size: 17px;
+}
+.naccount-actions {
+  justify-content: flex-end;
+}
+.naccount-action {
+  width: auto;
+  padding: 0 10px;
+}
+.naccount-name {
+  display: block;
+  margin-top: 12px;
+}

@@ -19,6 +19,8 @@ const paths = {
   layers: "M12 3l10 5-10 5L2 8z M2 12l10 5 10-5 M2 16l10 5 10-5",
   overview: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   sidebar: "M4 4h16v16H4z M9 4v16",
+  account:
+    "M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2 M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
   tasks: "M5 5h14v14H5z M8 9l2 2 5-5 M8 15h8",
   assets: "M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8h.01",
   features: "M12 3l9 5v9l-9 5-9-5V8z M3 8l9 5 9-5 M12 13v9",

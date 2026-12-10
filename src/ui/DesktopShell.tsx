@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Project } from "../shared/types";
 import type { WindowCommand } from "../shared/window";
 import { Icon } from "./Icon";
+import { NAccountRail } from "./NAccountRail";
+import "./naccount.css";
 import { useNotify } from "./Notifications";
 import { errorMessage } from "./notification-state";
 
@@ -193,6 +195,7 @@ export function DesktopShell({
             <span className="rail-label">创作环境</span>
           </button>
           {navigationItem("settings")}
+          <NAccountRail />
         </nav>
       </aside>
       <header className="topbar">
