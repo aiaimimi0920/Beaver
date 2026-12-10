@@ -15,7 +15,11 @@ import { ObjectToolbarControls } from "./ObjectToolbarControls";
 import { ObjectImportDialog } from "./ObjectImportDialog";
 import { ObjectGenerateDialog } from "./ObjectGenerateDialog";
 import type { ObjectType } from "./object-categories";
-import { ObjectCatalogGrid } from "./ObjectCatalogGrid";
+import {
+  catalogThumbnailLayout,
+  defaultCatalogThumbnailSize,
+  ObjectCatalogGrid,
+} from "./ObjectCatalogGrid";
 import { useObjectCatalog } from "./use-object-catalog";
 import { ObjectCatalogDetails } from "./ObjectCatalogDetails";
 import { ObjectCatalogLink } from "./object-catalog-link";
@@ -48,7 +52,9 @@ export function ObjectFrameworkWorkspace({
   const [filter, setFilter] = useState<ObjectType | "全部">("全部");
   const [search, setSearch] = useState("");
   const [tags, setTags] = useState<string[]>([]);
-  const [thumbnailSize, setThumbnailSize] = useState(240);
+  const [thumbnailSize, setThumbnailSize] = useState(
+    defaultCatalogThumbnailSize,
+  );
   const [notice, setNotice] = useState("");
   const [selectedObject, setSelectedObject] = useState<string>();
   const [selectedTask, setSelectedTask] = useState<string>();
@@ -233,6 +239,7 @@ export function ObjectFrameworkWorkspace({
                 <section
                   className="op-library-scroll"
                   aria-label="对象搜索结果"
+                  style={catalogThumbnailLayout(thumbnailSize)}
                   aria-busy={searching}
                   inert={searching}
                 >
@@ -241,7 +248,6 @@ export function ObjectFrameworkWorkspace({
                     filter={filter}
                     search={visibleCatalog.query}
                     tags={tags}
-                    thumbnailSize={thumbnailSize}
                     selected={activeObjectId}
                     select={selectCatalogCard}
                   />

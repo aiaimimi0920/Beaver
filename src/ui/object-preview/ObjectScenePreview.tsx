@@ -49,7 +49,10 @@ export function ObjectScenePreviewContent({
   const staticModel = kind === "static-model";
   const engine = blender ? "Blender" : "Godot";
   const [interactive, setInteractive] = useState(false);
-  const [savedRevision, setSavedRevision] = useState(0);
+  const [savedCapture, setSavedCapture] = useState<{
+    scope: string;
+    revision: number;
+  }>();
   const state = useSyncExternalStore(
     session.subscribe,
     session.getSnapshot,
@@ -78,6 +81,24 @@ export function ObjectScenePreviewContent({
   // Avoid displaying an earlier image while the model's current evidence is unreadable.
   const result = staticModel && state.error ? null : state.result;
   const run = result?.run;
+  const sceneScope =
+    run && JSON.stringify([run.projectId, run.id, run.snapshotId]);
+  const showCapture = () => {
+    const current = session.getSnapshot().result?.run;
+    if (
+      !run ||
+      !sceneScope ||
+      current?.status !== "completed" ||
+      current.projectId !== run.projectId ||
+      current.id !== run.id ||
+      current.snapshotId !== run.snapshotId
+    )
+      return;
+    setSavedCapture((previous) => ({
+      scope: sceneScope,
+      revision: previous?.scope === sceneScope ? previous.revision + 1 : 1,
+    }));
+  };
   const image = run?.evidence.find((item) => item.kind === "image");
   const visibleImage =
     (!staticModel || run?.status === "completed") && !result?.integrityError
@@ -156,13 +177,13 @@ export function ObjectScenePreviewContent({
         !result?.integrityError &&
         (interactive ? (
           <LiveScenePreview
-            key={"live:" + run.id}
+            key={"live:" + sceneScope}
             projectId={target.projectId}
             runId={run.id}
             snapshotId={run.snapshotId}
             engine={engine}
             visible={visible}
-            onSaved={() => setSavedRevision((value) => value + 1)}
+            onSaved={showCapture}
             onClose={() => setInteractive(false)}
           />
         ) : (
@@ -232,11 +253,16 @@ export function ObjectScenePreviewContent({
       )}
       {!staticModel && run?.status === "completed" && (
         <SavedPreviewFrames
-          key={"saved:" + run.id}
+          key={"saved:" + sceneScope}
           target={target}
           runId={run.id}
           snapshotId={run.snapshotId}
-          refresh={savedRevision}
+          visible={visible}
+          refresh={
+            savedCapture && savedCapture.scope === sceneScope
+              ? savedCapture.revision
+              : 0
+          }
         />
       )}
     </section>

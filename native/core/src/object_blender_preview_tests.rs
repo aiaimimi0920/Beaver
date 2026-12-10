@@ -127,6 +127,21 @@ if mode == "non-square-automatic":
         marker = bpy.data.materials.new(name)
         marker.diffuse_color = tint
         bpy.context.object.data.materials.append(marker)
+if mode in {"render-only-array", "render-viewport-array"}:
+    scene = bpy.context.scene
+    obj = bpy.context.object
+    parent = bpy.data.objects.new("Parent transform", None)
+    scene.collection.objects.link(parent)
+    parent.location = (6.4, -4.8, .2)
+    parent.rotation_euler = (.17, -.25, .32)
+    parent.scale = (1.4, .85, .62)
+    obj.parent = parent
+    obj.scale = (.8, 1.6, 1.05)
+    obj.rotation_euler = (.15, .3, -.1)
+    modifier = obj.modifiers.new("Render the seven cargo modules", "ARRAY")
+    modifier.count = 7
+    modifier.relative_offset_displace = (-1.5, .15, .33)
+    modifier.show_viewport = mode == "render-viewport-array"
 if mode in {"udim-complete", "udim-unselected"}:
     from pathlib import Path
     mesh = bpy.context.object
@@ -233,10 +248,13 @@ bpy.ops.wm.save_as_mainfile(filepath=destination)
 fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Result<()> {
     let engine = std::env::var("BEAVER_TEST_BLENDER").context("Set BEAVER_TEST_BLENDER")?;
     let mut ordinary_direct = None;
+    let mut render_array_control = None;
     for mode in [
         "camera",
         "automatic",
         "non-square-automatic",
+        "render-viewport-array",
+        "render-only-array",
         "direct-hidden-far",
         "only-hidden-direct",
         "only-excluded-direct",
@@ -343,6 +361,18 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
                 );
             }
         }
+        if matches!(mode, "render-viewport-array" | "render-only-array") {
+            // Only the viewport switch differs. The rendered arrangement is identical.
+            let observation = (
+                Sha256::digest(image.as_raw()),
+                run.evidence[0].state["cameraMatrix"].clone(),
+            );
+            if let Some(reference) = &render_array_control {
+                assert_eq!(&observation, reference);
+            } else {
+                render_array_control = Some(observation);
+            }
+        }
         if matches!(mode, "automatic" | "direct-hidden-far") {
             // Ignore Blender's render-time PNG text: the published pixels and
             // automatic framing must match the same scene without the outlier.
@@ -363,6 +393,8 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
                 | "direct-hidden-far"
                 | "plain-font"
                 | "non-square-automatic"
+                | "render-viewport-array"
+                | "render-only-array"
         ) {
             for (x, y, pixel) in image.enumerate_pixels() {
                 if x < 10 || y < 10 || x >= image.width() - 10 || y >= image.height() - 10 {

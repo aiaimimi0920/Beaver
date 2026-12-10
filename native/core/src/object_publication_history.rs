@@ -15,11 +15,13 @@ pub(super) fn list(db: &Connection, project: &str, task: &str) -> Result<Vec<Ope
         task_record.is_some_and(|record| record.id == task && record.project_id == project),
         "OBJECT_TASK_NOT_FOUND"
     );
-    let mut entries: Vec<_> = storage::all(db, project)?
-        .into_iter()
-        .filter(|saved| saved.operation.request.target.task_id == task)
-        .map(|s| s.operation)
-        .collect();
+    let mut entries = Vec::new();
+    // Validate all durable rows as before, but retain only the response payloads.
+    storage::visit_validated(db, project, |saved| {
+        if saved.operation.request.target.task_id == task {
+            entries.push(saved.operation);
+        }
+    })?;
     entries.sort_by(|a, b| a.request.request_id.cmp(&b.request.request_id));
     Ok(entries)
 }

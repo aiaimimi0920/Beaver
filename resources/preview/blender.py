@@ -29,7 +29,45 @@ def direct_render_membership(scene):
             for obj in collection.objects}
 
 
-def automatic_mesh_points(scene):
+def render_only_array_bounds(obj):
+    # The viewport's box omits this modifier, while the Workbench render
+    # includes it. An unmerged chain of pure translations has exact endpoints.
+    if len(obj.modifiers) != 1 or obj.animation_data is not None or obj.data.shape_keys is not None:
+        return None
+    modifier = obj.modifiers[0]
+    if (modifier.type != "ARRAY" or not modifier.show_render or modifier.show_viewport
+            or modifier.fit_type != "FIXED_COUNT" or not 2 <= modifier.count <= 128
+            or modifier.use_object_offset or modifier.use_merge_vertices
+            or modifier.start_cap is not None or modifier.end_cap is not None):
+        return None
+    if not len(obj.data.vertices):
+        return None
+    corners = obj.bound_box
+    low = Vector(tuple(min(p[i] for p in corners) for i in range(3)))
+    high = Vector(tuple(max(p[i] for p in corners) for i in range(3)))
+    offset = Vector((0, 0, 0))
+    if modifier.use_constant_offset:
+        offset += modifier.constant_offset_displace
+    if modifier.use_relative_offset:
+        size = high - low
+        offset += Vector(tuple(size[i] * modifier.relative_offset_displace[i] for i in range(3)))
+    end = Vector((0, 0, 0))
+    for _ in range(modifier.count - 1):
+        end += offset
+    if not any(end) or any(not math.isfinite(axis) for axis in end):
+        return None
+    for i in range(3):
+        low[i] += min(0, end[i])
+        high[i] += max(0, end[i])
+    # Match Blender's object-local combined box before applying world transform.
+    return [Vector((x, y, z)) for x in (low.x, high.x)
+            for y in (low.y, high.y) for z in (low.z, high.z)]
+
+
+def automatic_mesh_points(scene, render_only_arrays):
+    # Keep the old behavior when multiple view layers can contribute.
+    render_only_arrays = (render_only_arrays
+        and [layer for layer in scene.view_layers if layer.use] == [bpy.context.view_layer])
     visible = None
     checked_membership = False
     points = []
@@ -41,6 +79,13 @@ def automatic_mesh_points(scene):
             checked_membership = True
         # Multi-linked meshes remain visible if any rendered collection owns them.
         if visible is None or obj.as_pointer() in visible:
+            if render_only_arrays:
+                bounds = render_only_array_bounds(obj)
+                if bounds is not None:
+                    world = [obj.matrix_world @ corner for corner in bounds]
+                    if all(math.isfinite(axis) for corner in world for axis in corner):
+                        points.extend(world)
+                        continue
             points.extend(obj.matrix_world @ Vector(corner) for corner in obj.bound_box)
     if points:
         return points
@@ -159,7 +204,7 @@ def frozen_udim_tiles(path, root, numbers):
     return True
 
 
-def prepare(source, root, width, height):
+def prepare(source, root, width, height, *, render_only_arrays=False):
     root = Path(root).resolve()
     bpy.ops.wm.open_mainfile(filepath=source, load_ui=False, use_scripts=False)
     # A frozen preview must never silently render resources from a mutable workspace.
@@ -181,7 +226,7 @@ def prepare(source, root, width, height):
     camera_source = "frozen"
     center = None
     if scene.camera is None:
-        points = automatic_mesh_points(scene) or automatic_font_points(scene)
+        points = automatic_mesh_points(scene, render_only_arrays) or automatic_font_points(scene)
         if not points:
             raise RuntimeError("BLENDER_PREVIEW_NO_CAMERA_OR_MESH")
         low = Vector(tuple(min(p[i] for p in points) for i in range(3)))
@@ -225,7 +270,7 @@ def prepare(source, root, width, height):
 def render():
     source, root, output, width, height = sys.argv[sys.argv.index("--") + 1:]
     output = Path(output)
-    scene, camera_source, _ = prepare(source, root, width, height)
+    scene, camera_source, _ = prepare(source, root, width, height, render_only_arrays=True)
     scene.render.filepath = str(output / "blender.png")
     bpy.ops.render.render(write_still=True)
     state = {"complete": True, "renderer": "BLENDER_WORKBENCH",

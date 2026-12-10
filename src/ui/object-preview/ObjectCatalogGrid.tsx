@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { assetUrl } from "../api";
 import { Icon } from "../Icon";
 import type { ObjectType } from "./object-categories";
@@ -93,6 +93,12 @@ function ObjectThumbnail({
   );
 }
 
+export const defaultCatalogThumbnailSize = 240;
+
+export function catalogThumbnailLayout(size: number): CSSProperties {
+  return { "--op-catalog-thumbnail-size": size + "px" } as CSSProperties;
+}
+
 export function ObjectCatalogGrid({
   objects,
   selected,
@@ -107,9 +113,16 @@ export function ObjectCatalogGrid({
   filter: ObjectType | "全部";
   search: string;
   tags: string[];
-  thumbnailSize: number;
+  thumbnailSize?: number;
   select: (id: string) => void;
 }) {
+  // The workspace changes inherited layout without revisiting frozen contents.
+  const width =
+    thumbnailSize === undefined
+      ? "var(--op-catalog-thumbnail-size, " +
+        defaultCatalogThumbnailSize +
+        "px)"
+      : thumbnailSize + "px";
   const selectedTags = tags.map((tag) => tag.toLocaleLowerCase());
   const visible = objects.filter((object) => {
     const type = typeOf(object);
@@ -135,7 +148,7 @@ export function ObjectCatalogGrid({
     <div
       className="op-object-grid"
       style={{
-        gridTemplateColumns: `repeat(auto-fill, minmax(0, min(${thumbnailSize}px, 100%)))`,
+        gridTemplateColumns: `repeat(auto-fill, minmax(0, min(${width}, 100%)))`,
       }}
     >
       {visible.map((object) => {

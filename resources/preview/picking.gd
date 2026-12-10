@@ -12,6 +12,62 @@ var position_only_format := position_only_surface_format()
 var can_measure_visibility_ranges := false
 
 
+class OversizedMeshObservations:
+	const MAX_WATCHES := 64
+	var watches: Dictionary = {}
+	var topology: Dictionary = {}
+
+	func has_current(mesh: Mesh) -> bool:
+		# Don't call a virtual method on an unobserved or authored resource.
+		if not topology.has(mesh) or mesh.get_script() != null or mesh.is_blocking_signals():
+			return false
+		var stamp: PackedInt64Array = topology[mesh]
+		var count := mesh.get_surface_count()
+		if stamp.size() != count * 4:
+			return false # ArrayMesh.clear_surfaces() does not emit changed.
+		for surface in count:
+			var index := surface * 4
+			if (
+				stamp[index] != mesh.surface_get_primitive_type(surface)
+				or stamp[index + 1] != mesh.surface_get_format(surface)
+				or stamp[index + 2] != mesh.surface_get_array_len(surface)
+				or stamp[index + 3] != mesh.surface_get_array_index_len(surface)
+			):
+				return false
+		return true
+
+	func invalidate(mesh: Mesh) -> void:
+		topology.erase(mesh)
+
+	func remember(mesh: Mesh) -> void:
+		if not mesh is ArrayMesh or mesh.get_script() != null or mesh.is_blocking_signals():
+			return
+		if not watches.has(mesh):
+			if watches.size() >= MAX_WATCHES:
+				return
+			var invalidation := invalidate.bind(mesh)
+			if mesh.changed.connect(invalidation) != OK:
+				return
+			watches[mesh] = invalidation
+		var stamp := PackedInt64Array()
+		var count := mesh.get_surface_count()
+		stamp.resize(count * 4)
+		for surface in count:
+			var index := surface * 4
+			stamp[index] = mesh.surface_get_primitive_type(surface)
+			stamp[index + 1] = mesh.surface_get_format(surface)
+			stamp[index + 2] = mesh.surface_get_array_len(surface)
+			stamp[index + 3] = mesh.surface_get_array_index_len(surface)
+		topology[mesh] = stamp
+
+	func release() -> void:
+		for mesh in watches:
+			var invalidation: Callable = watches[mesh]
+			if mesh.changed.is_connected(invalidation):
+				mesh.changed.disconnect(invalidation)
+		watches.clear()
+		topology.clear()
+
 func freeze(root: Node, camera: Camera3D) -> Dictionary:
 	meshes.clear()
 	skipped = 0
@@ -25,11 +81,13 @@ func freeze(root: Node, camera: Camera3D) -> Dictionary:
 		and scene_tree.has_method(&"is_physics_interpolation_enabled")
 		and not bool(scene_tree.call(&"is_physics_interpolation_enabled"))
 	)
-	collect(root, camera.cull_mask, camera.get_world_3d())
+	var oversized := OversizedMeshObservations.new()
+	collect(root, camera.cull_mask, camera.get_world_3d(), oversized)
+	oversized.release()
 	return {"capability": "frozen-static-mesh-ray", "triangles": triangles, "skipped": skipped}
 
 
-func collect(node: Node, mask: int, world: World3D) -> void:
+func collect(node: Node, mask: int, world: World3D, oversized: OversizedMeshObservations) -> void:
 	# A visible node in a separate SubViewport world is not in this camera's image.
 	# A shadow-only mesh affects shadows, not visible selectable surfaces.
 	var in_world: bool = (
@@ -68,9 +126,16 @@ func collect(node: Node, mask: int, world: World3D) -> void:
 						or material.grow
 					):
 						supported = false
-		if supported and not exceeds_verified_unindexed_budget(mesh, MAX_TRIANGLES - triangles):
+		if (
+			supported
+			and not oversized.has_current(mesh)
+			and not exceeds_verified_unindexed_budget(mesh, MAX_TRIANGLES - triangles)
+		):
 			var faces := mesh.get_faces()
 			if triangles + faces.size() / 3 > MAX_TRIANGLES:
+				# Reuse only proof that this mesh could not fit even in an empty walk.
+				if faces.size() / 3 > MAX_TRIANGLES:
+					oversized.remember(mesh)
 				skipped += 1
 			else:
 				var pose: Transform3D = node.global_transform
@@ -90,7 +155,7 @@ func collect(node: Node, mask: int, world: World3D) -> void:
 		skipped += 1
 	# A nested SubViewport can explicitly share the camera's World3D again.
 	for child in node.get_children():
-		collect(child, mask, world)
+		collect(child, mask, world, oversized)
 
 
 
