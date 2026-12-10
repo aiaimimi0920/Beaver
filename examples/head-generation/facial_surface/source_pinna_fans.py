@@ -1,10 +1,10 @@
-"""Simplify the pinna fan without changing its rim or its face attachment."""
+"""Tessellate small surface fans without moving their surrounding rings."""
 
 
 from source_pinna_retopology import ear_triangle_quality
 
 
-def simplify_pinna_fans(data, roots, protected):
+def simplify_pinna_fans(data, roots, protected, *, cheek_patch=False):
     import bmesh
     from mathutils.geometry import closest_point_on_tri
 
@@ -19,7 +19,7 @@ def simplify_pinna_fans(data, roots, protected):
     mouth = bm.verts.layers.float_vector["MouthOpenDelta"]
     crease = bm.edges.layers.float.get("crease_edge")
     layers = tuple(bm.loops.layers.uv.values())
-    ear = {47, 48, 147, 148, 157, 158}
+    regions = {1} if cheek_patch else {47, 48, 147, 148, 157, 158}
 
     def triangulations(ring):
         if len(ring) == 2:
@@ -34,18 +34,24 @@ def simplify_pinna_fans(data, roots, protected):
         return v.co + v[mouth] if animated else v.co
 
     def evaluate(v):
-        if v in pins or len(v.link_faces) not in (3, 4, 5) or len(v.link_edges) != len(v.link_faces):
+        maximum_valence = 7 if cheek_patch else 5
+        if v in pins or not 3 <= len(v.link_faces) <= maximum_valence or len(v.link_edges) != len(v.link_faces):
             return
         anchor = anchors[0 if v.co.x < 0 else 1]
-        if not (.002 < abs(v.co.x) - abs(anchor.x) < .031 and
-                -.009 < v.co.z - anchor.z < .027 and abs(v.co.y - anchor.y) < .026):
+        if cheek_patch:
+            # Local head-side strip in front of and above the ear return, not the jaw.
+            if not (abs(v.co.x) > .060 and -.031 < v.co.z - anchor.z < .074
+                    and -.050 < v.co.y - anchor.y < .009):
+                return
+        elif not (.002 < abs(v.co.x) - abs(anchor.x) < .031 and
+                  -.009 < v.co.z - anchor.z < .027 and abs(v.co.y - anchor.y) < .026):
             return
         if any(not e.is_manifold or e.seam or not e.smooth or
                (crease is not None and e[crease] > 0) for e in v.link_edges):
             return
         fs = tuple(v.link_faces)
         tag = fs[0][region], fs[0].material_index, fs[0].smooth
-        if tag[0] not in ear or any(len(f.verts) != 3 or
+        if tag[0] not in regions or any(len(f.verts) != 3 or
                 (f[region], f.material_index, f.smooth) != tag for f in fs):
             return
         avg = fs[0].normal.copy()
@@ -75,8 +81,11 @@ def simplify_pinna_fans(data, roots, protected):
             ring.append(nxt)
         if next_vertex.get(ring[-1]) != start:
             return
+        if cheek_patch and any(abs(w.co.x) < .055 or w.co.y < -.050 for w in ring):
+            return
         border = {frozenset((a, b)) for a, b in next_vertex.items()}
         old_q = min(ear_triangle_quality(*(w.co for w in f.verts)) for f in fs)
+        tolerance = .00065 if cheek_patch else .0008
         winner = None
         for ts in triangulations(ring):
             if any(bm.faces.get(t) is not None for t in ts):
@@ -91,7 +100,7 @@ def simplify_pinna_fans(data, roots, protected):
                 triangles = [tuple(pose(w, animated) for w in t) for t in ts]
                 if any((b-a).cross(c-a).dot(avg) <= 1e-11 for a, b, c in triangles):
                     break
-                if min((p-closest_point_on_tri(p, a, b, c)).length for a, b, c in triangles) > .0008:
+                if min((p-closest_point_on_tri(p, a, b, c)).length for a, b, c in triangles) > tolerance:
                     break
                 qualities.extend(ear_triangle_quality(*t) for t in triangles)
             else:
@@ -103,7 +112,7 @@ def simplify_pinna_fans(data, roots, protected):
     try:
         removed = []
         gains = []
-        for _ in range(24):
+        for _ in range(48 if cheek_patch else 24):
             candidates = filter(None, (evaluate(v) for v in bm.verts))
             result = max(candidates, key=lambda r: (r[-1], -r[1].index), default=None)
             if result is None:

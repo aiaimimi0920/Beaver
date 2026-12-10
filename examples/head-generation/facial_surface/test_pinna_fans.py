@@ -15,7 +15,7 @@ from source_pinna_fans import simplify_pinna_fans
 
 @unittest.skipUnless(bpy is not None, "requires Blender")
 class PinnaFanTests(unittest.TestCase):
-    def fixture(self, different_region=False):
+    def fixture(self, different_region=False, surface_region=47):
         mesh = bpy.data.meshes.new("Pinna fan test")
         self.addCleanup(bpy.data.meshes.remove, mesh)
         verts, faces = [], []
@@ -31,7 +31,7 @@ class PinnaFanTests(unittest.TestCase):
         mesh.from_pydata(verts, [], faces)
         tags = mesh.attributes.new("NormalRegion", "INT", "FACE")
         for i, tag in enumerate(tags.data):
-            tag.value = 1 if i == 0 and different_region else 47
+            tag.value = 1 if i == 0 and different_region else surface_region
         mesh.attributes.new("MouthOpenDelta", "FLOAT_VECTOR", "POINT")
         layer = mesh.uv_layers.new(name="UVMap")
         for loop in mesh.loops:
@@ -50,6 +50,17 @@ class PinnaFanTests(unittest.TestCase):
         for loop in mesh.loops:
             co = mesh.vertices[loop.vertex_index].co
             self.assertEqual(tuple(mesh.uv_layers["UVMap"].uv[loop.index].vector), (co.x, co.z))
+
+    def test_cheek_patch_is_opt_in_and_respects_anterior_limit(self):
+        mesh = self.fixture(surface_region=1)
+        for i in range(7, 12):
+            mesh.vertices[i].co.y = -.058
+        mesh.update()
+        roots = [[0], [6]]
+        default_result, _ = simplify_pinna_fans(mesh, roots, [])
+        self.assertEqual(default_result["removed_per_ear"], [0, 0])
+        result, _ = simplify_pinna_fans(mesh, roots, [], cheek_patch=True)
+        self.assertEqual(result["removed_per_ear"], [1, 0])
 
     def test_protects_pinned_or_mixed_region_fans(self):
         mesh = self.fixture(different_region=True)

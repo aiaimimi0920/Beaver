@@ -119,10 +119,17 @@ def fit_posterior_ear_return(data, reports):
             ]
     bridge_triangles = [i for entry in reports for i in entry.get("lower_bridge_vertex_ids", ())]
     fans, remap = simplify_pinna_fans(data, roots, [*bridge, *bridge_triangles])
-    if remap:
-        for entry in reports:
-            if "lower_bridge_vertex_ids" in entry:
-                entry["lower_bridge_vertex_ids"] = [remap[i] for i in entry["lower_bridge_vertex_ids"]]
+    def remap_id(i):
+        return remap[i] if remap else i
+
+    cheek, cheek_remap = simplify_pinna_fans(
+        data, [[remap_id(i) for i in ids] for ids in roots],
+        [remap_id(i) for i in [*bridge, *bridge_triangles]], cheek_patch=True,
+    )
+    for entry in reports:
+        if "lower_bridge_vertex_ids" in entry:
+            ids = [remap_id(i) for i in entry["lower_bridge_vertex_ids"]]
+            entry["lower_bridge_vertex_ids"] = [cheek_remap[i] for i in ids] if cheek_remap else ids
     counts = [sum(before[i].x * sign > 0 for i in offsets) for sign in (-1, 1)]
     if not all(counts) or not all(i in offsets for i in bridge):
         raise ValueError("Expected both lower ear returns")
@@ -131,8 +138,8 @@ def fit_posterior_ear_return(data, reports):
             "lower_root_depth_offsets_m": [offsets[i].y * scale for i in bridge],
             "maximum_lobe_lift_m": max(d.z * scale for d in offsets.values()),
             "maximum_lobe_tuck_m": max(abs(d.x) * scale for d in offsets.values()),
-            "topology_unchanged": not (retopology["flipped_diagonals"] or fans["triangles_removed"]), "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
-            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans}
+            "topology_unchanged": not (retopology["flipped_diagonals"] or fans["triangles_removed"] or cheek["triangles_removed"]), "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
+            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek}
 
 
 def adapt_posterior_ear(pipeline, ear_source):
