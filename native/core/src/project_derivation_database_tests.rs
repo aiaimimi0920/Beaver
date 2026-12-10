@@ -139,3 +139,92 @@ fn refuses_tampered_map_and_late_conversion_failure_without_source_mutation() ->
     assert!(staged.archive.records.is_empty());
     Ok(())
 }
+
+#[test]
+fn prepared_composition_keeps_sorted_remaps_and_original_archive_text() -> Result<()> {
+    use crate::project_derivation_copy;
+    use crate::project_storage::ProjectStore;
+    use std::fs;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("project");
+    fs::create_dir(&root)?;
+    fs::write(root.join("project.godot"), "config_version=5\n")?;
+    let source = ProjectStore::initialize(&root, "source")?;
+    source
+        .store()
+        .put("project", "source", &json!({"id":"source"}))?;
+    let files = (0..128)
+        .map(|index| {
+            (
+                format!("scenes/chapter-04/piece-{index:03}.tscn"),
+                json!("a0".repeat(32)),
+            )
+        })
+        .collect::<serde_json::Map<String, Value>>();
+    for id in ["zeta-scene", "alpha-scene"] {
+        let workspace = format!(".beaver/workspaces/{id}");
+        fs::create_dir_all(root.join(&workspace))?;
+        source.store().put(
+            "task",
+            id,
+            &json!({
+                "id":id,"projectId":"source","status":"completed",
+                "baseline":files,"workspace":workspace,
+                "prompt":format!("保持原始资源与标注：{id}\r\n"),
+            }),
+        )?;
+    }
+    let raw = " \n { \"projectId\" : \"source\", \"result\" : [false, 2, \"原内容\"] } \n";
+    source.store().connection.execute(
+        "INSERT INTO entities(kind,id,value) VALUES('validationRequest','raw-receipt',?)",
+        [raw],
+    )?;
+    drop(source);
+    let preparation = temp.path().join("prepared");
+    project_derivation_copy::prepare(
+        Request {
+            source: root.clone(),
+            ..request()
+        },
+        &preparation,
+    )?;
+    let (prepared, snapshot) = project_derivation_copy::verified_snapshot(&preparation)?;
+    let staged = snapshot.derive(&prepared)?;
+    let source = ProjectStore::open(&root, "source")?;
+    for id in ["alpha-scene", "zeta-scene"] {
+        let key = Rewrite(&prepared.identities).key("task", id)?;
+        let original = source.store().get::<Value>("task", id)?.unwrap();
+        let mut expected = original.clone();
+        expected["id"] = json!(key.id);
+        expected["projectId"] = json!("target");
+        expected["workspace"] = json!(format!(".beaver/workspaces/{}", key.id));
+        let actual: String = staged.connection.query_row(
+            "SELECT value FROM entities WHERE kind=? AND id=?",
+            params![key.kind, key.id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(actual, serde_json::to_string(&expected)?);
+        assert_eq!(original["projectId"], "source");
+        assert_eq!(original["workspace"], format!(".beaver/workspaces/{id}"));
+    }
+    assert_eq!(
+        staged.archive.records,
+        vec![ArchivedRecord {
+            source: Key {
+                kind: "validationRequest".into(),
+                id: "raw-receipt".into(),
+            },
+            raw_json: raw.into(),
+        }]
+    );
+    assert_eq!(
+        staged.connection.query_row(
+            "SELECT count(*) FROM entities WHERE kind='validationRequest'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?,
+        0
+    );
+    Ok(())
+}

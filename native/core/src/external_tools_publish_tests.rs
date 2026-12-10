@@ -90,3 +90,57 @@ fn verified_replacement_and_nested_creation_keep_exact_bytes_and_authority() -> 
     assert_eq!(fs::read_dir(root.join("layers"))?.count(), 1);
     Ok(())
 }
+
+#[test]
+fn text_write_keeps_utf8_cap_exact_receipts_and_failed_authorization() -> Result<()> {
+    use std::sync::atomic::AtomicBool;
+
+    let temp = tempfile::tempdir()?;
+    let context = crate::external_tools::Context {
+        workspace: temp.path().to_owned(),
+        run_id: "owned-run".into(),
+        request_id: "text-write".into(),
+        blender_path: None,
+    };
+    let mut input = json!({
+        "path":"notes.txt",
+        "content":"é".repeat(super::TEXT_LIMIT as usize / 2),
+        "expectedSha256":null,
+    });
+    let target = temp.path().join("notes.txt");
+    let active = AtomicBool::new(false);
+    let written = super::write(&context, &input, &active)?;
+    assert_eq!(written["path"], "notes.txt");
+    assert_eq!(written["bytes"], super::TEXT_LIMIT);
+    assert_eq!(written["sha256"], json!(file_hash(&target)?));
+    assert_eq!(
+        fs::read_to_string(&target)?,
+        input["content"].as_str().unwrap()
+    );
+
+    input["content"] = json!("é".repeat(super::TEXT_LIMIT as usize / 2 + 1));
+    input["expectedSha256"] = written["sha256"].clone();
+    assert_eq!(
+        super::write(&context, &input, &active)
+            .unwrap_err()
+            .to_string(),
+        "Write exceeds 1 MiB"
+    );
+
+    input["content"] = json!("场景名称\r\n\\ \"record\"");
+    assert_eq!(
+        super::write(&context, &input, &AtomicBool::new(true))
+            .unwrap_err()
+            .to_string(),
+        "File write cancelled before publication"
+    );
+    assert_eq!(json!(file_hash(&target)?), written["sha256"]);
+
+    let replaced = super::write(&context, &input, &active)?;
+    assert_eq!(replaced["sha256"], json!(file_hash(&target)?));
+    let content = input["content"].as_str().unwrap();
+    assert_eq!(replaced["bytes"], content.len());
+    assert_eq!(fs::read_to_string(&target)?, content);
+    assert_eq!(fs::read_dir(temp.path())?.count(), 1);
+    Ok(())
+}

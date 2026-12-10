@@ -10,7 +10,7 @@ use crate::{
     project_derivation_validation_records::{self as validation, Rewrite},
     store_schema,
 };
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -172,14 +172,21 @@ fn compose_records(
         target_project_id: request.target_project_id.clone(),
         records: Vec::new(),
     };
-    for entry in &map.entities {
-        let raw: String = source.query_row(
-            "SELECT value FROM entities WHERE kind=? AND id=?",
-            params![entry.source.kind, entry.source.id],
-            |row| row.get(0),
-        )?;
+    // The exact identity map was rebuilt from these ordered rows in this
+    // transaction. Only the prepared source has a preflight-verified schema
+    // and unique (kind, id) keys; the standalone reader still uses keyed SQL.
+    for (entry, entity) in map.entities.iter().zip(entities) {
+        let read_raw = || {
+            source.query_row(
+                "SELECT value FROM entities WHERE kind=? AND id=?",
+                params![entry.source.kind, entry.source.id],
+                |row| row.get::<_, String>(0),
+            )
+        };
         match &entry.target {
             Target::Archive => {
+                // Preserve the original SQLite text, including formatting.
+                let raw = read_raw()?;
                 ensure!(
                     entry.source.kind == "validationRequest",
                     "unsupported archive kind"
@@ -190,7 +197,11 @@ fn compose_records(
                 });
             }
             Target::Remap { key: expected } => {
-                let mut original = serde_json::from_str(&raw)?;
+                let mut original = if paths.is_some() {
+                    entity.value.context("invalid validated derivation row")?
+                } else {
+                    serde_json::from_str(&read_raw()?)?
+                };
                 if let Some(paths) = &paths {
                     paths.rewrite(&entry.source.kind, &entry.source.id, &mut original)?;
                 }

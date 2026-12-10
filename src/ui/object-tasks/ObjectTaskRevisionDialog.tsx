@@ -1,9 +1,19 @@
-import { useEffect, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   objectTaskRevisionImpact,
   revisionTarget,
 } from "../../shared/object-task-revision-plan";
-import { objectTaskDefinition } from "../../shared/object-task-revisions";
+import {
+  objectTaskDefinition,
+  sameObjectTaskDefinition,
+} from "../../shared/object-task-revisions";
 import { Dialog } from "../components";
 import {
   ObjectTaskDefinitionComparison,
@@ -12,8 +22,34 @@ import {
 import { ObjectTaskDefinitionEditor } from "./ObjectTaskDefinitionEditor";
 import { ObjectTaskRevisionHistory } from "./ObjectTaskRevisionHistory";
 import { ObjectTaskPromptHistory } from "./ObjectTaskPromptHistory";
-import type { ObjectTaskRevision } from "./object-task-revision";
+import type {
+  ObjectTaskRevision,
+  ObjectTaskRevisionState,
+} from "./object-task-revision";
 import { objectTaskStatusLabels } from "./object-task-status";
+
+const dismissalWarnings = {
+  discard: "本次修订尚未保存。关闭后，这些修改和修订原因会丢失。",
+  pending:
+    "提交尚未收到回执。关闭窗口不会取消请求；关闭后请刷新任务列表核对结果。",
+  unverified:
+    "提交结果尚未确认。留在这里可以按原请求重试；关闭后请刷新任务列表核对结果。",
+};
+
+export function revisionDismissal(
+  state: ObjectTaskRevisionState,
+  taskId: string,
+) {
+  if (state.phase === "succeeded" || state.phase === "readonly") return null;
+  if (state.phase === "submitting") return "pending";
+  if (state.phase === "failed") return "unverified";
+  const saved = objectTaskDefinition(revisionTarget(state.snapshot, taskId));
+  return state.reason ||
+    state.promptSource ||
+    !sameObjectTaskDefinition(state.definition, saved)
+    ? "discard"
+    : null;
+}
 
 export function ObjectTaskRevisionDialog({
   session,
@@ -22,6 +58,18 @@ export function ObjectTaskRevisionDialog({
   session: ObjectTaskRevision;
   close: () => void;
 }) {
+  const [closeIntent, setCloseIntent] = useState<ObjectTaskRevision>();
+  const focusBeforeClose = useRef<
+    | {
+        session: ObjectTaskRevision;
+        element: HTMLElement | null;
+      }
+    | undefined
+  >(undefined);
+  const closeTitleId = useId();
+  const closeDescriptionId = useId();
+  const keepOpenButton = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const state = useSyncExternalStore(
     session.subscribe,
     session.getSnapshot,
@@ -35,6 +83,43 @@ export function ObjectTaskRevisionDialog({
     session.cancel();
     close();
   };
+  const warning =
+    closeIntent === session ? revisionDismissal(state, session.taskId) : null;
+  const confirmingClose = warning !== null;
+  useLayoutEffect(() => {
+    if (confirmingClose) {
+      keepOpenButton.current?.focus();
+      return;
+    }
+    const previous = focusBeforeClose.current;
+    focusBeforeClose.current = undefined;
+    if (previous?.session === session) {
+      (previous.element?.isConnected
+        ? previous.element
+        : closeButton.current
+      )?.focus();
+    }
+    if (closeIntent === session) setCloseIntent(undefined);
+  }, [confirmingClose, closeIntent, session]);
+  const keepOpen = () => setCloseIntent(undefined);
+  const requestDismiss = () => {
+    if (!revisionDismissal(session.getSnapshot(), session.taskId)) {
+      dismiss();
+    } else if (closeIntent === session) {
+      keepOpen();
+    } else {
+      const focus = document.activeElement;
+      focusBeforeClose.current = {
+        session,
+        element:
+          focus instanceof HTMLElement &&
+          focus.closest(".object-task-revision-dialog")
+            ? focus
+            : null,
+      };
+      setCloseIntent(session);
+    }
+  };
   const task = revisionTarget(state.snapshot, session.taskId);
   const latestTask = state.latest?.tasks.find(
     (candidate) => candidate.id === session.taskId,
@@ -45,7 +130,7 @@ export function ObjectTaskRevisionDialog({
   return (
     <Dialog
       title="任务定义与修订历史"
-      close={dismiss}
+      close={requestDismiss}
       className="object-task-revision-dialog"
     >
       <p>
@@ -175,41 +260,64 @@ export function ObjectTaskRevisionDialog({
         </p>
       )}
       <footer className="object-task-editor-actions">
-        {state.phase === "editing" && (
-          <button onClick={() => session.review()}>核对修订</button>
-        )}
-        {state.phase === "reviewing" && (
+        {warning ? (
+          <section aria-labelledby={closeTitleId}>
+            <h3 id={closeTitleId}>关闭修订窗口？</h3>
+            <p id={closeDescriptionId}>{dismissalWarnings[warning]}</p>
+            <div className="object-task-editor-actions">
+              <button
+                ref={keepOpenButton}
+                onClick={keepOpen}
+                aria-describedby={closeDescriptionId}
+              >
+                {warning === "discard" ? "继续编辑" : "返回修订"}
+              </button>
+              <button className="danger" onClick={dismiss}>
+                {warning === "discard" ? "放弃修改并关闭" : "仍然关闭"}
+              </button>
+            </div>
+          </section>
+        ) : (
           <>
-            <button
-              onClick={() => {
-                void session.submit();
-              }}
-            >
-              确认修订
+            {state.phase === "editing" && (
+              <button onClick={() => session.review()}>核对修订</button>
+            )}
+            {state.phase === "reviewing" && (
+              <>
+                <button
+                  onClick={() => {
+                    void session.submit();
+                  }}
+                >
+                  确认修订
+                </button>
+                <button onClick={session.edit}>返回编辑</button>
+              </>
+            )}
+            {state.phase === "failed" && (
+              <button
+                onClick={() => {
+                  void session.submit();
+                }}
+              >
+                使用原请求重试修订
+              </button>
+            )}
+            {state.receipt && (
+              <button
+                disabled={state.refreshing}
+                onClick={() => {
+                  void session.refresh();
+                }}
+              >
+                重试刷新任务列表
+              </button>
+            )}
+            <button ref={closeButton} onClick={requestDismiss}>
+              {state.receipt ? "完成" : "关闭"}
             </button>
-            <button onClick={session.edit}>返回编辑</button>
           </>
         )}
-        {state.phase === "failed" && (
-          <button
-            onClick={() => {
-              void session.submit();
-            }}
-          >
-            使用原请求重试修订
-          </button>
-        )}
-        {state.receipt && (
-          <button
-            disabled={state.refreshing}
-            onClick={() => {
-              void session.refresh();
-            }}
-          >
-            重试刷新任务列表
-          </button>
-        )}
-        <button onClick={dismiss}>{state.receipt ? "完成" : "关闭"}</button>
       </footer>
       <ObjectTaskRevisionHistory store={session.history} />
     </Dialog>

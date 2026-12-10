@@ -232,3 +232,185 @@ fn cancel_claim_marks_owned_work_terminal_and_rejects_stale_callback() -> Result
     .is_err());
     Ok(())
 }
+
+fn coarse_task(id: &str) -> TaskRecord {
+    let mut coarse = task(id, Some("not-retained"), 0);
+    coarse.granularity = Granularity::Coarse;
+    coarse.object_id = None;
+    coarse.run_id = None;
+    coarse.identity = Identity::Coarse {
+        schema_version: VERSION,
+    };
+    coarse
+}
+
+fn claim_transaction(connection: &mut Connection, project: &str) -> Result<Option<Claim>> {
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let claim = claim_next_in(&tx, project, "test-worker")?;
+    tx.commit()?;
+    Ok(claim)
+}
+
+#[test]
+fn shared_queue_facts_refresh_between_transactions_and_keep_error_order() -> Result<()> {
+    use crate::object_task_coarse_dispatch::Control;
+    const PROJECT: &str = "project-1";
+    const COARSE_CONTROL: &str = "object_task_coarse_dispatch_control";
+    let tmp = tempfile::tempdir()?;
+    let file = tmp.path().join("queue.sqlite");
+    let mut connection = Connection::open(&file)?;
+    store_schema::initialize(&connection)?;
+    let changes = Connection::open(&file)?;
+    let parent = coarse_task("shared-parent");
+    object_task_storage::insert(&changes, TASK_KIND, &parent.id, &parent)?;
+    let mut gate = coarse_task("shared-gate");
+    gate.status = "accepted".into();
+    for number in 0..8 {
+        let mut queued = task(
+            &format!("work-{number}"),
+            Some(&format!("obj-{number}")),
+            number,
+        );
+        queued.parent_task_id = Some(parent.id.clone());
+        queued.depends_on.push(gate.id.clone());
+        insert_task(&changes, &queued)?;
+        insert_queue(&changes, &queued)?;
+    }
+
+    // A missing, foreign or mismatched record blocks instead of releasing a head.
+    assert!(claim_transaction(&mut connection, PROJECT)?.is_none());
+    gate.project_id = "other-project".into();
+    object_task_storage::insert(&changes, TASK_KIND, &gate.id, &gate)?;
+    assert!(claim_transaction(&mut connection, PROJECT)?.is_none());
+    gate.project_id = PROJECT.into();
+    let gate_key = gate.id.clone();
+    gate.id = "different-id".into();
+    object_task_storage::replace(&changes, TASK_KIND, &gate_key, &gate)?;
+    assert!(claim_transaction(&mut connection, PROJECT)?.is_none());
+    gate.id.clone_from(&gate_key);
+
+    let mut control = Control {
+        schema_version: 1,
+        project_id: PROJECT.into(),
+        task_id: parent.id.clone(),
+        paused: true,
+        revision: 1,
+    };
+    object_task_storage::insert(&changes, COARSE_CONTROL, &parent.id, &control)?;
+    changes.execute(
+        "UPDATE entities SET value='malformed json' WHERE kind=? AND id=?",
+        [TASK_KIND, &gate_key],
+    )?;
+    assert!(claim_transaction(&mut connection, PROJECT)?.is_none());
+
+    // Even when the parent fact is pooled, all later reached task/run records
+    // are independently validated before examining the paused ancestor.
+    assert_eq!(
+        changes.execute(
+            "UPDATE entities SET value=json_set(value,'$.mediumTaskId','foreign')
+             WHERE kind=? AND id='run-work-7'",
+            [RUN_KIND],
+        )?,
+        1,
+    );
+    let error = claim_transaction(&mut connection, PROJECT).unwrap_err();
+    assert_eq!(error.to_string(), "OBJECT_TASK_MEDIUM_RUN_MISMATCH");
+    assert_eq!(
+        changes.execute(
+            "UPDATE entities SET value=json_set(value,'$.mediumTaskId','work-7')
+             WHERE kind=? AND id='run-work-7'",
+            [RUN_KIND],
+        )?,
+        1,
+    );
+
+    control.paused = false;
+    control.revision += 1;
+    object_task_storage::replace(&changes, COARSE_CONTROL, &parent.id, &control)?;
+    let malformed = claim_transaction(&mut connection, PROJECT).unwrap_err();
+    assert!(malformed.downcast_ref::<serde_json::Error>().is_some());
+    assert!(list_in(&changes, PROJECT)?
+        .iter()
+        .all(|entry| entry.state == "queued" && entry.generation == 0));
+
+    object_task_storage::replace(&changes, TASK_KIND, &gate_key, &gate)?;
+    assert!(claim_transaction(&mut connection, "other-project")?.is_none());
+    let first = claim_transaction(&mut connection, PROJECT)?.unwrap();
+    assert_eq!(first.task.id, "work-0");
+    let second = claim_transaction(&mut connection, PROJECT)?.unwrap();
+    assert_eq!(second.task.id, "work-1");
+    for claimed in [first, second] {
+        let receipt = read_entry(&changes, PROJECT, &claimed.task.id)?.unwrap();
+        assert_eq!(receipt.owner.as_deref(), Some("test-worker"));
+        assert_eq!(receipt.claim_token.as_ref(), Some(&claimed.claim_token));
+        assert_eq!(receipt.generation, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn selection_facts_are_separate_bounded_and_disabled_without_a_transaction() -> Result<()> {
+    let mut connection = Connection::open_in_memory()?;
+    let mut autocommit = SelectionFacts::in_transaction(&connection);
+    assert!(autocommit.is_none());
+    for value in [false, true] {
+        assert_eq!(
+            SelectionFacts::fact(&mut autocommit, |x| &mut x.parents, "same", || Ok(value))?,
+            value,
+        );
+    }
+
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut facts = SelectionFacts::in_transaction(&tx);
+    let mut parent = |id: &str, value: bool| {
+        SelectionFacts::fact(&mut facts, |x| &mut x.parents, id, || Ok(value))
+    };
+    let oversized = "a".repeat(MAX_SELECTION_FACT_ID_BYTES + 1);
+    assert!(!parent(&oversized, false)?);
+    assert!(parent(&oversized, true)?);
+    assert!(!parent("shared", false)?);
+    assert!(!parent("shared", true)?);
+    assert!(SelectionFacts::fact(
+        &mut facts,
+        |x| &mut x.prerequisites,
+        "shared",
+        || Ok(true),
+    )?);
+    let error = SelectionFacts::fact(
+        &mut facts,
+        |x| &mut x.prerequisites,
+        "invalid",
+        || anyhow::bail!("damaged"),
+    );
+    assert_eq!(error.unwrap_err().to_string(), "damaged");
+    assert!(SelectionFacts::fact(
+        &mut facts,
+        |x| &mut x.prerequisites,
+        "invalid",
+        || Ok(true),
+    )?);
+    for i in 0..MAX_SELECTION_FACTS {
+        SelectionFacts::fact(
+            &mut facts,
+            |x| &mut x.parents,
+            &format!("p-{i}"),
+            || Ok(false),
+        )?;
+    }
+    assert_eq!(facts.as_ref().unwrap().entries, MAX_SELECTION_FACTS);
+    // Once full, uncached paths still go through the original reader.
+    assert!(SelectionFacts::fact(
+        &mut facts,
+        |x| &mut x.parents,
+        "overflow",
+        || Ok(true),
+    )?);
+    assert!(!SelectionFacts::fact(
+        &mut facts,
+        |x| &mut x.parents,
+        "overflow",
+        || Ok(false),
+    )?);
+    tx.commit()?;
+    Ok(())
+}

@@ -185,16 +185,17 @@ pub(super) fn write(
 ) -> Result<Value> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct Arguments {
+    struct Arguments<'a> {
         path: String,
-        content: String,
+        #[serde(borrow)]
+        content: std::borrow::Cow<'a, str>,
         expected_sha256: Value,
     }
     ensure!(
         arguments.get("expectedSha256").is_some(),
         "expectedSha256 is required (null for a new file)"
     );
-    let args: Arguments = serde_json::from_value(arguments.clone())?;
+    let args = Arguments::deserialize(arguments)?;
     ensure!(
         args.content.len() as u64 <= TEXT_LIMIT,
         "Write exceeds 1 MiB"

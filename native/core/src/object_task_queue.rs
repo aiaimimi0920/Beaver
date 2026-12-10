@@ -7,7 +7,7 @@ use anyhow::{ensure, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -251,6 +251,44 @@ pub fn cancel_claim(
     })
 }
 
+const MAX_SELECTION_FACTS: usize = 64;
+const MAX_SELECTION_FACT_ID_BYTES: usize = 128;
+
+// A transaction sees one immutable snapshot throughout selection. The only
+// writes are in begin_claim, after which no further candidate is considered.
+#[derive(Default)]
+struct SelectionFacts {
+    parents: HashMap<String, bool>,
+    prerequisites: HashMap<String, bool>,
+    entries: usize,
+}
+
+impl SelectionFacts {
+    fn in_transaction(connection: &Connection) -> Option<Self> {
+        (!connection.is_autocommit()).then(Self::default)
+    }
+
+    fn fact(
+        facts: &mut Option<Self>,
+        kind: impl Fn(&mut Self) -> &mut HashMap<String, bool>,
+        id: &str,
+        read: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        let Some(facts) = facts else {
+            return read();
+        };
+        if let Some(result) = kind(facts).get(id) {
+            return Ok(*result);
+        }
+        let result = read()?;
+        if facts.entries < MAX_SELECTION_FACTS && id.len() <= MAX_SELECTION_FACT_ID_BYTES {
+            kind(facts).insert(id.to_owned(), result);
+            facts.entries += 1;
+        }
+        Ok(result)
+    }
+}
+
 pub(crate) fn claim_next_in(
     connection: &Connection,
     project_id: &str,
@@ -269,6 +307,7 @@ pub(crate) fn claim_next_in(
             "OBJECT_TASK_QUEUE_MULTIPLE_OWNERS"
         );
     }
+    let mut facts = SelectionFacts::in_transaction(connection);
     for entry in entries.into_iter().filter(|entry| entry.state == "queued") {
         let (task, run) = claim::read_medium(connection, project_id, &entry.task_id)?;
         claim::validate_state(&entry, &task, &run)?;
@@ -276,20 +315,35 @@ pub(crate) fn claim_next_in(
         if !reserved_objects.insert(run.object_id.clone()) {
             continue;
         }
-        if crate::object_task_dispatch::read_in(connection, &task, &run)?.paused
-            || crate::object_task_coarse_dispatch::parent_paused(connection, &task)?
-        {
+        if crate::object_task_dispatch::read_in(connection, &task, &run)?.paused {
             continue;
+        }
+        if let Some(parent) = &task.parent_task_id {
+            if SelectionFacts::fact(
+                &mut facts,
+                |facts| &mut facts.parents,
+                parent,
+                || crate::object_task_coarse_dispatch::parent_paused(connection, &task),
+            )? {
+                continue;
+            }
         }
         let mut dependencies_ready = true;
         for dependency in &task.depends_on {
-            let Some(dep) =
-                object_task_storage::read::<TaskRecord>(connection, TASK_KIND, dependency)?
-            else {
-                dependencies_ready = false;
-                break;
-            };
-            if dep.id != *dependency || dep.project_id != project_id || dep.status != "accepted" {
+            if !SelectionFacts::fact(
+                &mut facts,
+                |facts| &mut facts.prerequisites,
+                dependency,
+                || {
+                    let dep =
+                        object_task_storage::read::<TaskRecord>(connection, TASK_KIND, dependency)?;
+                    Ok(dep.is_some_and(|dep| {
+                        dep.id == *dependency
+                            && dep.project_id == project_id
+                            && dep.status == "accepted"
+                    }))
+                },
+            )? {
                 dependencies_ready = false;
                 break;
             }

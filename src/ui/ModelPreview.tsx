@@ -16,6 +16,7 @@ import {
 } from "./model-preview-paint";
 
 import { ModelPreviewAnimation } from "./model-preview-animation";
+import { modelPreviewEmbeddedTextures } from "./model-preview-gltf";
 import { applyObjDiffuse } from "./model-preview-obj";
 import { disposeModelPreview } from "./model-preview-resource-disposal";
 
@@ -242,8 +243,10 @@ export function ModelPreview({
         undefined,
         failed,
       );
-    } else
-      new GLTFLoader().load(
+    } else {
+      const loader = new GLTFLoader();
+      if ("__TAURI__" in window) loader.register(modelPreviewEmbeddedTextures);
+      loader.load(
         url,
         (g) =>
           loaded(
@@ -254,6 +257,7 @@ export function ModelPreview({
         undefined,
         failed,
       );
+    }
     return () => {
       dead = true;
       observer.disconnect();
