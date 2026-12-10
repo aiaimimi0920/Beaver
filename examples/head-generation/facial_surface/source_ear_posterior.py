@@ -4,6 +4,7 @@ import inspect
 from source_profile_edge import lower_outline_offset, fair_lower_outline
 from source_pinna_fold import lower_pinna_weight, fair_lower_pinna
 from source_lobe_fullness import lower_lobe_fullness, shape_lower_lobes
+from source_lobe_fairing import solve_rim_fairing, smooth_lobe_turn
 from source_pinna_retopology import ear_triangle_quality, retopo_lower_pinna
 from source_pinna_fans import simplify_pinna_fans
 
@@ -126,6 +127,14 @@ def fit_posterior_ear_return(data, reports):
         data, [[remap_id(i) for i in ids] for ids in roots],
         [remap_id(i) for i in [*bridge, *bridge_triangles]], cheek_patch=True,
     )
+    def remap_final(i):
+        mapped = remap_id(i)
+        return cheek_remap[mapped] if cheek_remap else mapped
+
+    fair_lobe = smooth_lobe_turn(
+        data, [[remap_final(i) for i in ids] for ids in roots],
+        [remap_final(i) for i in [*bridge, *bridge_triangles]],
+    )
     for entry in reports:
         if "lower_bridge_vertex_ids" in entry:
             ids = [remap_id(i) for i in entry["lower_bridge_vertex_ids"]]
@@ -139,7 +148,7 @@ def fit_posterior_ear_return(data, reports):
             "maximum_lobe_lift_m": max(d.z * scale for d in offsets.values()),
             "maximum_lobe_tuck_m": max(abs(d.x) * scale for d in offsets.values()),
             "topology_unchanged": not (retopology["flipped_diagonals"] or fans["triangles_removed"] or cheek["triangles_removed"]), "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
-            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek}
+            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek, "lower_lobe_fairing": fair_lobe}
 
 
 def adapt_posterior_ear(pipeline, ear_source):
@@ -158,7 +167,7 @@ def adapt_posterior_ear(pipeline, ear_source):
     ear_source += "\n\n" + "\n".join(inspect.getsource(helper) for helper in (
         _smooth_fade, lower_return_weight, ear_transition_offset, lower_outline_offset,
         fair_lower_outline, lower_pinna_weight, fair_lower_pinna,
-        lower_lobe_fullness, shape_lower_lobes,
+        lower_lobe_fullness, shape_lower_lobes, solve_rim_fairing, smooth_lobe_turn,
         ear_triangle_quality, retopo_lower_pinna, simplify_pinna_fans, fit_posterior_ear_return,
     ))
     compile(pipeline, "<posterior ear pipeline>", "exec")
