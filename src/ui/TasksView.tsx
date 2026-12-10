@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Task, Reference } from "../shared/types";
 import { directions, type TaskDirection } from "../shared/task-board";
 import { call, type Run } from "./api";
 import { TaskBoard } from "./TaskBoard";
+import { TaskBoardBrowse } from "./task-board-browse";
 import { TaskConversation } from "./TaskConversation";
 import { Field } from "./components";
 import { PagedEditor } from "./PagedEditor";
@@ -69,6 +70,7 @@ export function TasksView({
   openValidation?: (taskId: string) => void;
 }) {
   const [selected, setSelected] = useState(initialTaskId);
+  const boardBrowse = useMemo(() => new TaskBoardBrowse(), [projectId]);
   const [taskSource, setTaskSource] = useState<"legacy" | "object">("legacy");
   const [composing, setComposing] = useState(false);
   const [dismissedRefs, setDismissedRefs] = useState(false);
@@ -100,7 +102,10 @@ export function TasksView({
           task={task}
           tasks={tasks}
           run={run}
-          back={() => setSelected("")}
+          back={() => {
+            boardBrowse.returned();
+            setSelected("");
+          }}
           open={setSelected}
         />
       </div>
@@ -314,6 +319,8 @@ export function TasksView({
           <ObjectTasksPanel projectId={projectId} />
         ) : (
           <TaskBoard
+            key={projectId}
+            browse={boardBrowse}
             tasks={tasks}
             open={setSelected}
             create={() => setComposing(true)}

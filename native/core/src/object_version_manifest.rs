@@ -92,6 +92,20 @@ pub(crate) fn valid_asset_path(path: &str) -> bool {
 }
 
 pub fn read(record: &ObjectRecord, version: &ObjectVersion) -> Result<VersionManifest> {
+    require_accepted(record, version)?;
+    read_version(record, version)
+}
+
+/// Read an accepted comparison archive without imposing current catalog metadata.
+pub(crate) fn read_frozen_accepted(
+    record: &ObjectRecord,
+    version: &ObjectVersion,
+) -> Result<VersionManifest> {
+    require_accepted(record, version)?;
+    read_frozen_version(record, version)
+}
+
+fn require_accepted(record: &ObjectRecord, version: &ObjectVersion) -> Result<()> {
     ensure!(
         version.manifest["schemaVersion"] == 1,
         "IMPORT_VERSION_UNSUPPORTED: {}/{}",
@@ -104,7 +118,7 @@ pub fn read(record: &ObjectRecord, version: &ObjectVersion) -> Result<VersionMan
         record.id,
         version.version_id
     );
-    read_version(record, version)
+    Ok(())
 }
 
 pub fn read_version(record: &ObjectRecord, version: &ObjectVersion) -> Result<VersionManifest> {

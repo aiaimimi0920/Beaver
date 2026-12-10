@@ -168,10 +168,11 @@ export function ObjectFrameworkWorkspace({
     activeLink?.object ??
     visibleObjects?.find((object) => object.id === selectedObject);
   const openRelation = useCallback(
-    (id: string) => {
+    (id: string, versionId?: string) => {
       if (!project?.id || !linkScope) return;
-      if (visibleObjects?.some((object) => object.id === id)) selectObject(id);
-      else void catalogLink.open(linkScope, project.id, id);
+      const known = visibleObjects?.find((object) => object.id === id);
+      if (known && !versionId) selectObject(id);
+      else void catalogLink.open(linkScope, project.id, id, versionId, known);
     },
     [catalogLink, linkScope, project?.id, selectObject, visibleObjects],
   );
@@ -258,13 +259,22 @@ export function ObjectFrameworkWorkspace({
                           正在读取关联对象 <code>{activeLink.targetId}</code>…
                         </p>
                       ) : activeLink.phase === "ready" ? (
-                        <p role="status">正在查看搜索结果之外的关联对象。</p>
+                        <p role="status">
+                          {activeLink.shownVersion
+                            ? "已从冻结版本引用定位关联对象。"
+                            : "正在查看搜索结果之外的关联对象。"}
+                        </p>
                       ) : (
                         <>
                           <p role="alert">{activeLink.message}</p>
                           <button
                             type="button"
-                            onClick={() => openRelation(activeLink.targetId)}
+                            onClick={() =>
+                              openRelation(
+                                activeLink.targetId,
+                                activeLink.requestedVersionId,
+                              )
+                            }
                           >
                             重试读取关联对象
                           </button>
@@ -280,7 +290,9 @@ export function ObjectFrameworkWorkspace({
                       key={JSON.stringify([
                         project.id,
                         selectedObjectRecord.id,
+                        activeLink?.shownVersion?.sequence,
                       ])}
+                      initialVersionId={activeLink?.shownVersion?.id}
                       object={selectedObjectRecord}
                       objects={visibleCatalog.objects}
                       currentProjectId={project.id}

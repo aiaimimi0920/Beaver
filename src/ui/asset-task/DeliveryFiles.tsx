@@ -5,7 +5,10 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
-import { decodeBase64Bytes } from "../../shared/base64-bytes";
+import {
+  decodeBase64Bytes,
+  decodeLargeBase64Download,
+} from "../../shared/base64-bytes";
 import type { DeliveryCandidate } from "../../shared/asset-delivery";
 import { call, type Run } from "../api";
 import { errorMessage } from "../notification-state";
@@ -296,7 +299,7 @@ function CandidateFiles({ candidate, projectId, run }: Props) {
       try {
         const file = await readFile(path, ticket.current, "full");
         if (!file || !ticket.current()) return;
-        const bytes = decodeBase64Bytes(deliveryFullBase64(file));
+        const bytes = decodeLargeBase64Download(deliveryFullBase64(file));
         const url = URL.createObjectURL(
           new Blob([bytes], { type: "application/octet-stream" }),
         );

@@ -341,3 +341,87 @@ fn publication_detects_catalog_and_live_file_drift_before_preparing() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn publication_uses_frozen_baseline_paths_after_an_author_edits_metadata() -> Result<()> {
+    use crate::{object_registration, object_version_manifest, project_storage::ProjectStore};
+    let f = fixture()?;
+    let old = run_fixture::capture(&f, "hero", "prior", "prior accepted scene", vec![])?;
+    run_fixture::accept(&f, "hero", &old)?;
+    let mut metadata =
+        crate::object_catalog_test_fixture::update_request(&f.object("hero")?, "author-tag-update");
+    metadata.tags = vec!["Author-edited tag".into()];
+    let object = object_registration::update(&f.runtime, &metadata)?.object;
+    let frozen = object
+        .versions
+        .iter()
+        .find(|v| v.version_id == old)
+        .unwrap()
+        .clone();
+    let history = object_version_manifest::read_frozen_version(&object, &frozen)?;
+    assert!(history.tags.is_empty());
+    assert_eq!(object.tags, metadata.tags);
+    let original = crate::files::file_hash(&f.temp.path().join("hero.tscn"))?;
+    assert_eq!(original.as_ref(), Some(&history.files[0].sha256));
+
+    // The user chooses a clean rebuild; current accepted content is still the
+    // comparison and rollback source, not an input to this Empty baseline.
+    let review_request = final_output_with(&f, |root| {
+        fs::write(root.join("hero.tscn"), "replacement scene")?;
+        Ok(())
+    })?;
+    let preview_target = publication::ReviewTarget {
+        project_id: review_request.project_id.clone(),
+        target: review_request.target.clone(),
+        review_request_id: review_request.request_id.clone(),
+    };
+    let mut request = request(&f, &review_request)?;
+    let preview = publication::preview(&f.runtime, &preview_target)?;
+    assert_eq!(preview.accepted_version_id.as_deref(), Some(old.as_str()));
+    assert!(preview.baseline_version_id.is_none() && preview.replacement_required);
+    let change = preview
+        .paths
+        .iter()
+        .find(|entry| entry.path == "hero.tscn")
+        .unwrap();
+    assert_eq!(change.before, original);
+    assert!(publication::publish(&f.runtime, &request)
+        .unwrap_err()
+        .to_string()
+        .contains("OBJECT_PUBLICATION_CONFIRMATION_REQUIRED"));
+    assert_eq!(f.count("object_publication")?, 0);
+    assert_eq!(
+        fs::read_to_string(f.temp.path().join("hero.tscn"))?,
+        "prior accepted scene"
+    );
+
+    request.confirm_replacement = true;
+    let published = publication::publish(&f.runtime, &request)?;
+    assert_eq!(published.state, State::Published);
+    assert_eq!(
+        fs::read_to_string(f.temp.path().join("hero.tscn"))?,
+        "replacement scene"
+    );
+    let Fixture { runtime, temp } = f;
+    drop(runtime);
+    let reopened = ProjectStore::open(temp.path(), "project-1")?.into_runtime();
+    assert_eq!(publication::publish(&reopened, &request)?, published);
+    let store = reopened.store();
+    let db = store.lock().unwrap();
+    let current = crate::object_catalog::get(&db, "hero")?.unwrap();
+    let prior = current
+        .versions
+        .iter()
+        .find(|v| v.version_id == old)
+        .unwrap();
+    assert_eq!(*prior, frozen);
+    assert_eq!(
+        object_version_manifest::read_frozen_version(&current, prior)?,
+        history
+    );
+    assert_eq!(
+        current.versions.last().unwrap().manifest["tags"],
+        json!(metadata.tags)
+    );
+    Ok(())
+}

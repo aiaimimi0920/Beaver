@@ -187,7 +187,7 @@ pub(super) fn build(
                 .iter()
                 .find(|v| &v.version_id == id)
                 .context("OBJECT_VERSION_NOT_FOUND")?;
-            crate::object_version_manifest::read(object, version)?
+            crate::object_version_manifest::read_frozen_accepted(object, version)?
                 .files
                 .into_iter()
                 .map(|f| (f.path, f.sha256))

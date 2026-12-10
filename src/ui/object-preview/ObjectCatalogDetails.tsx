@@ -36,13 +36,15 @@ export function ObjectCatalogDetails({
   objects,
   currentProjectId,
   filtered = false,
+  initialVersionId,
   select,
 }: {
   object: ObjectCatalogRecord;
   objects: ObjectCatalogRecord[];
   currentProjectId: string;
   filtered?: boolean;
-  select: (id: string) => void;
+  initialVersionId?: string;
+  select: (id: string, versionId?: string) => void;
 }) {
   const foreignReferences = object.references.filter(
     (reference) => reference.projectId !== currentProjectId,
@@ -59,18 +61,21 @@ export function ObjectCatalogDetails({
       candidate.projectId === currentProjectId &&
       candidate.parentObjectId === object.id,
   );
-  const [chosenVersionId, setChosenVersionId] = useState<string>();
-  const chosenVersion = object.versions.find(
-    (version) => version.versionId === chosenVersionId,
-  );
-  const viewedVersion = chosenVersion ?? object.versions.at(-1);
+  const [chosenVersionId, setChosenVersionId] = useState(initialVersionId);
+  const chosenVersion = chosenVersionId
+    ? object.versions.find((version) => version.versionId === chosenVersionId)
+    : undefined;
+  const unavailable = !!initialVersionId && !!chosenVersionId && !chosenVersion;
+  const viewedVersion =
+    chosenVersion ?? (unavailable ? undefined : object.versions.at(-1));
   const thumbnail = object.thumbnailPath;
   const thumbnailSource = thumbnail
     ? assetUrl(object.projectId, thumbnail, String(object.revision))
     : null;
   useEffect(() => {
-    if (chosenVersionId && !chosenVersion) setChosenVersionId(undefined);
-  }, [chosenVersionId, chosenVersion]);
+    if (!initialVersionId && chosenVersionId && !chosenVersion)
+      setChosenVersionId(undefined);
+  }, [initialVersionId, chosenVersionId, chosenVersion]);
   return (
     <section className="op-catalog-details" aria-label="对象详情">
       <div className="op-catalog-details-heading">
@@ -197,7 +202,17 @@ export function ObjectCatalogDetails({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => select(reference.objectId)}
+                        aria-label={
+                          reference.versionId
+                            ? `查看 ${reference.objectId} 的冻结版本 ${reference.versionId}`
+                            : undefined
+                        }
+                        onClick={() =>
+                          select(
+                            reference.objectId,
+                            reference.versionId ?? undefined,
+                          )
+                        }
                       >
                         {reference.objectId}
                       </button>
@@ -220,6 +235,11 @@ export function ObjectCatalogDetails({
         </section>
         <section aria-label="对象版本">
           <h3>版本 ({object.versions.length})</h3>
+          {unavailable && (
+            <p role="alert">
+              指定冻结版本 {chosenVersionId} 不可用，未改用其他版本。
+            </p>
+          )}
           {object.versions.length ? (
             <>
               <label className="op-catalog-version-select">
@@ -229,6 +249,11 @@ export function ObjectCatalogDetails({
                   value={viewedVersion?.versionId ?? ""}
                   onChange={(event) => setChosenVersionId(event.target.value)}
                 >
+                  {unavailable && (
+                    <option value="" disabled>
+                      选择其他版本
+                    </option>
+                  )}
                   {object.versions.map((version) => (
                     <option key={version.versionId} value={version.versionId}>
                       {version.versionId}

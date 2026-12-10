@@ -8,6 +8,8 @@ type LinkState = {
   scope: string;
   projectId: string;
   targetId: string;
+  requestedVersionId?: string;
+  shownVersion?: { id: string; sequence: number };
   phase: "loading" | "ready" | "missing" | "error";
   object?: ObjectCatalogRecord;
   message?: string;
@@ -53,17 +55,35 @@ export class ObjectCatalogLink {
     return response;
   }
 
-  async open(scope: string, projectId: string, targetId: string) {
+  async open(
+    scope: string,
+    projectId: string,
+    targetId: string,
+    versionId?: string,
+    known?: ObjectCatalogRecord,
+  ) {
     const previous =
       this.state?.scope === scope && this.state.projectId === projectId
         ? this.state
         : null;
-    if (previous?.targetId === targetId && previous.phase === "loading") return;
+    if (
+      previous?.targetId === targetId &&
+      previous.phase === "loading" &&
+      previous.requestedVersionId === versionId
+    )
+      return;
     const generation = ++this.generation;
-    const intent = { scope, projectId, targetId, object: previous?.object };
-    this.set({ ...intent, phase: "loading" });
+    const intent = {
+      scope,
+      projectId,
+      targetId,
+      requestedVersionId: versionId,
+      object: previous?.object,
+      shownVersion: previous?.shownVersion,
+    };
+    if (!known) this.set({ ...intent, phase: "loading" });
     try {
-      const raw = await this.readOnce(scope, projectId, targetId);
+      const raw = known ?? (await this.readOnce(scope, projectId, targetId));
       if (generation !== this.generation) return;
       if (raw === null) {
         this.set({
@@ -76,7 +96,14 @@ export class ObjectCatalogLink {
       const [object] = parseObjectCatalog([raw], projectId);
       if (!object || object.id !== targetId)
         throw Error("回复的对象身份与所选链接不符");
-      this.set({ ...intent, phase: "ready", object });
+      this.set({
+        ...intent,
+        phase: "ready",
+        object,
+        shownVersion: versionId
+          ? { id: versionId, sequence: generation }
+          : undefined,
+      });
     } catch (error: unknown) {
       if (generation !== this.generation) return;
       this.set({

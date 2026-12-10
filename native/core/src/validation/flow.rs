@@ -160,6 +160,7 @@ impl Definition {
         for path in &c.saves {
             relative(path)?;
         }
+        let pixels = u64::from(c.width) * u64::from(c.height);
         let mut masked = 0u64;
         for [x, y, w, h] in &c.masks {
             if *w == 0
@@ -169,10 +170,22 @@ impl Definition {
             {
                 bail!("Invalid comparison mask");
             }
-            masked += u64::from(*w) * u64::from(*h);
+            // Clamp the sum: any full-frame total takes the same fallback.
+            masked = (masked + u64::from(*w) * u64::from(*h)).min(pixels);
         }
-        if masked * 2 >= u64::from(c.width) * u64::from(c.height) {
-            bail!("Comparison masks must leave at least half of the image visible");
+        if masked * 2 >= pixels {
+            // The sum counts overlaps repeatedly. A tight enclosing rectangle
+            // can independently prove that the real mask covers less than half.
+            let (left, top, right, bottom) = c.masks.iter().fold(
+                (c.width, c.height, 0, 0),
+                |(left, top, right, bottom), &[x, y, w, h]| {
+                    (left.min(x), top.min(y), right.max(x + w), bottom.max(y + h))
+                },
+            );
+            let enclosed = u64::from(right - left) * u64::from(bottom - top);
+            if enclosed * 2 >= pixels {
+                bail!("Comparison masks must leave at least half of the image visible");
+            }
         }
         if self.steps.is_empty() || self.steps.len() > 500 {
             bail!("Expected 1-500 steps");
@@ -269,6 +282,62 @@ pub(super) fn visual_runner_version(configured: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn flow_with_masks(width: u32, height: u32, masks: Vec<[u32; 4]>) -> Definition {
+        serde_json::from_value(serde_json::json!({
+            "key":"hud-overlap","name":"HUD test","category":"ui","purpose":"Compare rendered evidence",
+            "steps":[{"id":"frame","kind":"capture"}],
+            "config":{"width":width,"height":height,"masks":masks},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn compact_overlapping_masks_can_prove_more_than_half_visible() {
+        // The overlapping strips mask 28 * 64 pixels, not 48 * 64.
+        flow_with_masks(64, 64, vec![[0, 0, 24, 64], [4, 0, 24, 64]])
+            .validate()
+            .unwrap();
+        flow_with_masks(65, 65, vec![[0, 0, 24, 65], [8, 0, 24, 65]])
+            .validate()
+            .unwrap();
+        flow_with_masks(64, 64, vec![[0, 0, 12, 64], [12, 0, 12, 64]])
+            .validate()
+            .unwrap();
+        flow_with_masks(64, 64, vec![[63, 63, 1, 1]])
+            .validate()
+            .unwrap();
+    }
+
+    #[test]
+    fn compact_mask_bound_keeps_half_and_invalid_geometry_strict() {
+        for flow in [
+            flow_with_masks(64, 64, vec![[0, 0, 64, 32]]),
+            flow_with_masks(64, 64, vec![[0, 0, 24, 64], [24, 0, 8, 64]]),
+            flow_with_masks(64, 64, vec![[0, 0, 25, 64], [9, 0, 25, 64]]),
+            // Scattered masks have no safe enclosing-area proof.
+            flow_with_masks(
+                64,
+                64,
+                vec![[0, 0, 24, 40], [0, 0, 24, 40], [41, 35, 23, 29]],
+            ),
+            flow_with_masks(3840, 2160, vec![[0, 0, 1920, 2160]; 1024]),
+        ] {
+            assert_eq!(
+                flow.validate().unwrap_err().to_string(),
+                "Comparison masks must leave at least half of the image visible"
+            );
+        }
+        for invalid in [[63, 0, 2, 1], [0, 0, 0, 1], [0, u32::MAX, 1, 2]] {
+            assert_eq!(
+                flow_with_masks(64, 64, vec![invalid])
+                    .validate()
+                    .unwrap_err()
+                    .to_string(),
+                "Invalid comparison mask"
+            );
+        }
+    }
 
     #[test]
     fn validated_startup_locale_is_explicit_and_never_a_cli_flag() {
