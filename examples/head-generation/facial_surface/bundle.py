@@ -97,7 +97,7 @@ def build_request(
         )
 
         if preserve_center_fold:
-            from source_center_crease import apply_profile, instrument_pipeline
+            from source_center_crease import adapt_underside, apply_profile, instrument_pipeline
 
             apply_profile(baseline_style["calibration"])
 
@@ -335,6 +335,9 @@ def depth(x, y):"""
             (snapshot / "ear_boundary.py").write_text(
                 adapt_ear_boundary_source((recipe / "ear_boundary.py").read_text())
             )
+            if preserve_center_fold:
+                shell_path = snapshot / "shell.py"
+                shell_path.write_text(adapt_underside(shell_path.read_text()))
             if family_report is not None:
                 from source_outline_trace import instrument_outline
 

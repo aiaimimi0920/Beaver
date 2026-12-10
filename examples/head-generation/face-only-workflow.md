@@ -158,13 +158,15 @@ and user acceptance. None of these statuses should silently stand in for another
 ## Stylized facial midline
 
 Fresh six-slot compositions use nonzero Blender Edge Crease (`crease_edge`)
-weights on the front-center cage from chin to forehead. The Catmull–Clark
-modifier uses those weights, and the exported shading retains the left/right
-skin corner normals. The generation report records edge count, height range,
-weight range and the evaluated effect of disabling only those edges. Eye
-selection still controls the axial profile fit, but no longer rounds this
-ridge away or merges the upper-face shading
-normals across the center. This is generated geometry and shading, not a
-texture stripe or a disconnected seam. Standalone legacy recipes keep their
-existing smoothing behavior. Review the exported face under shared lighting
-from the front and an oblique angle.
+weights on the front-center cage from forehead to chin. The same center chain
+continues underneath the chin to the rear edge of the underside, without
+creasing the back-neck shell. A bounded local lift forms a fold there without
+moving the center vertices or the side outline.
+
+The Catmull–Clark modifier uses those weights, and the exported shading
+retains the left/right skin corner normals. The generation report records
+the front and underside edge counts, their span, and each set's isolated
+effect on subdivided geometry. Eye selection still controls the axial profile
+fit, not whether the center ridge is retained. Standalone legacy recipes
+keep their existing smoothing behavior. Review the exported face under shared
+lighting from the front, below and an oblique angle.
