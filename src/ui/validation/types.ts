@@ -168,10 +168,14 @@ export const labels: Record<string, string> = {
   retired: "已明确退役",
 };
 export const label = (value: string) => labels[value] ?? value;
-export const verdictLabel = (run: Pick<ValidationRun, "kind" | "verdict">) =>
-  run.kind === "code" && run.verdict === "autoPassed"
-    ? "代码验收通过"
-    : label(run.verdict);
+export const verdictLabel = (
+  run: Pick<ValidationRun, "kind" | "verdict" | "integrityError">,
+) =>
+  run.integrityError
+    ? "证据未通过核验"
+    : run.kind === "code" && run.verdict === "autoPassed"
+      ? "代码验收通过"
+      : label(run.verdict);
 export function tone(run: ValidationRun): string {
   if (run.integrityError || run.status === "failed") return "bad";
   if (running(run)) return "busy";
