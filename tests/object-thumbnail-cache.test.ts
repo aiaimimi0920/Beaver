@@ -251,3 +251,118 @@ test("catalog reads are bounded and disposed queued cards never call the API", a
   assert.equal(values[0], null);
   assert.equal(values[3], null);
 });
+
+test("one latest frozen Blender scene gains a cache target without overriding other choices", () => {
+  const blend = {
+    path: "art/study.blend",
+    role: "source",
+    bytes: 88_510,
+    sha256: "a".repeat(64),
+  };
+  const blender = { ...target, path: blend.path };
+  function object(
+    files: (typeof blend)[],
+    cover: string | null = null,
+    frozenCover: string | null = null,
+  ) {
+    const manifest = {
+      schemaVersion: 1,
+      projectId: target.projectId,
+      objectId: target.objectId,
+      versionId: target.versionId,
+      status: "captured",
+      name: "Blender study",
+      thumbnailPath: frozenCover,
+      components: [],
+      files,
+      references: [],
+    };
+    return objectCatalogRecordSchema.parse({
+      id: target.objectId,
+      projectId: target.projectId,
+      name: "Blender study",
+      thumbnailPath: cover,
+      components: [],
+      files: [{ path: "mutable-never-previewed.blend", role: "source" }],
+      references: [],
+      versions: [
+        {
+          versionId: "older",
+          manifest: { ...manifest, versionId: "older", files: [blend] },
+        },
+        { versionId: target.versionId, manifest },
+      ],
+    });
+  }
+
+  assert.deepEqual(catalogSceneTarget(object([blend])), blender);
+  assert.deepEqual(
+    catalogSceneTarget(object([blend, { ...blend, path: "art/readme.txt" }])),
+    blender,
+  );
+  assert.deepEqual(
+    catalogSceneTarget(
+      object([blend, { ...blend, path: target.path }], "cover.png"),
+    ),
+    target,
+  );
+  for (const alternative of [
+    object([]),
+    object([blend], "cover.png"),
+    object([blend], null, "frozen-cover.png"),
+    object([{ ...blend, bytes: 0 }]),
+    object([{ ...blend, path: "art/UPPER.BLEND" }]),
+    object([blend, { ...blend, path: "art/another.blend" }]),
+    object([blend, { ...blend, path: "art/another.GLB" }]),
+    object([blend, { ...blend, path: "art/unknown.TSCN" }]),
+  ])
+    assert.equal(catalogSceneTarget(alternative), null);
+});
+
+test("Blender thumbnails only read a completed receipt for the exact frozen owner and mode", async () => {
+  const blender = { ...target, path: "art/study.blend" };
+  const current = {
+    ...result(),
+    target: blender,
+    projectConfig: "blender-frozen-v1",
+  };
+  const calls: unknown[] = [];
+  const read = (response: unknown) =>
+    readCatalogThumbnail(
+      blender,
+      async (method, input) => {
+        calls.push({ method, input });
+        return response;
+      },
+      new AbortController().signal,
+    );
+  assert.equal((await read(current))?.image.sha256, "b".repeat(64));
+  assert.equal(await read(null), null);
+  assert.equal(
+    await read({ ...current, run: { ...current.run, status: "running" } }),
+    null,
+  );
+  await assert.rejects(
+    read({ ...current, projectConfig: "frozen" }),
+    /Blender 缓存模式/,
+  );
+  await assert.rejects(
+    read({ ...current, target: { ...blender, sha256: "c".repeat(64) } }),
+    /其他版本/,
+  );
+  await assert.rejects(
+    read({ ...current, run: { ...current.run, projectId: "another" } }),
+    /其他项目/,
+  );
+  await assert.rejects(
+    read({ ...current, integrityError: "changed Blender PNG digest" }),
+    /changed Blender PNG digest/,
+  );
+  assert.deepEqual(
+    calls,
+    Array.from({ length: 7 }, () => ({
+      method: "object.scenePreview.get",
+      input: blender,
+    })),
+  );
+});

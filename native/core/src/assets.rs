@@ -14,6 +14,7 @@ mod verified;
 pub(crate) use verified::read as read_verified_asset;
 
 const MAX_ASSET_BODY: u64 = 256 * 1024 * 1024;
+const MAX_TASK_WEBM_RANGE_BODY: u64 = 8 * 1024 * 1024;
 
 pub fn resolve_asset(store: &Store, files: &Files, uri_path: &str) -> Result<PathBuf> {
     let (id, encoded) = uri_path
@@ -146,12 +147,31 @@ pub struct AssetResponse {
     pub bytes: Vec<u8>,
 }
 pub fn read_asset(path: &Path, range: Option<&str>, head: bool) -> Result<AssetResponse> {
+    read_asset_scoped(path, range, head, false)
+}
+
+/// Long live task WebM playback has a bounded open-ended Range response.
+/// Existing small files, HEAD, explicit and suffix ranges stay unchanged.
+pub fn read_task_workspace_asset(
+    path: &Path,
+    range: Option<&str>,
+    head: bool,
+) -> Result<AssetResponse> {
+    read_asset_scoped(path, range, head, true)
+}
+
+fn read_asset_scoped(
+    path: &Path,
+    range: Option<&str>,
+    head: bool,
+    task_workspace: bool,
+) -> Result<AssetResponse> {
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         bail!("不是文件");
     }
-    let (mut response, start) = describe(path, metadata.len(), range);
+    let (mut response, start) = describe_read(path, metadata.len(), range, head, task_workspace);
     if !head && response.status != 416 {
         let size = response.length;
         if size > MAX_ASSET_BODY {
@@ -164,6 +184,33 @@ pub fn read_asset(path: &Path, range: Option<&str>, head: bool) -> Result<AssetR
         }
     }
     Ok(response)
+}
+
+fn describe_read(
+    path: &Path,
+    total: u64,
+    range: Option<&str>,
+    head: bool,
+    task_workspace: bool,
+) -> (AssetResponse, u64) {
+    let (mut response, start) = describe(path, total, range);
+    if !head
+        && task_workspace
+        && total > MAX_ASSET_BODY
+        && response.status == 206
+        && response.content_type == "video/webm"
+        && response.length > MAX_TASK_WEBM_RANGE_BODY
+        && range.is_some_and(|value| value.ends_with('-'))
+    {
+        // Keep every response bounded for a large task clip, even after its
+        // remaining tail would have fit under the ordinary whole-body cap.
+        response.length = MAX_TASK_WEBM_RANGE_BODY;
+        response.content_range = Some(format!(
+            "bytes {start}-{}/{total}",
+            start + response.length - 1
+        ));
+    }
+    (response, start)
 }
 
 fn body_too_large<T>() -> Result<T> {
@@ -235,6 +282,44 @@ fn describe(path: &Path, length: u64, range: Option<&str>) -> (AssetResponse, u6
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn large_task_workspace_webm_bounds_only_open_gets() {
+        let mib = 1024 * 1024;
+        let total = 300 * mib;
+        let file = Path::new("output/creation.WEBM");
+        for start in [0, 48 * mib, total - 3] {
+            let (reply, cursor) =
+                describe_read(file, total, Some(&format!("bytes={start}-")), false, true);
+            let expected = (total - start).min(8 * mib);
+            assert_eq!(cursor, start);
+            assert_eq!(reply.status, 206);
+            assert_eq!(reply.content_type, "video/webm");
+            assert_eq!(reply.length, expected);
+            assert_eq!(
+                reply.content_range,
+                Some(format!("bytes {start}-{}/{total}", start + expected - 1))
+            );
+        }
+        for (path, length, range, head, scoped) in [
+            (file, total, Some("bytes=0-"), true, true),
+            (file, total, Some("bytes=0-"), false, false),
+            (file, MAX_ASSET_BODY, Some("bytes=0-"), false, true),
+            (file, total, Some("bytes=17-10000000"), false, true),
+            (file, total, Some("bytes=-10000000"), false, true),
+            (file, total, Some("bytes=999999999-"), false, true),
+            (file, total, None, false, true),
+            (Path::new("voice.ogg"), total, Some("bytes=0-"), false, true),
+        ] {
+            let (original, expected_start) = describe(path, length, range);
+            let (reply, actual_start) = describe_read(path, length, range, head, scoped);
+            assert_eq!(actual_start, expected_start);
+            assert_eq!(reply.status, original.status);
+            assert_eq!(reply.content_type, original.content_type);
+            assert_eq!(reply.content_range, original.content_range);
+            assert_eq!(reply.length, original.length);
+        }
+    }
     #[test]
     fn capture_is_published_once_under_registered_project() -> Result<()> {
         let temp = tempfile::tempdir()?;

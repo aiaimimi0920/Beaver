@@ -5,7 +5,34 @@ use crate::{
 };
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::{self, Read},
+    path::Path,
+};
+
+const MANIFEST_LIMIT: u64 = 2 * 1024 * 1024;
+
+/// Read the existing manifest input through one handle, retaining one byte
+/// beyond the accepted limit to distinguish exact-limit content from overflow.
+pub(super) fn read_manifest_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let capacity = file
+        .metadata()
+        .map(|metadata| metadata.len().min(MANIFEST_LIMIT + 1) as usize)
+        .unwrap_or_default();
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(MANIFEST_LIMIT + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(super) fn check_manifest_size(bytes: &[u8]) -> Result<()> {
+    if bytes.len() as u64 > MANIFEST_LIMIT {
+        bail!("Validation manifest exceeds 2 MiB");
+    }
+    Ok(())
+}
 
 /// Validate the entire manifest before writing any revisions. Unchanged manifests
 /// must not undo a flow revision made through the user interface.
@@ -24,10 +51,8 @@ pub fn import_manifest(
     {
         return repository::flows(store, project_id);
     }
-    let bytes = std::fs::read(files.blob(hash)?)?;
-    if bytes.len() > 2 * 1024 * 1024 {
-        bail!("Validation manifest exceeds 2 MiB");
-    }
+    let bytes = read_manifest_bytes(&files.blob(hash)?)?;
+    check_manifest_size(&bytes)?;
     let manifest: Value = serde_json::from_slice(&bytes)?;
     if manifest["schemaVersion"] != 1 {
         bail!("Unsupported beaver.validation.json schemaVersion");
@@ -83,4 +108,46 @@ pub fn import_manifest(
     ));
     requests::commit(store, records)?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    #[test]
+    fn manifest_read_keeps_exact_limit_bytes_and_rejects_oversize() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("beaver.validation.json");
+        assert_eq!(
+            read_manifest_bytes(&path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        for length in [38, MANIFEST_LIMIT as usize - 1, MANIFEST_LIMIT as usize] {
+            let mut manifest = b"{\"schemaVersion\":1,\"flows\":[]}".to_vec();
+            manifest.resize(length, b' ');
+            fs::write(&path, &manifest)?;
+            let data = read_manifest_bytes(&path)?;
+            check_manifest_size(&data)?;
+            assert_eq!(data, manifest);
+            assert_eq!(Sha256::digest(&data), Sha256::digest(fs::read(&path)?));
+            assert_eq!(serde_json::from_slice::<Value>(&data)?["schemaVersion"], 1);
+        }
+        let file = fs::OpenOptions::new().write(true).open(&path)?;
+        file.set_len(MANIFEST_LIMIT + 1)?;
+        assert_eq!(
+            check_manifest_size(&read_manifest_bytes(&path)?)
+                .unwrap_err()
+                .to_string(),
+            "Validation manifest exceeds 2 MiB"
+        );
+        file.set_len(MANIFEST_LIMIT * 8)?;
+        let data = read_manifest_bytes(&path)?;
+        assert_eq!(data.len() as u64, MANIFEST_LIMIT + 1);
+        assert!(check_manifest_size(&data).is_err());
+        assert_eq!(file.metadata()?.len(), MANIFEST_LIMIT * 8);
+        assert!(read_manifest_bytes(dir.path()).is_err());
+        Ok(())
+    }
 }

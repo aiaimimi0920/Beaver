@@ -1,4 +1,8 @@
-use super::{model::Run, repository, requests};
+use super::{
+    manifest::{check_manifest_size, read_manifest_bytes},
+    model::Run,
+    repository, requests,
+};
 use crate::{
     files::{safe_path, Files},
     store::Store,
@@ -11,12 +15,9 @@ use std::{io::ErrorKind, path::Path};
 fn watch(store: &Store, project: &str) -> Result<String> {
     let record = repository::project(store, project)?;
     let root = Path::new(record["path"].as_str().context("Missing project path")?);
-    let manifest = match std::fs::read(safe_path(root, "beaver.validation.json")?) {
+    let manifest = match read_manifest_bytes(&safe_path(root, "beaver.validation.json")?) {
         Ok(bytes) => {
-            anyhow::ensure!(
-                bytes.len() <= 2 * 1024 * 1024,
-                "Validation manifest exceeds 2 MiB"
-            );
+            check_manifest_size(&bytes)?;
             Some(format!("{:x}", Sha256::digest(bytes)))
         }
         Err(error) if error.kind() == ErrorKind::NotFound => None,

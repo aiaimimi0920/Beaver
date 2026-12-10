@@ -19,6 +19,21 @@ export function catalogSceneTarget(
   let preview = manifest.files.find(
     (file) => scenePreviewKind(file.path) === "godot",
   );
+  if (!preview && !object.thumbnailPath && !manifest.thumbnailPath) {
+    const scenes = manifest.files.filter((file) =>
+      /\.(tscn|scn|blend)$/i.test(file.path),
+    );
+    const blender = scenes.length === 1 ? scenes[0] : undefined;
+    if (
+      blender?.bytes &&
+      scenePreviewKind(blender.path) === "blender" &&
+      !manifest.files.some(
+        (file) => scenePreviewKind(file.path) === "static-model",
+      )
+    ) {
+      preview = blender;
+    }
+  }
   // Existing scene and explicit cover choices win. Without a primary scene,
   // a single model in this frozen manifest is an unambiguous cache target.
   if (
@@ -80,6 +95,11 @@ export async function readCatalogThumbnail(
       if (error) throw new Error(error);
       if (!result || result.run.status !== "completed") return null;
       if (result.integrityError) throw new Error(result.integrityError);
+      if (
+        scenePreviewKind(target.path) === "blender" &&
+        result.projectConfig !== "blender-frozen-v1"
+      )
+        throw new Error("冻结 Blender 缓存模式不匹配");
       const image = result.run.evidence.find((item) => item.kind === "image");
       if (!image) throw new Error("已完成预览缺少图像");
       return { result, image };

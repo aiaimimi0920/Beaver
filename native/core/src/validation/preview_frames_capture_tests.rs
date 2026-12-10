@@ -194,3 +194,55 @@ fn saved_preview_capture_rolls_back_append_if_receipt_cannot_commit() -> Result<
     assert_eq!(fixture.save(&input, None)?, Some(recovered));
     Ok(())
 }
+
+#[test]
+fn saved_preview_archive_limit_matches_compact_json_and_never_writes_an_oversize_receipt(
+) -> Result<()> {
+    let mut example = json!({
+        "padding":"",
+        "nested":{"number":-2.5,"text":"换行\n和引号\"","sequence":[null,true,1,42]}
+    });
+    let base = serde_json::to_vec(std::slice::from_ref(&example))?.len();
+    example["padding"] = Value::String("x".repeat(super::MAX_BYTES - base - 1));
+    super::check_archive_size(std::slice::from_ref(&example))?;
+    for too_large in [false, true] {
+        let Value::String(padding) = &mut example["padding"] else {
+            unreachable!("fixture padding is text")
+        };
+        padding.push('x');
+        let result = super::check_archive_size(std::slice::from_ref(&example));
+        if too_large {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "PREVIEW_SAVED_STORAGE_LIMIT"
+            );
+        } else {
+            result?;
+        }
+    }
+
+    drop(example);
+    let fixture = Capture::new()?;
+    let request_id = "over-cap-retry";
+    let png = image(1)?;
+    let input = fixture.input(request_id, &png);
+    let mut enlarged = png.clone();
+    // Escaping makes this archive exceed the *wire byte* cap even though
+    // the padding string itself is only about 8 MiB. PNG/hash remain valid.
+    enlarged["legacyMetadata"] = Value::String("\"".repeat(super::MAX_BYTES / 2));
+    let key = repository::digest(&json!(["p", request_id]))?;
+    assert_eq!(
+        fixture
+            .save(&input, Some(enlarged))
+            .unwrap_err()
+            .to_string(),
+        "PREVIEW_SAVED_STORAGE_LIMIT"
+    );
+    assert_eq!(fixture.raw(KIND, &fixture.run.id)?, None);
+    assert_eq!(fixture.raw("validationRequest", &key)?, None);
+    let valid = fixture
+        .save(&input, Some(png))?
+        .context("under-cap capture missing")?;
+    assert_eq!(fixture.save(&input, None)?, Some(valid));
+    Ok(())
+}

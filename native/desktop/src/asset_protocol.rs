@@ -99,7 +99,11 @@ async fn read(
             return crate::validation_runtime::media(&backend, &uri, range.as_deref(), head);
         }
         let path = resolve_asset_path(&backend, &uri)?;
-        beaver_core::assets::read_asset(&path, range.as_deref(), head)
+        if uri.starts_with("/task-") {
+            beaver_core::assets::read_task_workspace_asset(&path, range.as_deref(), head)
+        } else {
+            beaver_core::assets::read_asset(&path, range.as_deref(), head)
+        }
     })
     .await?
 }

@@ -1,5 +1,9 @@
 import { z } from "zod";
-import type { AssetReference, AssetSubmission } from "../../shared/asset-task";
+import type {
+  AssetFeedback,
+  AssetReference,
+  AssetSubmission,
+} from "../../shared/asset-task";
 
 const id = z
   .string()
@@ -114,4 +118,53 @@ export function archiveDraft(storage: DraftStorage, taskId: string): void {
   const raw = storage.getItem(key(taskId));
   if (raw !== null) storage.setItem(`${key(taskId)}.recovery`, raw);
   clearDraft(storage, taskId);
+}
+
+export type AssetFeedbackReceipt = Pick<
+  AssetFeedback,
+  "id" | "taskId" | "round"
+>;
+
+const feedbackReceipt = z.object({
+  id,
+  sourceTaskId: id,
+  taskId: id,
+  round: z.number().int().min(0).max(0xffffffff),
+  text: z.string(),
+  timing: z.enum(["now", "afterRound"]),
+  annotations: z.array(annotation).max(64),
+  reference: reference.pick({
+    id: true,
+    taskId: true,
+    projectId: true,
+    sha256: true,
+  }),
+});
+
+export function exactFeedbackReceipt(
+  raw: unknown,
+  draft: FeedbackDraft,
+): AssetFeedbackReceipt {
+  const result = feedbackReceipt.safeParse(raw);
+  const expected = draft.submission;
+  const reply = result.data;
+  if (
+    !reply ||
+    reply.id !== expected.feedbackId ||
+    reply.sourceTaskId !== expected.id ||
+    reply.reference.taskId !== expected.id ||
+    reply.reference.id !== expected.referenceId ||
+    reply.reference.projectId !== draft.reference.projectId ||
+    reply.reference.sha256 !== draft.reference.sha256 ||
+    reply.text !== expected.text ||
+    reply.timing !== expected.timing ||
+    JSON.stringify(reply.annotations) !== JSON.stringify(expected.annotations)
+  )
+    throw new Error(
+      "未核对到本次资产反馈的保存回执。已保留原提交，请重试同一反馈。",
+    );
+
+  // An authorized follow-up can have a different destination. Only the source
+  // task and original immutable submission identity must match.
+  return { id: reply.id, taskId: reply.taskId, round: reply.round };
 }

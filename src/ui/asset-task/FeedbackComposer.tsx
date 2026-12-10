@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import type {
   AssetAnnotation,
-  AssetFeedback,
   AssetReference,
   AssetSubmission,
 } from "../../shared/asset-task";
@@ -10,8 +9,10 @@ import { errorMessage } from "../notification-state";
 import {
   archiveDraft,
   clearDraft,
+  exactFeedbackReceipt,
   readDraft,
   writeDraft,
+  type AssetFeedbackReceipt,
   type FeedbackDraft,
 } from "./feedback-draft";
 import { ReferenceEditor } from "./ReferenceEditor";
@@ -57,7 +58,7 @@ export function FeedbackComposer({
   const [text, setText] = useState("");
   const [timing, setTiming] = useState<AssetSubmission["timing"]>("now");
   const [busy, setBusy] = useState(false);
-  const [receipt, setReceipt] = useState<AssetFeedback | null>(null);
+  const [receipt, setReceipt] = useState<AssetFeedbackReceipt | null>(null);
   const locked = busy || blocked || !!pending || !!draftError;
   useEffect(() => {
     lock(locked);
@@ -100,11 +101,8 @@ export function FeedbackComposer({
         draft = writeDraft(localStorage, draft);
         setPending(draft);
       }
-      const result = await call<AssetFeedback>(
-        "assetTask.submit",
-        draft.submission,
-      );
-      setReceipt(result);
+      const result = await call<unknown>("assetTask.submit", draft.submission);
+      setReceipt(exactFeedbackReceipt(result, draft));
       reset();
     }, "反馈已保存，可在处理记录中查看进展。").finally(() => setBusy(false));
   };

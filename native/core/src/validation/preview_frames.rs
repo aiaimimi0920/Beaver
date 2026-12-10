@@ -87,12 +87,30 @@ pub(super) fn call(
     }
     item["id"] = json!(repository::digest(&item)?);
     saved.push(item.clone());
-    ensure!(
-        serde_json::to_vec(&saved)?.len() <= MAX_BYTES,
-        "PREVIEW_SAVED_STORAGE_LIMIT"
-    );
+    check_archive_size(&saved)?;
     let result = request.finish(&mut store, item, vec![(KIND, run.id, Value::Array(saved))])?;
     Ok(Some(result))
+}
+
+fn check_archive_size(saved: &[Value]) -> Result<()> {
+    #[derive(Default)]
+    struct SerializedSize(usize);
+
+    impl std::io::Write for SerializedSize {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut size = SerializedSize::default();
+    serde_json::to_writer(&mut size, saved)?;
+    ensure!(size.0 <= MAX_BYTES, "PREVIEW_SAVED_STORAGE_LIMIT");
+    Ok(())
 }
 
 pub(crate) fn validate_saved(item: &Value) -> Result<()> {
