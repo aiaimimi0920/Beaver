@@ -11,7 +11,7 @@ import bpy
 from mathutils import Matrix, Quaternion, Vector
 
 sys.path.insert(0, str(Path(__file__).parent))
-from preview import direct_render_membership, prepare
+from preview import direct_render_membership, prepare, render_only_array_bounds
 from blender_picking import FrozenMeshes
 
 
@@ -21,10 +21,24 @@ def atomic_json(path, value):
     temporary.replace(path)
 
 
+def has_framed_render_only_array(scene, visible):
+    # Match the static framing scope without touching other active layers or hidden owners.
+    if [layer for layer in scene.view_layers if layer.use] != [bpy.context.view_layer]:
+        return False
+    for obj in scene.objects:
+        if obj.type != "MESH" or obj.hide_render or (visible is not None and obj.as_pointer() not in visible):
+            continue
+        bounds = render_only_array_bounds(obj)
+        if bounds is not None and all(
+                math.isfinite(axis) for corner in bounds for axis in obj.matrix_world @ corner):
+            return True
+    return False
+
+
 def run():
     source, root, destination, width, height, session = sys.argv[sys.argv.index("--") + 1:]
     output = Path(destination)
-    scene, _, automatic_center = prepare(source, root, width, height)
+    scene, _, automatic_center = prepare(source, root, width, height, render_only_arrays=True)
     bpy.context.view_layer.update()
     camera = scene.camera
     if camera.data.type not in {"PERSP", "ORTHO"}:
@@ -51,16 +65,20 @@ def run():
     distance = max(observer.data.clip_start * 10, min(distance, observer.data.clip_end / 2))
     orbit_distance = distance
     use_automatic_center = direct_center is None
+    render_array = False
     if automatic_center is not None and direct_center is not None and direct_center != automatic_center:
         visible = direct_render_membership(scene)
-        use_automatic_center = visible is not None and any(
+        render_array = has_framed_render_only_array(scene, visible)
+        use_automatic_center = render_array or (visible is not None and any(
             obj.type == "MESH" and not obj.hide_render and obj.as_pointer() not in visible
             for obj in scene.objects
-        )
+        ))
     if use_automatic_center and automatic_center is not None:
         # Orbit the same visible subject that the automatic camera framed.
         orbit_distance = (initial.translation - automatic_center).dot(back)
         orbit_distance = max(observer.data.clip_start * 10, min(orbit_distance, observer.data.clip_end / 2))
+        if render_array:
+            distance = orbit_distance
     ortho = observer.data.ortho_scale
     revision, sequence, previous = -1, 0, None
     frame, meshes, digest, handled = None, None, None, None

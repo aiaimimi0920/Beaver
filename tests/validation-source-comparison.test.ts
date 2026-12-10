@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   exactSourceReceipt,
+  firstSourceDifference,
   visibleSourceComparison,
 } from "../src/ui/validation/SourcePanel";
 
@@ -65,4 +66,52 @@ test("pending, failed and out-of-scope refreshes hide the previous current code"
   );
   assert.equal(recovered.problem, undefined);
   assert.equal(recovered.current?.current, updated.current);
+});
+
+test("first source difference keeps byte-sensitive text and logical newline boundaries", () => {
+  assert.equal(firstSourceDifference("", ""), undefined);
+  assert.equal(firstSourceDifference("同じ\r\n", "同じ\r\n"), undefined);
+  const samePrefix = "line 1\r\nline 2\r\n";
+  assert.deepEqual(firstSourceDifference(samePrefix + "A", samePrefix + "B"), {
+    offset: samePrefix.length,
+    historicalLine: 3,
+    currentLine: 3,
+  });
+  assert.deepEqual(firstSourceDifference("one\r\nnext", "one\rnext"), {
+    offset: 4,
+    historicalLine: 1,
+    currentLine: 2,
+  });
+  assert.deepEqual(firstSourceDifference("a \t", "a \n"), {
+    offset: 2,
+    historicalLine: 1,
+    currentLine: 1,
+  });
+});
+
+test("first source difference handles empty, appended and removed source text", () => {
+  const newline = "before\r\n";
+  for (const [historical, current] of [
+    ["", "after"],
+    ["before", ""],
+  ] as const)
+    assert.deepEqual(firstSourceDifference(historical, current), {
+      offset: 0,
+      historicalLine: 1,
+      currentLine: 1,
+    });
+  for (const [historical, current] of [
+    [newline, newline + "after"],
+    [newline + "before", newline],
+  ] as const)
+    assert.deepEqual(firstSourceDifference(historical, current), {
+      offset: newline.length,
+      historicalLine: 2,
+      currentLine: 2,
+    });
+  assert.deepEqual(firstSourceDifference("😁", "😂"), {
+    offset: 1,
+    historicalLine: 1,
+    currentLine: 1,
+  });
 });

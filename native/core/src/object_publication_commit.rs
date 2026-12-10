@@ -1,5 +1,5 @@
 //! The sole acceptance transaction for object, stages, queue and command history.
-use super::{Operation, Published, State, Stored};
+use super::{Published, State, Stored};
 use crate::{
     object_catalog::{self, ObjectRecord, ObjectVersion},
     object_command_receipt::{Command, MAX_REVISION},
@@ -98,15 +98,60 @@ pub(super) fn validate_headroom(db: &Connection, saved: &Stored) -> Result<()> {
     Ok(())
 }
 
+// Borrow the full receipt for its final write, with a temporary terminal
+// header. Restore the pending header before commit, including on unwind.
+struct FinalTransition<'a> {
+    saved: &'a mut Stored,
+    previous: Option<(State, Option<String>, Option<Published>)>,
+}
+
+impl<'a> FinalTransition<'a> {
+    fn stage(saved: &'a mut Stored, result: Published) -> Self {
+        let operation = &mut saved.operation;
+        let previous = Some((
+            std::mem::replace(&mut operation.state, State::Published),
+            operation.error.take(),
+            operation.result.replace(result),
+        ));
+        Self { saved, previous }
+    }
+}
+
+impl Drop for FinalTransition<'_> {
+    fn drop(&mut self) {
+        if let Some((state, error, result)) = self.previous.take() {
+            let operation = &mut self.saved.operation;
+            operation.state = state;
+            operation.error = error;
+            operation.result = result;
+        }
+    }
+}
+
 pub(super) fn commit(
     runtime: &ProjectRuntime,
+    saved: &mut Stored,
+    preflight: impl FnOnce(&Connection, &Stored) -> Result<()>,
+) -> Result<()> {
+    let result = super::transact(runtime, |db| {
+        preflight(db, saved)?;
+        write_acceptance(runtime, db, saved)
+    })?;
+    saved.operation.state = State::Published;
+    saved.operation.error = None;
+    saved.operation.result = Some(result);
+    Ok(())
+}
+
+fn write_acceptance(
+    runtime: &ProjectRuntime,
     db: &Connection,
-    mut saved: Stored,
-) -> Result<Operation> {
-    let command = command(runtime, &saved)?;
+    saved: &mut Stored,
+) -> Result<Published> {
+    let command = command(runtime, saved)?;
     ensure!(command.replay(db)?.is_none(), "OBJECT_REQUEST_CONFLICT");
-    let object = object(&saved)?;
-    let (fine, medium, run, queue) = records(&saved)?;
+    let object = object(saved)?;
+    let (fine, medium, run, queue) = records(saved)?;
     let mut plan = store::plan_state(db, &object.project_id)?;
     plan.revision = increment(plan.revision)?;
     object_catalog::validate_write(db, &object)?;
@@ -126,15 +171,14 @@ pub(super) fn commit(
     command.save(db, object.clone(), Some(version.version_id.clone()))?;
     super::deferred::commit(db, &saved.operation)?;
     plan = store::plan_state(db, &object.project_id)?;
-    saved.operation.state = State::Published;
-    saved.operation.error = None;
-    saved.operation.result = Some(Published {
+    let result = Published {
         version_id: version.version_id.clone(),
         object_revision: object.revision,
         task_revision: medium.revision,
         run_revision: run.revision,
         plan_revision: plan.revision,
-    });
-    super::storage::save(db, &saved)?;
-    Ok(saved.operation)
+    };
+    let transition = FinalTransition::stage(saved, result.clone());
+    super::storage::save(db, transition.saved)?;
+    Ok(result)
 }

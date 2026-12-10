@@ -236,3 +236,91 @@ fn publication_abort_restores_the_accepted_head_and_keeps_frozen_candidate() -> 
     );
     Ok(())
 }
+
+#[test]
+fn publication_failed_sql_commit_retains_pending_header_and_retry_identity() -> Result<()> {
+    let f = fixture()?;
+    let request = multiple_files(&f)?;
+    let object_before = f.object("hero")?;
+    let plan_before = object_tasks::snapshot(&f.runtime, "project-1")?;
+    let queue_before = object_tasks::queue(&f.runtime, "project-1")?;
+    let versions_before = f.count("object_version")?;
+    let key = crate::framework_checks::digest(&(&request.project_id, &request.request_id))?;
+    let read_receipt = |store: &crate::store::Store| -> Result<String> {
+        Ok(store.connection.query_row(
+            "SELECT value FROM entities WHERE kind='object_publication' AND id=?",
+            [&key],
+            |row| row.get(0),
+        )?)
+    };
+    {
+        let handle = f.runtime.store();
+        let store = handle.lock().unwrap();
+        store.connection.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE publication_probe_parent(id INTEGER PRIMARY KEY);
+             CREATE TABLE publication_probe_child(parent INTEGER NOT NULL
+                 REFERENCES publication_probe_parent(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER publication_probe_fail AFTER INSERT ON entities
+             WHEN NEW.kind='object_version'
+             BEGIN INSERT INTO publication_probe_child(parent) VALUES(1); END;",
+        )?;
+    }
+    let pending = publication::publish(&f.runtime, &request)?;
+    assert_eq!(pending.state, State::Applying);
+    assert!(pending.result.is_none());
+    assert!(
+        pending
+            .error
+            .as_deref()
+            .is_some_and(|text| text.contains("FOREIGN KEY constraint failed")),
+        "{pending:?}"
+    );
+    assert_eq!(
+        publication::list(&f.runtime, "project-1", &request.target.task_id)?,
+        vec![pending.clone()]
+    );
+    assert_eq!(f.object("hero")?, object_before);
+    assert_eq!(
+        object_tasks::snapshot(&f.runtime, "project-1")?,
+        plan_before
+    );
+    assert_eq!(object_tasks::queue(&f.runtime, "project-1")?, queue_before);
+    assert_eq!(f.count("object_version")?, versions_before);
+    assert_eq!(fs::read(f.temp.path().join("a.txt"))?, b"first");
+    assert_eq!(fs::read(f.temp.path().join("z.txt"))?, b"last");
+
+    {
+        let handle = f.runtime.store();
+        let store = handle.lock().unwrap();
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT count(*) FROM publication_probe_child",
+                [],
+                |row| row.get::<_, i64>(0)
+            )?,
+            0
+        );
+        let row: serde_json::Value = serde_json::from_str(&read_receipt(&store)?)?;
+        assert_eq!(row["operation"], serde_json::to_value(&pending)?);
+        let writes = row["writes"].as_array().unwrap();
+        assert!(writes.iter().any(|path| path == "a.txt"));
+        assert!(writes.iter().any(|path| path == "z.txt"));
+        store.connection.execute_batch(
+            "DROP TRIGGER publication_probe_fail;
+             DROP TABLE publication_probe_child;
+             DROP TABLE publication_probe_parent;",
+        )?;
+    }
+
+    let published = publication::publish(&f.runtime, &request)?;
+    assert_eq!(published.state, State::Published);
+    assert_eq!(published.version_id, pending.version_id);
+    assert!(published.error.is_none());
+    assert!(published.result.is_some());
+    let settled = read_receipt(&f.runtime.store().lock().unwrap())?;
+    assert_eq!(publication::publish(&f.runtime, &request)?, published);
+    assert_eq!(read_receipt(&f.runtime.store().lock().unwrap())?, settled);
+    assert_eq!(f.count("object_version")?, versions_before + 1);
+    Ok(())
+}

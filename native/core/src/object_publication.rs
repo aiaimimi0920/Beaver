@@ -261,16 +261,15 @@ pub(crate) fn execute_with(
         let retained_input =
             files::verify_retained_input(runtime, &saved.source, &saved.operation.preview);
         let dependencies = gltf::check(runtime, &saved.source, &saved.operation.preview);
-        transact(runtime, |db| {
-            storage::validate_current(runtime, db, &saved)?;
+        commit::commit(runtime, &mut saved, |db, saved| {
+            storage::validate_current(runtime, db, saved)?;
             retained_input?;
             dependencies?;
-            files::verify_applied(runtime, &saved)?;
-            commit::commit(runtime, db, saved.clone())
+            files::verify_applied(runtime, saved)
         })
     })();
     match result {
-        Ok(operation) => Ok(operation),
+        Ok(()) => Ok(saved.operation),
         Err(error) => transact(runtime, |db| {
             storage::record_error(db, saved, format!("{error:#}"))
         }),

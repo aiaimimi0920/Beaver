@@ -48,6 +48,17 @@ fn object_blender_real_orbit_ignores_render_hidden_mesh_bounds() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires BEAVER_TEST_BLENDER and a graphical Blender render device"]
+fn object_blender_real_render_only_array_keeps_framed_orbit_receipts() -> Result<()> {
+    let reference = exercise_array_orbit("render-viewport-array")?
+        .context("Viewport-aligned Blender reference frames missing")?;
+    let preview = exercise_array_orbit("render-only-array")?
+        .context("Render-only Blender preview frames missing")?;
+    assert_eq!(preview, reference);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires BEAVER_TEST_BLENDER with the native mathutils engine"]
 fn object_blender_real_shared_vertex_cache_is_local_to_object() -> Result<()> {
     let engine = std::env::var("BEAVER_TEST_BLENDER").context("Set BEAVER_TEST_BLENDER")?;
@@ -97,7 +108,14 @@ fn object_blender_real_shared_vertex_cache_is_local_to_object() -> Result<()> {
     Ok(())
 }
 
+type ArrayOrbit = [(Value, [u8; 32]); 3];
+
 fn exercise(mode: &str) -> Result<()> {
+    exercise_array_orbit(mode).map(|_| ())
+}
+
+fn exercise_array_orbit(mode: &str) -> Result<Option<ArrayOrbit>> {
+    let array_case = matches!(mode, "render-viewport-array" | "render-only-array");
     let engine = std::env::var("BEAVER_TEST_BLENDER").context("Set BEAVER_TEST_BLENDER")?;
     let (f, target) = capture(&engine, mode)?;
     let receipt = enqueue(
@@ -116,7 +134,7 @@ fn exercise(mode: &str) -> Result<()> {
         }),
         Arc::new(|| {}),
     )?;
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<Option<ArrayOrbit>> {
         let start = Instant::now();
         loop {
             let value = latest(&f.runtime, &target)?;
@@ -148,7 +166,7 @@ fn exercise(mode: &str) -> Result<()> {
         let first = wait(&service, &read, 0)?;
         assert_eq!(first["width"], 960);
         assert_eq!(first["picking"]["capability"], "frozen-static-mesh-ray");
-        if mode == "collection-instance" {
+        if mode == "collection-instance" || array_case {
             assert_eq!(first["picking"]["triangles"], 0);
             assert_eq!(first["picking"]["skipped"], 1);
         }
@@ -175,7 +193,7 @@ fn exercise(mode: &str) -> Result<()> {
             view["camera"] = json!({"yaw":0.025,"pitch":0.01,"panX":0,"panY":0,"zoom":0});
         } else if mode == "collection-instance" {
             view["camera"] = json!({"yaw":100,"pitch":0,"panX":0,"panY":0,"zoom":0});
-        } else if mode == "direct-hidden-far" {
+        } else if mode == "direct-hidden-far" || array_case {
             view["camera"] = json!({"yaw":36,"pitch":-13,"panX":0,"panY":0,"zoom":0});
         }
         service.preview("validation.preview.view", &view)?;
@@ -293,6 +311,30 @@ fn exercise(mode: &str) -> Result<()> {
             ensure!(start.elapsed() < Duration::from_secs(10), "Close timeout");
             std::thread::sleep(Duration::from_millis(100));
         }
+
+        if array_case {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            let observe = |frame: &Value| -> Result<(Value, [u8; 32])> {
+                let bytes = STANDARD.decode(
+                    frame["dataUrl"]
+                        .as_str()
+                        .and_then(|url| url.strip_prefix("data:image/png;base64,"))
+                        .context("Expected Blender PNG data URL")?,
+                )?;
+                let pixels = image::load_from_memory(&bytes)?.to_rgba8();
+                Ok((
+                    frame["camera"].clone(),
+                    Sha256::digest(pixels.as_raw()).into(),
+                ))
+            };
+            // The archive above validates exact snapshot/frame identities. Separate
+            // renderer processes only differ in incidental PNG text timestamps.
+            return Ok(Some([
+                observe(&first)?,
+                observe(&moved)?,
+                observe(&frozen)?,
+            ]));
+        }
         let reopened = service.preview("validation.preview.open", &other)?;
         let second = json!({"projectId":target.project_id,"sessionId":reopened["sessionId"]});
         wait(&service, &second, 0)?;
@@ -349,7 +391,7 @@ fn exercise(mode: &str) -> Result<()> {
         )?;
         assert_eq!(saved["frames"], json!([archived]));
         reader.shutdown()?;
-        Ok(())
+        Ok(None)
     })();
     service.shutdown()?;
     result

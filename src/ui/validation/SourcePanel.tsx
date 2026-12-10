@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { call } from "../api";
 import { Field } from "../components";
 import { errorMessage } from "../notification-state";
@@ -60,6 +60,68 @@ export function visibleSourceComparison(
   };
 }
 
+// This locates the first different underlying character, not a semantic code diff.
+export function firstSourceDifference(previous: string, current: string) {
+  const length = Math.min(previous.length, current.length);
+  let offset = 0;
+  while (
+    offset < length &&
+    previous.charCodeAt(offset) === current.charCodeAt(offset)
+  )
+    offset++;
+  if (offset === length && previous.length === current.length) return undefined;
+  const lineAt = (text: string) => {
+    let line = 1;
+    for (let index = 0; index < offset; index++) {
+      const code = text.charCodeAt(index);
+      if (code === 10 || (code === 13 && text.charCodeAt(index + 1) !== 10))
+        line++;
+    }
+    return line;
+  };
+  return {
+    offset,
+    historicalLine: lineAt(previous),
+    currentLine: lineAt(current),
+  };
+}
+
+function revealSourceOffset(pre: HTMLPreElement | null, offset: number) {
+  const text = pre?.firstChild;
+  if (!pre || !(text instanceof Text)) return;
+  const previous = text.data.charCodeAt(offset - 1);
+  const current = text.data.charCodeAt(offset);
+  // Anchor on the visible edge of a CRLF or an intact surrogate glyph.
+  if (
+    (previous === 13 && current === 10) ||
+    (previous >= 0xd800 &&
+      previous <= 0xdbff &&
+      current >= 0xdc00 &&
+      current <= 0xdfff)
+  )
+    offset--;
+  const range = document.createRange();
+  const rect = (start: number, end = start) => {
+    range.setStart(text, start);
+    range.setEnd(text, end);
+    return range.getBoundingClientRect();
+  };
+  offset = Math.min(offset, text.length);
+  let location = rect(offset);
+  // Zero-width line terminators may have no collapsed text rectangle.
+  if (!location.height && offset > 0) location = rect(offset - 1, offset);
+  if (!location.height && offset < text.length)
+    location = rect(offset, offset + 1);
+  const viewport = pre.getBoundingClientRect();
+  if (!location.height) return;
+  pre.scrollTop += location.top - viewport.top - pre.clientHeight / 4;
+  if (
+    location.left < viewport.left + 12 ||
+    location.right >= viewport.left + pre.clientWidth - 12
+  )
+    pre.scrollLeft += location.left - viewport.left - pre.clientWidth / 4;
+}
+
 export function SourcePanel({
   run,
   references,
@@ -88,6 +150,13 @@ function ScopedSourcePanel({
   const [remembered, remember] = useState<{
     scope: string;
     source: HistoricalSource;
+  }>();
+  const previousCode = useRef<HTMLPreElement>(null);
+  const currentCode = useRef<HTMLPreElement>(null);
+  const [jump, setJump] = useState<{
+    request: number;
+    historicalLine: number;
+    currentLine: number;
   }>();
   const { projectId, id: runId, snapshotId } = run;
   const scope = JSON.stringify([projectId, runId, snapshotId, relative(path)]);
@@ -131,6 +200,25 @@ function ScopedSourcePanel({
     };
   }, [path, request, projectId, runId, snapshotId, scope]);
 
+  const canJump =
+    current &&
+    current.current !== null &&
+    current.current !== current.historical;
+  const goToDifference = () => {
+    if (!current || current.current === null) return;
+    const difference = firstSourceDifference(
+      current.historical,
+      current.current,
+    );
+    if (!difference) return;
+    revealSourceOffset(previousCode.current, difference.offset);
+    revealSourceOffset(currentCode.current, difference.offset);
+    setJump({
+      request,
+      historicalLine: difference.historicalLine,
+      currentLine: difference.currentLine,
+    });
+  };
   const sources = { author: "流程作者", runtime: "运行时报告", ai: "AI 推断" };
   return (
     <section className="validation-source">
@@ -179,15 +267,30 @@ function ScopedSourcePanel({
                   ? " · 上次读取时内容相同"
                   : " · 上次读取时内容已变化")}
           </p>
+          {canJump && (
+            <>
+              <button type="button" onClick={goToDifference}>
+                跳到首处文字差异
+              </button>
+              <output aria-live="polite" style={{ marginInlineStart: 8 }}>
+                {jump?.request === request && (
+                  <>
+                    首处文字差异：历史第 {jump.historicalLine} 行，当前第{" "}
+                    {jump.currentLine} 行。
+                  </>
+                )}
+              </output>
+            </>
+          )}
           <div className="validation-source-grid">
             <section>
               <h4>{current ? "画面对应的历史代码" : "上次核对的历史代码"}</h4>
-              <pre>{historical.historical}</pre>
+              <pre ref={previousCode}>{historical.historical}</pre>
             </section>
             {current && (
               <section>
                 <h4>当前代码（上次读取）</h4>
-                <pre>
+                <pre ref={currentCode}>
                   {current.current ??
                     "上次未读取到当前文件：可能不存在、过大或非 UTF-8 文本。"}
                 </pre>

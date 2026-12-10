@@ -6,6 +6,10 @@ import type { ObjectTaskWorkspace } from "./object-task-workspace";
 import type { ObjectTaskWorkspaceState } from "./object-task-workspace";
 import { ObjectTaskAssumptionsEditor } from "./ObjectTaskAssumptionsEditor";
 import { ObjectTaskBaselineEditor } from "./ObjectTaskBaselineEditor";
+import {
+  draftObjectOptions,
+  ObjectTaskDraftObjectSelect,
+} from "./ObjectTaskDraftObjectSelect";
 import { ObjectTaskDependencyInput } from "./ObjectTaskDependencyInput";
 import {
   draftParentChoices,
@@ -79,11 +83,7 @@ export function ObjectTaskDraftEditor({
     medium: parentOptionElements(parentChoices.byChild.medium.options),
     fine: parentOptionElements(parentChoices.byChild.fine.options),
   };
-  const sharedObjectOptions = objectChoices(state).map((object) => (
-    <option key={object.id} value={object.id}>
-      {object.name || object.id}
-    </option>
-  ));
+  const objectOptions = draftObjectOptions(objectChoices(state));
   return (
     <section
       className="object-task-editor"
@@ -401,22 +401,15 @@ export function ObjectTaskDraftEditor({
                 }
               />
             </label>
-            <label>
-              对象 ID
-              <select
-                value={task.objectId ?? ""}
-                onChange={(event) =>
-                  workspace.updatePlan(
-                    updateTask(state.plan, task.id, {
-                      objectId: event.currentTarget.value || null,
-                    }),
-                  )
-                }
-              >
-                <option value="">未绑定对象</option>
-                {sharedObjectOptions}
-              </select>
-            </label>
+            <ObjectTaskDraftObjectSelect
+              objectId={task.objectId}
+              choices={objectOptions}
+              change={(objectId) =>
+                workspace.updatePlan(
+                  updateTask(state.plan, task.id, { objectId }),
+                )
+              }
+            />
             {task.granularity === "medium" && (
               <ObjectTaskBaselineEditor
                 baseline={task.baseline}
