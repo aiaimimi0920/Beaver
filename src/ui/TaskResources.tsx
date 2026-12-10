@@ -83,7 +83,10 @@ function ScopedTaskResources({
   const items = catalog?.items ?? [];
   const [selected, setSelected] = useState("");
   const [revision, refresh] = useState(0);
-  const [text, setText] = useState("");
+  const [textResult, setTextResult] = useState<
+    { key: string; content: string } | { key: string; error: string }
+  >();
+  const textRead = useRef<{ key: string } | undefined>(undefined);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<ResourceDraft>();
   const [busy, setBusy] = useState(false);
@@ -162,22 +165,42 @@ function ScopedTaskResources({
   const readable =
     /\.(md|txt|log|json|gd|tscn|tres|cfg|godot|csv|po|pot)$/i.test(selected);
   const url = assetUrl(`task-${task.id}`, selected, String(revision));
-  useEffect(() => {
-    let live = true;
-    setText("");
-    setError("");
-    if (item?.exists && readable)
-      void call<string>("task.resourceText", { id: task.id, path: selected })
-        .then((value) => {
-          if (live) setText(value);
-        })
-        .catch((e: unknown) => {
-          if (live) setText(String(e));
-        });
+  const textKey =
+    currentCatalog && readable && item?.exists
+      ? JSON.stringify([task.projectId, task.id, revision, selected])
+      : "";
+  const currentText =
+    textKey && textResult?.key === textKey ? textResult : undefined;
+  // A later selection may reuse the same path; only its new read can settle.
+  useLayoutEffect(() => {
+    textRead.current = undefined;
+    setTextResult(undefined);
     return () => {
-      live = false;
+      textRead.current = undefined;
     };
+  }, [textKey]);
+  useEffect(() => {
+    setError("");
   }, [task.id, selected, revision, item?.exists, readable]);
+  useEffect(() => {
+    if (!paneVisible || !textKey || textRead.current?.key === textKey) return;
+    const request = { key: textKey };
+    textRead.current = request;
+    void call<unknown>("task.resourceText", { id: task.id, path: selected })
+      .then((value) => {
+        if (typeof value !== "string") throw new Error("文件内容响应不符");
+        if (textRead.current === request)
+          setTextResult({ key: textKey, content: value });
+      })
+      .catch((reason: unknown) => {
+        if (textRead.current === request)
+          setTextResult({
+            key: textKey,
+            error: String(reason) || "文件读取失败",
+          });
+      });
+  }, [paneVisible, selected, task.id, textKey]);
+
   return (
     <section ref={pane} className="task-resources">
       <header>
@@ -332,10 +355,22 @@ function ScopedTaskResources({
           />
         ) : /\.(glb|gltf|obj)$/i.test(selected) ? (
           <ModelPreview url={url} fit readObjMtl={readObjMtl} />
+        ) : readable && currentText && "error" in currentText ? (
+          <div role="alert">
+            <PagedText text={currentText.error} label="文件读取错误" />
+          </div>
+        ) : readable && !currentText ? (
+          <p role="status">
+            {currentCatalog ? "等待读取当前文件…" : "等待当前文件清单…"}
+          </p>
         ) : (
           <PagedText
             key={selected}
-            text={readable ? text : "此格式请在工作副本中用对应工具查看。"}
+            text={
+              currentText && "content" in currentText
+                ? currentText.content
+                : "此格式请在工作副本中用对应工具查看。"
+            }
             label="任务文件内容"
           />
         )}

@@ -35,29 +35,46 @@ pub(crate) async fn execute(
     execute_lease(runtime, lease, factory, cancelled, controls).await
 }
 
+async fn inspect_lease<T: Send + 'static>(
+    lease: Lease,
+    failure: &'static str,
+    inspect: impl FnOnce(&Attempt) -> T + Send + 'static,
+) -> Result<(Lease, T), String> {
+    // The worker only reads the attempt; return the same writer to its caller
+    // rather than deep-copying its frozen file maps for a short inspection.
+    tokio::task::spawn_blocking(move || {
+        let result = inspect(lease.record());
+        (lease, result)
+    })
+    .await
+    .map_err(|_| failure.into())
+}
+
 pub(crate) async fn execute_lease(
     runtime: ProjectRuntime,
-    mut lease: Lease,
+    lease: Lease,
     factory: Factory,
     cancelled: Arc<AtomicBool>,
     mut controls: mpsc::Receiver<Control>,
 ) -> Result<(), String> {
     let launch_runtime = runtime.clone();
-    let record = lease.record().clone();
     let stop = cancelled.clone();
-    let launch = tokio::task::spawn_blocking(move || {
-        if stop.load(Ordering::SeqCst) {
-            return Ok(None);
-        }
-        factory(&record, &launch_runtime).map(Some)
-    })
-    .await
-    .map_err(|_| "OBJECT_ATTEMPT_LAUNCH_WORKER_FAILED")?;
-    let result = match launch {
+    let (lease, launch) = inspect_lease(
+        lease,
+        "OBJECT_ATTEMPT_LAUNCH_WORKER_FAILED",
+        move |record| {
+            if stop.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            factory(record, &launch_runtime).map(Some)
+        },
+    )
+    .await?;
+    let (lease, (state, error)) = match launch {
         Ok(Some(launch)) if !cancelled.load(Ordering::SeqCst) => {
             run_with_preflight(
                 &runtime,
-                &mut lease,
+                lease,
                 launch,
                 &cancelled,
                 &mut controls,
@@ -66,14 +83,19 @@ pub(crate) async fn execute_lease(
             .await?
         }
         Ok(_) => (
-            State::Interrupted,
-            Some("OBJECT_ATTEMPT_INTERRUPTED".into()),
+            lease,
+            (
+                State::Interrupted,
+                Some("OBJECT_ATTEMPT_INTERRUPTED".into()),
+            ),
         ),
-        Err(_) => (State::Failed, Some("OBJECT_ATTEMPT_LAUNCH_FAILED".into())),
+        Err(_) => (
+            lease,
+            (State::Failed, Some("OBJECT_ATTEMPT_LAUNCH_FAILED".into())),
+        ),
     };
     // The RPC path returns only after close succeeds; a failed close deliberately
     // keeps the attempt running and stops the scheduler without a checkpoint.
-    let (state, error) = result;
     tokio::task::spawn_blocking(move || {
         object_attempt::finish(&runtime, lease, state, error, &cancelled)
     })
@@ -92,19 +114,40 @@ pub(crate) fn workspace_input_matches(files: &Files, record: &Attempt) -> anyhow
 
 pub(crate) async fn run_with_preflight(
     runtime: &ProjectRuntime,
-    lease: &mut Lease,
+    lease: Lease,
     launch: Launch,
     cancelled: &AtomicBool,
     controls: &mut mpsc::Receiver<Control>,
     verify_input: impl FnOnce(&Files, &Attempt) -> anyhow::Result<bool> + Send + 'static,
-) -> Result<(State, Option<String>), String> {
-    object_attempt::validate(runtime, lease).map_err(|error| error.to_string())?;
+) -> Result<(Lease, (State, Option<String>)), String> {
+    object_attempt::validate(runtime, &lease).map_err(|error| error.to_string())?;
     let files = runtime.files();
-    let record = lease.record().clone();
-    let matches_input = tokio::task::spawn_blocking(move || verify_input(&files, &record))
-        .await
-        .map_err(|_| "OBJECT_ATTEMPT_INPUT_WORKER_FAILED")?
-        .map_err(|error| error.to_string())?;
+    let (mut lease, matches_input) =
+        inspect_lease(lease, "OBJECT_ATTEMPT_INPUT_WORKER_FAILED", move |record| {
+            verify_input(&files, record)
+        })
+        .await?;
+    let matches_input = matches_input.map_err(|error| error.to_string())?;
+    let outcome = run_verified_input(
+        runtime,
+        &mut lease,
+        launch,
+        cancelled,
+        controls,
+        matches_input,
+    )
+    .await?;
+    Ok((lease, outcome))
+}
+
+async fn run_verified_input(
+    runtime: &ProjectRuntime,
+    lease: &mut Lease,
+    launch: Launch,
+    cancelled: &AtomicBool,
+    controls: &mut mpsc::Receiver<Control>,
+    matches_input: bool,
+) -> Result<(State, Option<String>), String> {
     if !matches_input {
         return Ok((State::Failed, Some("OBJECT_ATTEMPT_INPUT_CHANGED".into())));
     }

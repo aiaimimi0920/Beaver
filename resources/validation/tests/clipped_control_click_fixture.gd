@@ -91,6 +91,18 @@ func verify() -> void:
 	var rotated := surface(frame, "Rotated", Vector2(0, 45), Vector2(24, 50))
 	rotated.rotation = 0.15
 
+	# Mirroring a target or a clipping parent changes the sign, not the visible area.
+	var ordinary_clip := surface(scene, "MirroredTargetFrame", Vector2(150, 105), Vector2(80, 50))
+	ordinary_clip.clip_contents = true
+	var mirrored_target := surface(ordinary_clip, "MirroredTarget", Vector2(140, 5), Vector2(100, 35))
+	mirrored_target.scale = Vector2(-1, 1)
+	var mirrored_clip := surface(scene, "MirroredFrame", Vector2(370, 105), Vector2(80, 50))
+	mirrored_clip.scale = Vector2(-1, 1)
+	mirrored_clip.clip_contents = true
+	var mirrored_parent := surface(mirrored_clip, "UnderMirroredParent", Vector2(60, 5), Vector2(100, 35))
+	var mirrored_fully_visible := surface(mirrored_clip, "FullUnderMirror", Vector2(10, 3), Vector2(20, 22))
+	var mirrored_outside := surface(mirrored_clip, "OutsideUnderMirror", Vector2(100, 2), Vector2(30, 25))
+
 	var scroller := ScrollContainer.new()
 	scroller.position = Vector2(245, 30)
 	scroller.size = Vector2(115, 50)
@@ -118,10 +130,21 @@ func verify() -> void:
 	var absent := await driver.execute_step({"kind":"click","node":str(outside.get_path())})
 	check(absent.is_empty() and outside.buttons.is_empty(), "fully outside old no-event behavior")
 
+	check(driver.click_location(mirrored_target) != original_center(mirrored_target), "mirrored target center must move")
+	await click_receipt(driver, mirrored_target, mirrored_target, Vector2(80, 17.5))
+	check(driver.click_location(mirrored_parent) != original_center(mirrored_parent), "mirrored parent center must move")
+	await click_receipt(driver, mirrored_parent, mirrored_parent, Vector2(10, 17.5))
+	check(driver.click_location(mirrored_fully_visible) == original_center(mirrored_fully_visible), "fully visible mirrored center unchanged")
+	await click_receipt(driver, mirrored_fully_visible, mirrored_fully_visible, Vector2(10, 11))
+	check(driver.click_location(mirrored_outside) == original_center(mirrored_outside), "fully clipped mirrored fallback")
+	var mirrored_missing := await driver.execute_step({"kind":"click","node":str(mirrored_outside.get_path())})
+	check(mirrored_missing.is_empty() and mirrored_outside.buttons.is_empty(), "fully clipped mirrored old no-event behavior")
+
 	var cover := surface(scene, "Cover", Vector2(100, 30), Vector2(20, 50))
 	await process_frame
 	await click_receipt(driver, partial, cover, Vector2(10, 22.5))
 	driver.send_replay_key(KEY_CTRL, false)
 	if failures == 0:
 		print("clipped_control_click_fixture_ok: partial, nested, scrolling, overlay, and parity")
+		print("clipped_control_mirrored_geometry_fixture_ok: reflected target and ancestor")
 	quit(1 if failures > 0 else 0)

@@ -232,11 +232,11 @@ func axis_aligned_clip_rect(control: Control) -> Rect2:
 		not transform.is_finite()
 		or transform.x.y != 0.0
 		or transform.y.x != 0.0
-		or transform.x.x <= 0.0
-		or transform.y.y <= 0.0
+		or transform.x.x == 0.0
+		or transform.y.y == 0.0
 	):
 		return Rect2()
-	return Rect2(transform.origin, Vector2(transform.x.x, transform.y.y) * control.size)
+	return Rect2(transform.origin, Vector2(transform.x.x, transform.y.y) * control.size).abs()
 
 
 func visible_clipped_center(node: Control, original: Vector2) -> Vector2:

@@ -24,6 +24,13 @@ enum Scene {
     TexturedHelper,
     OnlyTransparent,
     BeyondOriginalRange,
+    ZeroAlphaCutout,
+    AtCutoff,
+    ZeroCutoff,
+    OnlyCutout,
+    CutoutBeyondOriginalRange,
+    MixedCutout,
+    TexturedCutout,
 }
 
 fn model(scene: Scene) -> Value {
@@ -53,15 +60,21 @@ fn model(scene: Scene) -> Value {
             "extensions":{"KHR_materials_unlit":{}}
         })
     };
-    let mode = if scene == Scene::WithOpaque {
-        "OPAQUE"
-    } else {
-        "BLEND"
+    let mode = match scene {
+        Scene::WithOpaque => "OPAQUE",
+        Scene::ZeroAlphaCutout
+        | Scene::AtCutoff
+        | Scene::ZeroCutoff
+        | Scene::OnlyCutout
+        | Scene::CutoutBeyondOriginalRange
+        | Scene::MixedCutout
+        | Scene::TexturedCutout => "MASK",
+        _ => "BLEND",
     };
-    let alpha = if scene == Scene::WithTranslucent {
-        0.5
-    } else {
-        0.0
+    let alpha = match scene {
+        Scene::WithTranslucent | Scene::AtCutoff => 0.5,
+        Scene::TexturedCutout => 1.0,
+        _ => 0.0,
     };
     let mut model = json!({
         "asset":{"version":"2.0"}, "extensionsUsed":["KHR_materials_unlit"],
@@ -89,8 +102,8 @@ fn model(scene: Scene) -> Value {
     });
     match scene {
         Scene::Subject => model["scenes"][0]["nodes"] = json!([0]),
-        Scene::OnlyTransparent => model["scenes"][0]["nodes"] = json!([1]),
-        Scene::MixedSurfaces => {
+        Scene::OnlyTransparent | Scene::OnlyCutout => model["scenes"][0]["nodes"] = json!([1]),
+        Scene::MixedSurfaces | Scene::MixedCutout => {
             model["scenes"][0]["nodes"] = json!([0]);
             model["meshes"][0]["primitives"]
                 .as_array_mut()
@@ -102,13 +115,16 @@ fn model(scene: Scene) -> Value {
             model["nodes"][1]["children"] = json!([0]);
             model["nodes"][0]["translation"] = json!([-25, 0, 0]);
         }
-        Scene::TexturedHelper => {
+        Scene::TexturedHelper | Scene::TexturedCutout => {
             model["images"] = json!([{"uri":TEXTURE}]);
             model["textures"] = json!([{"source":0}]);
             model["materials"][1]["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index":0});
             model["meshes"][1]["primitives"][0]["attributes"]["TEXCOORD_0"] = json!(3);
         }
-        Scene::BeyondOriginalRange => model["nodes"][1]["translation"] = json!([2_000_000, 0, 0]),
+        Scene::BeyondOriginalRange | Scene::CutoutBeyondOriginalRange => {
+            model["nodes"][1]["translation"] = json!([2_000_000, 0, 0]);
+        }
+        Scene::ZeroCutoff => model["materials"][1]["alphaCutoff"] = json!(0.0),
         _ => (),
     }
     model
@@ -121,14 +137,20 @@ fn render(engine: &Path, scene: Scene) -> Result<Option<(RgbImage, u64)>> {
     let hash = format!("{:x}", Sha256::digest(&bytes));
     fs::write(root.join(MODEL), &bytes)?;
     let mut paths = vec![MODEL];
-    if scene == Scene::TexturedHelper {
-        RgbaImage::from_pixel(1, 1, Rgba([170, 10, 200, 255])).save(root.join(TEXTURE))?;
+    let textured = matches!(scene, Scene::TexturedHelper | Scene::TexturedCutout);
+    if textured {
+        let pixel = if scene == Scene::TexturedCutout {
+            [240, 15, 20, 255]
+        } else {
+            [170, 10, 200, 255]
+        };
+        RgbaImage::from_pixel(1, 1, Rgba(pixel)).save(root.join(TEXTURE))?;
         paths.push(TEXTURE);
     }
     let (mut run, target) = queue_version(&fixture, MODEL, &paths)?;
     assert_eq!(target.sha256, hash);
     fs::remove_file(root.join(MODEL))?;
-    if scene == Scene::TexturedHelper {
+    if textured {
         fs::remove_file(root.join(TEXTURE))?;
     }
     let files = fixture.runtime.files();
@@ -142,8 +164,14 @@ fn render(engine: &Path, scene: Scene) -> Result<Option<(RgbImage, u64)>> {
     );
     assert_eq!(fs::read(files.blob(&hash)?)?, bytes);
     assert!(run.confirmations.is_empty());
-    if matches!(scene, Scene::OnlyTransparent | Scene::BeyondOriginalRange) {
-        let reason = if scene == Scene::OnlyTransparent {
+    if matches!(
+        scene,
+        Scene::OnlyTransparent
+            | Scene::OnlyCutout
+            | Scene::BeyondOriginalRange
+            | Scene::CutoutBeyondOriginalRange
+    ) {
+        let reason = if matches!(scene, Scene::OnlyTransparent | Scene::OnlyCutout) {
             "EMPTY_FRAME"
         } else {
             "INVALID_BOUNDS"
@@ -219,5 +247,32 @@ fn gltf_static_preview_real_frames_subject_without_invisible_helpers() -> Result
     }
     assert!(render(engine, Scene::OnlyTransparent)?.is_none());
     assert!(render(engine, Scene::BeyondOriginalRange)?.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires BEAVER_TEST_GODOT and an available graphical renderer"]
+fn gltf_static_preview_real_frames_subject_without_zero_alpha_cutout() -> Result<()> {
+    let engine = std::env::var("BEAVER_TEST_GODOT")?;
+    let engine = Path::new(&engine);
+    let (reference, _) = render(engine, Scene::Subject)?.context("subject frame")?;
+    let (cutout, count) = render(engine, Scene::ZeroAlphaCutout)?.context("cutout frame")?;
+    assert_eq!(count, 1);
+    assert_eq!(cutout.as_raw(), reference.as_raw());
+
+    for scene in [Scene::AtCutoff, Scene::ZeroCutoff, Scene::TexturedCutout] {
+        let (image, count) = render(engine, scene)?.context("visible part of cutout")?;
+        let (span, red_pixels) = colors(&image);
+        assert_eq!(count, 2, "{scene:?}");
+        assert!(span > 0 && span < image.width() / 4, "{scene:?}");
+        assert!(red_pixels > 0, "{scene:?}");
+    }
+    let (mixed, count) = render(engine, Scene::MixedCutout)?.context("mixed cutout surfaces")?;
+    let (span, red_pixels) = colors(&mixed);
+    assert_eq!(count, 1);
+    assert!(span > 0 && span < mixed.width() / 4);
+    assert_eq!(red_pixels, 0);
+    assert!(render(engine, Scene::OnlyCutout)?.is_none());
+    assert!(render(engine, Scene::CutoutBeyondOriginalRange)?.is_none());
     Ok(())
 }

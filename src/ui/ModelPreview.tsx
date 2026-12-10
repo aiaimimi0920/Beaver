@@ -17,6 +17,7 @@ import {
 
 import { ModelPreviewAnimation } from "./model-preview-animation";
 import { applyObjDiffuse } from "./model-preview-obj";
+import { disposeModelPreview } from "./model-preview-resource-disposal";
 
 type Playback = {
   url: string;
@@ -194,7 +195,7 @@ export function ModelPreview({
       gltfMaterials?: unknown,
     ) => {
       if (dead) {
-        dispose(object);
+        disposeModelPreview(object);
         return;
       }
       model = object;
@@ -270,7 +271,7 @@ export function ModelPreview({
       controls.removeEventListener("change", viewChanged);
       controls.dispose();
       animation?.close();
-      if (model) dispose(model);
+      if (model) disposeModelPreview(model);
       renderer.dispose();
       // A retired canvas must not compete with still-active preview contexts.
       const context = renderer.getContext();
@@ -333,21 +334,6 @@ export function ModelPreview({
     </>
   );
 }
-function dispose(model: THREE.Object3D) {
-  model.traverse((o) => {
-    if (o instanceof THREE.Mesh) {
-      o.geometry.dispose();
-      for (const material of Array.isArray(o.material)
-        ? o.material
-        : [o.material]) {
-        for (const value of Object.values(material))
-          if (value instanceof THREE.Texture) value.dispose();
-        material.dispose();
-      }
-    }
-  });
-}
-
 function ClipControls({ playback }: { playback: Playback }) {
   const [active, setActive] = useState(false);
   const [index, setIndex] = useState(0);

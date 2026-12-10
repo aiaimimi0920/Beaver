@@ -264,3 +264,48 @@ fn archived_code_receipt_requires_every_explicit_directory_from_the_frozen_manif
     code::validate(&fixture.files, &run)?;
     Ok(())
 }
+
+#[test]
+fn archived_code_validation_checks_actual_frozen_manifest_bytes() -> anyhow::Result<()> {
+    use super::{code, repository, test_support::Fixture};
+    use std::fs;
+
+    let fixture = Fixture::new()?;
+    let original = br#" {"code":{"directories":["tests"]}}"#;
+    let manifest = fixture.project.join("beaver.validation.json");
+    fs::write(&manifest, original)?;
+    let mut run = fixture.run(None)?;
+    fixture.passing_code(&mut run)?;
+    code::validate(&fixture.files, &run)?;
+
+    let frozen = fixture
+        .files
+        .blob(&run.snapshot["beaver.validation.json"])?;
+    let mut replaced = *original;
+    replaced[0] = b'\t';
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(original)?,
+        serde_json::from_slice::<serde_json::Value>(&replaced)?
+    );
+    // Editing the working project is not a change to the historical candidate.
+    fs::write(&manifest, replaced)?;
+    code::validate(&fixture.files, &run)?;
+
+    fs::write(&frozen, replaced)?;
+    assert_eq!(
+        code::validate(&fixture.files, &run)
+            .unwrap_err()
+            .to_string(),
+        "Frozen validation manifest changed"
+    );
+    let log = repository::run_dir(&fixture.files, &run.id)?.join("gut.log");
+    fs::write(&log, "Changed GUT output")?;
+    assert!(code::validate(&fixture.files, &run)
+        .unwrap_err()
+        .to_string()
+        .contains("gut.log"));
+
+    fs::write(log, "Unit fixture: 1 passed")?;
+    fs::write(frozen, original)?;
+    code::validate(&fixture.files, &run)
+}

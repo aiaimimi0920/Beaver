@@ -174,7 +174,14 @@ pub fn validate(files: &Files, run: &Run) -> Result<()> {
         &report.cases,
     )?;
     let config: Value = match run.snapshot.get("beaver.validation.json") {
-        Some(hash) => serde_json::from_slice(&fs::read(files.blob(hash)?)?)?,
+        Some(hash) => {
+            let bytes = fs::read(files.blob(hash)?)?;
+            ensure!(
+                format!("{:x}", Sha256::digest(&bytes)) == *hash,
+                "Frozen validation manifest changed"
+            );
+            serde_json::from_slice(&bytes)?
+        }
         None => Value::Null,
     };
     let expected = scope::frozen(&config, &run.snapshot)?;

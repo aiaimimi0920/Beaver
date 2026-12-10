@@ -17,6 +17,7 @@ import { DeliveryPanel } from "./DeliveryPanel";
 import { DeliveryReviewDraft } from "./delivery-review-draft";
 import { useAssetState } from "./use-asset-state";
 import { useObserver } from "./use-observer";
+import { assetReferenceTabVisits } from "./asset-reference-tab-intent";
 import "./asset-task-window.css";
 import "./asset-preview.css";
 
@@ -35,6 +36,11 @@ export function AssetTaskWindow({ id }: { id: string }) {
     state?.task.status === "completed" || state?.task.status === "rolledBack";
   const observer = useObserver(id, finished);
   const [tab, setTab] = useState<keyof typeof tabs>("feedback");
+  const [tabVisits] = useState(assetReferenceTabVisits);
+  const selectTab = (next: keyof typeof tabs) => {
+    tabVisits.navigated();
+    setTab(next);
+  };
   const [conversationId, setConversationId] = useState(id);
   const [reference, setReference] = useState<AssetReference | null>(null);
   const [annotations, setAnnotations] = useState<AssetAnnotation[]>([]);
@@ -83,11 +89,21 @@ export function AssetTaskWindow({ id }: { id: string }) {
     if (scope?.mode !== mode || referenceBusy.current || feedbackLocked) return;
     referenceBusy.current = true;
     setSelecting(true);
-    return scope;
+    return { permit: scope, tabVisit: tabVisits.capture() };
   };
   const finishReferenceAction = () => {
     referenceBusy.current = false;
     setSelecting(false);
+  };
+  const attachReference = (image: AssetReference, visit: symbol) => {
+    setReference(image);
+    setAnnotations([]);
+    if (tabVisits.matches(visit)) setTab("feedback");
+    else
+      notify({
+        tone: "success",
+        text: "已定格画面，可回到“制作与修改”继续标注。",
+      });
   };
   const freeze = () => {
     if (!canCapture || (referenceMode === "observe" && finished)) return;
@@ -95,14 +111,12 @@ export function AssetTaskWindow({ id }: { id: string }) {
     if (!scope) return;
     void run(async () => {
       const image = await capture();
-      if (permit.current !== scope) return;
-      if (scope.mode === "observe") {
+      if (permit.current !== scope.permit) return;
+      if (scope.permit.mode === "observe") {
         notify({ tone: "success", text: "已保存观察画面" });
         return;
       }
-      setReference(image);
-      setAnnotations([]);
-      setTab("feedback");
+      attachReference(image, scope.tabVisit);
     }).finally(finishReferenceAction);
   };
   const pick = (frame: AssetFrame, point: Point) => {
@@ -111,21 +125,19 @@ export function AssetTaskWindow({ id }: { id: string }) {
     if (!scope) return;
     void run(async () => {
       const fixed = await freezeFrame(frame);
-      if (permit.current !== scope) return;
+      if (permit.current !== scope.permit) return;
       const selected = await call<AssetReference>("assetTask.pick", {
         id,
         referenceId: fixed.id,
         point,
       });
-      if (permit.current !== scope) return;
-      setReference(selected);
-      setAnnotations([]);
-      setTab("feedback");
+      if (permit.current !== scope.permit) return;
+      attachReference(selected, scope.tabVisit);
     }).finally(finishReferenceAction);
   };
   const openConversation = (target: string) => {
     setConversationId(target);
-    setTab("conversation");
+    selectTab("conversation");
   };
   const conversation =
     state?.tasks.find((task) => task.id === conversationId) ?? state?.task;
@@ -171,7 +183,7 @@ export function AssetTaskWindow({ id }: { id: string }) {
               locked={feedbackLocked || selecting}
               referenceMode={referenceMode}
               openDelivery={() => {
-                if (permit.current?.mode === "observe") setTab("delivery");
+                if (permit.current?.mode === "observe") selectTab("delivery");
               }}
               freeze={freeze}
               pick={pick}
@@ -182,7 +194,7 @@ export function AssetTaskWindow({ id }: { id: string }) {
                   <button
                     key={value}
                     aria-pressed={tab === value}
-                    onClick={() => setTab(value as keyof typeof tabs)}
+                    onClick={() => selectTab(value as keyof typeof tabs)}
                   >
                     {label}
                     {value === "history" &&
@@ -198,7 +210,7 @@ export function AssetTaskWindow({ id }: { id: string }) {
                 {state.asset.delivery ? (
                   <p className="asset-notice">
                     本任务按阶段交付。请在“阶段交付”中查看候选文件、批准或提出修改意见。
-                    <button onClick={() => setTab("delivery")}>
+                    <button onClick={() => selectTab("delivery")}>
                       查看交付{state.asset.delivery.pending ? " · 待审批" : ""}
                     </button>
                   </p>
@@ -245,7 +257,7 @@ export function AssetTaskWindow({ id }: { id: string }) {
                       run={run}
                       back={() => {
                         setConversationId(id);
-                        setTab("feedback");
+                        selectTab("feedback");
                       }}
                       open={openConversation}
                     />

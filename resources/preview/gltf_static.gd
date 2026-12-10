@@ -29,7 +29,7 @@ func receipt(status: String, mesh_count := 0, camera_source := CAMERA_ALGORITHM)
 	quit(0 if status == "complete" else 2)
 
 
-func definitely_transparent(mesh: MeshInstance3D) -> bool:
+func definitely_transparent(mesh: MeshInstance3D, allow_cutout: bool) -> bool:
 	if mesh.material_overlay != null:
 		return false
 	for index in mesh.mesh.get_surface_count():
@@ -41,8 +41,16 @@ func definitely_transparent(mesh: MeshInstance3D) -> bool:
 			material.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA
 			or material.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS
 		)
+		# A constant zero-alpha cutout paints no pixels either. Keep texture,
+		# vertex, coverage AA, near-zero cutoff and point classification conservative.
+		var zero_cutout := (
+			allow_cutout
+			and material.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+			and material.alpha_antialiasing_mode == BaseMaterial3D.ALPHA_ANTIALIASING_OFF
+			and material.alpha_scissor_threshold >= 1.0 / 255.0
+		)
 		if (
-			not alpha_mix
+			not (alpha_mix or zero_cutout)
 			or material.blend_mode != BaseMaterial3D.BLEND_MODE_MIX
 			or material.albedo_color.a != 0.0
 			or material.albedo_texture != null
@@ -105,7 +113,7 @@ func bounds_for(scene: Node) -> Dictionary:
 				if axes[1] <= MIN_SIZE and axes[2] > MIN_SIZE:
 					axial = axial_surface_kind(mesh.mesh)
 				if axes[1] > MIN_SIZE or axial != AxialKind.NONE:
-					var transparent := definitely_transparent(mesh)
+					var transparent := definitely_transparent(mesh, axial != AxialKind.POINTS)
 					# Don't change the empty classification of previously unframed
 					# one-axis points that are known to contribute no pixels.
 					if axial != AxialKind.POINTS or not transparent:
