@@ -1,0 +1,134 @@
+"""Simplify the pinna fan without changing its rim or its face attachment."""
+
+
+from source_pinna_retopology import ear_triangle_quality
+
+
+def simplify_pinna_fans(data, roots, protected):
+    import bmesh
+    from mathutils.geometry import closest_point_on_tri
+
+    bm = bmesh.new()
+    bm.from_mesh(data)
+    bm.verts.ensure_lookup_table()
+    bm.normal_update()
+    old = tuple(bm.verts)
+    pins = {old[i] for i in set(protected).union(*map(set, roots))}
+    anchors = [old[ids[0]].co.copy() for ids in roots]
+    region = bm.faces.layers.int["NormalRegion"]
+    mouth = bm.verts.layers.float_vector["MouthOpenDelta"]
+    crease = bm.edges.layers.float.get("crease_edge")
+    layers = tuple(bm.loops.layers.uv.values())
+    ear = {47, 48, 147, 148, 157, 158}
+
+    def triangulations(ring):
+        if len(ring) == 2:
+            yield ()
+            return
+        for i in range(1, len(ring) - 1):
+            for left in triangulations(ring[:i+1]):
+                for right in triangulations(ring[i:]):
+                    yield ((ring[0], ring[i], ring[-1]),) + left + right
+
+    def pose(v, animated):
+        return v.co + v[mouth] if animated else v.co
+
+    def evaluate(v):
+        if v in pins or len(v.link_faces) not in (3, 4, 5) or len(v.link_edges) != len(v.link_faces):
+            return
+        anchor = anchors[0 if v.co.x < 0 else 1]
+        if not (.002 < abs(v.co.x) - abs(anchor.x) < .031 and
+                -.009 < v.co.z - anchor.z < .027 and abs(v.co.y - anchor.y) < .026):
+            return
+        if any(not e.is_manifold or e.seam or not e.smooth or
+               (crease is not None and e[crease] > 0) for e in v.link_edges):
+            return
+        fs = tuple(v.link_faces)
+        tag = fs[0][region], fs[0].material_index, fs[0].smooth
+        if tag[0] not in ear or any(len(f.verts) != 3 or
+                (f[region], f.material_index, f.smooth) != tag for f in fs):
+            return
+        avg = fs[0].normal.copy()
+        for f in fs[1:]:
+            avg += f.normal
+        avg.normalize()
+        if any(f.normal.dot(avg) < .80 for f in fs):
+            return
+        next_vertex, uvs = {}, {}
+        for f in fs:
+            for loop in f.loops:
+                a, b = loop.vert, loop.link_loop_next.vert
+                if a == v:
+                    continue
+                if b != v:
+                    next_vertex[a] = b
+                values = tuple(loop[l].uv.copy() for l in layers)
+                if any((x-y).length > 1e-6 for x, y in zip(uvs.get(a, values), values)):
+                    return
+                uvs[a] = values
+        start = min(next_vertex, key=lambda w: w.index)
+        ring = [start]
+        while len(ring) < len(fs):
+            nxt = next_vertex.get(ring[-1])
+            if nxt is None or nxt in ring:
+                return
+            ring.append(nxt)
+        if next_vertex.get(ring[-1]) != start:
+            return
+        border = {frozenset((a, b)) for a, b in next_vertex.items()}
+        old_q = min(ear_triangle_quality(*(w.co for w in f.verts)) for f in fs)
+        winner = None
+        for ts in triangulations(ring):
+            if any(bm.faces.get(t) is not None for t in ts):
+                continue
+            diagonals = {frozenset((a, b)) for t in ts for a, b in zip(t, t[1:] + t[:1])} - border
+            if any(bm.edges.get(tuple(e)) is not None or
+                   (tuple(e)[0].co - tuple(e)[1].co).length < .001 for e in diagonals):
+                continue
+            qualities = []
+            for animated in (False, True):
+                p = pose(v, animated)
+                triangles = [tuple(pose(w, animated) for w in t) for t in ts]
+                if any((b-a).cross(c-a).dot(avg) <= 1e-11 for a, b, c in triangles):
+                    break
+                if min((p-closest_point_on_tri(p, a, b, c)).length for a, b, c in triangles) > .0008:
+                    break
+                qualities.extend(ear_triangle_quality(*t) for t in triangles)
+            else:
+                score = min(qualities)
+                if score >= max(.17, old_q + .035) and (winner is None or score > winner[0]):
+                    winner = score, v, ts, uvs, tag, score - old_q
+        return winner
+
+    try:
+        removed = []
+        gains = []
+        for _ in range(24):
+            candidates = filter(None, (evaluate(v) for v in bm.verts))
+            result = max(candidates, key=lambda r: (r[-1], -r[1].index), default=None)
+            if result is None:
+                break
+            _, v, ts, uvs, tag, gain = result
+            removed.append(v.co.x)
+            gains.append(gain)
+            rim = set(uvs)
+            bmesh.ops.delete(bm, geom=[v], context="VERTS")
+            for tri in ts:
+                f = bm.faces.new(tri)
+                f[region], f.material_index, f.smooth = tag
+                for loop in f.loops:
+                    for layer, uv in zip(layers, uvs[loop.vert]):
+                        loop[layer].uv = uv
+            pins.update(rim)
+            bm.normal_update()
+        remap = {}
+        if removed:
+            bm.verts.index_update()
+            remap = {i: v.index for i, v in enumerate(old) if v.is_valid}
+            bm.to_mesh(data)
+            data.update()
+        return {"removed_per_ear": [sum(x * s > 0 for x in removed) for s in (-1, 1)],
+                "triangles_removed": 2 * len(removed), "min_quality_gain": min(gains, default=0.)}, remap
+    finally:
+        bm.free()
+
