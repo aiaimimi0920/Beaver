@@ -177,13 +177,7 @@ fn read_frame(
         "PREVIEW_FRAME_TOO_LARGE"
     );
     let bytes = fs::read(path)?;
-    let image = image::load_from_memory(&bytes)?;
-    ensure!(
-        image.width() == width && image.height() == height,
-        "PREVIEW_FRAME_DIMENSIONS"
-    );
-    // Dimensions are the last use of the decoded pixels.
-    drop(image);
+    validate_frame_pixels(&bytes, (width, height))?;
     frame["sha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
     const PNG_PREFIX: &str = "data:image/png;base64,";
     let encoded_len = base64::encoded_len(bytes.len(), true)
@@ -193,6 +187,60 @@ fn read_frame(
     STANDARD.encode_string(bytes, &mut data_url);
     frame["dataUrl"] = Value::String(data_url);
     Ok(frame)
+}
+
+fn validate_frame_pixels(bytes: &[u8], size: (u32, u32)) -> Result<()> {
+    if validate_preview_rows(bytes, size)? {
+        return Ok(());
+    }
+    let image = image::load_from_memory(bytes)?;
+    ensure!(
+        (image.width(), image.height()) == size,
+        "PREVIEW_FRAME_DIMENSIONS"
+    );
+    Ok(())
+}
+
+// Both worker encoders normally emit non-interlaced RGB/RGBA8. Verify the
+// complete image data and checksum with the same codec as image::PngDecoder,
+// but retain only one decoded row. Other formats use the previous decoder.
+fn validate_preview_rows(bytes: &[u8], size: (u32, u32)) -> Result<bool> {
+    let mut decoder = png::Decoder::new_with_limits(
+        std::io::Cursor::new(bytes),
+        png::Limits {
+            bytes: 128 * 1024 * 1024,
+        },
+    );
+    decoder.set_transformations(png::Transformations::EXPAND);
+    decoder.set_ignore_text_chunk(false);
+    let Ok(header) = decoder.read_header_info() else {
+        return Ok(false);
+    };
+    if header.interlaced
+        || header.bit_depth != png::BitDepth::Eight
+        || !matches!(
+            header.color_type,
+            png::ColorType::Rgb | png::ColorType::Rgba
+        )
+        || (header.width, header.height) != size
+    {
+        return Ok(false);
+    }
+    let mut reader = decoder.read_info()?;
+    if reader.info().animation_control.is_some() {
+        return Ok(false);
+    }
+    let line_size = reader
+        .output_line_size(size.0)
+        .context("PREVIEW_FRAME_DIMENSIONS")?;
+    let mut row = vec![0; line_size];
+    let mut rows = 0;
+    // The final None also flushes the remainder of IDAT and verifies its CRC.
+    while reader.read_row(&mut row)?.is_some() {
+        rows += 1;
+    }
+    ensure!(rows == size.1, "PREVIEW_FRAME_DIMENSIONS");
+    Ok(true)
 }
 
 #[cfg(test)]

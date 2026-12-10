@@ -1,4 +1,5 @@
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { memo, useMemo, useState, useSyncExternalStore } from "react";
+import type { SourceReference } from "./flow";
 import type { Task } from "../../shared/types";
 import { Icon } from "../Icon";
 import { CodeResults } from "./CodeResults";
@@ -18,6 +19,7 @@ import {
   type ValidationFeedbackDrafts,
 } from "./feedback-review-drafts";
 import { SourcePanel } from "./SourcePanel";
+import { validationSourceReferences } from "./validation-source-references";
 import {
   label,
   running,
@@ -119,15 +121,6 @@ export function RunDetail({
   };
   const media = run.evidence.find((e) => e.id === selected.evidenceId);
   const reviewIntent = planEvidenceConfirmation(confirmable, media?.id);
-  const refs = [
-    ...(run.flow?.definition.references ?? []),
-    ...(media?.references ?? []),
-  ];
-  const references = refs.filter(
-    (r, i) =>
-      refs.findIndex((other) => JSON.stringify(other) === JSON.stringify(r)) ===
-      i,
-  );
   const approved = new Set(
     run.confirmations
       .filter((c) => c.source === "user")
@@ -285,7 +278,7 @@ export function RunDetail({
         )}
       </div>
       <div className="validation-result-panel" hidden={panel !== "source"}>
-        <SourcePanel key={run.id} run={run} references={references} />
+        <RunSources key={run.id} run={run} capture={media?.references} />
       </div>
       <div className="validation-result-panel" hidden={panel !== "feedback"}>
         <FeedbackPanel
@@ -323,3 +316,18 @@ export function RunDetail({
     </article>
   );
 }
+
+const RunSources = memo(function RunSources({
+  run,
+  capture,
+}: {
+  run: ValidationRun;
+  capture?: readonly SourceReference[];
+}) {
+  const flow = run.flow?.definition.references;
+  const references = useMemo(
+    () => validationSourceReferences(flow, capture),
+    [flow, capture],
+  );
+  return <SourcePanel run={run} references={references} />;
+});

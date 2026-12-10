@@ -70,11 +70,15 @@ impl AnsweredQuestions {
 pub fn context(runtime: &ProjectRuntime, key: &RoundKey) -> Result<Value> {
     let prompt = repository::transact(runtime, &key.project_id, |db| {
         let record = repository::active(db, &key.project_id, &key.session_id, &key.round_id)?;
-        Ok(json!({
+        let mut prompt = json!({
             "goal":record.session.input.goal,"acceptance":record.session.input.acceptance,
             "askRatio":record.session.input.ask_ratio,"draft":record.baseline,
-            "project":record.context,"decisions":record.session.decisions
-        }))
+            "project":null,"decisions":record.session.decisions
+        });
+        // The decoded snapshot is already owned. Preserve its place in the
+        // prompt without serializing another copy under the store lock.
+        prompt["project"] = record.context;
+        Ok(prompt)
     })?;
     brief_wire::compact(wire::compact(prompt)?)
 }
@@ -305,3 +309,87 @@ fn excerpt(value: &str, max: usize) -> String {
 #[cfg(test)]
 #[path = "object_task_planning_fine_acceptance_tests.rs"]
 mod fine_acceptance_tests;
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+    use crate::{
+        object_catalog_test_fixture::Fixture,
+        object_registration::{register, RegisterRequest},
+        object_task_planning::{self as planning, AnswerRequest},
+        object_task_planning_fixture::{input, question, session},
+    };
+
+    fn assert_previous_wire(runtime: &ProjectRuntime, key: &RoundKey) -> Result<Value> {
+        let old = repository::transact(runtime, &key.project_id, |db| {
+            let record = repository::active(db, &key.project_id, &key.session_id, &key.round_id)?;
+            Ok(json!({
+                "goal":record.session.input.goal,"acceptance":record.session.input.acceptance,
+                "askRatio":record.session.input.ask_ratio,"draft":record.baseline,
+                "project":record.context,"decisions":record.session.decisions
+            }))
+        })?;
+        let old = brief_wire::compact(wire::compact(old)?)?;
+        let actual = context(runtime, key)?;
+        assert_eq!(
+            serde_json::to_vec(&actual)?,
+            serde_json::to_vec(&old)?,
+            "moving a frozen project must preserve exact provider prompt bytes"
+        );
+        Ok(actual)
+    }
+
+    #[test]
+    fn planner_context_preserves_exact_wire_and_replay_after_owner_answer() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let runtime = &fixture.runtime;
+        let request: RegisterRequest = serde_json::from_value(json!({
+            "projectId":"project-1","requestId":"register-owner-context",
+            "name":"原始 \"角色\"","tags":["头部","角色\\预览"]
+        }))?;
+        let object = register(runtime, &request)?.object;
+        let mut input = input();
+        input.goal = "改进原有角色，保留 \"白模\"\\表现。\n只修改头部。".into();
+        let started = planning::start(runtime, &input)?;
+        let early = RoundKey::from(&started.session);
+        let first = assert_previous_wire(runtime, &early)?;
+        assert_eq!(first["project"]["objects"][0]["id"], object.id);
+        assert_eq!(first["project"]["objects"][0]["name"], request.name);
+        assert!(first["decisions"].as_array().unwrap().is_empty());
+
+        assert!(matches!(
+            questions(
+                runtime,
+                &early,
+                &json!({"questions":[question("style",80)]})
+            )?,
+            Questions::Waiting
+        ));
+        let waiting = session(runtime)?;
+        let request = AnswerRequest {
+            project_id: waiting.project_id,
+            session_id: waiting.id,
+            request_id: "answer-owner-context".into(),
+            expected_revision: waiting.revision,
+            answers: [("style".into(), "Stylized".into())].into(),
+        };
+        let resumed = planning::answer(runtime, &request)?;
+        assert!(resumed.launch);
+        let current = RoundKey::from(&resumed.session);
+        let prompt = assert_previous_wire(runtime, &current)?;
+        assert_eq!(prompt["project"], first["project"]);
+        assert_eq!(prompt["decisions"][0]["answer"], "Stylized");
+
+        let replay = planning::answer(runtime, &request)?;
+        assert!(!replay.launch);
+        assert_eq!(
+            serde_json::to_vec(&context(runtime, &RoundKey::from(&replay.session))?)?,
+            serde_json::to_vec(&prompt)?
+        );
+        assert_eq!(
+            context(runtime, &early).unwrap_err().to_string(),
+            "OBJECT_PLANNING_STALE_ROUND"
+        );
+        Ok(())
+    }
+}

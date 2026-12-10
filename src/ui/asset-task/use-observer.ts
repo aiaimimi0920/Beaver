@@ -43,18 +43,26 @@ export function useObserver(id: string, finished: boolean) {
     publishError("");
     if (finished) return;
     let stopped = false;
+    let visible = !document.hidden;
+    let visibilityEpoch = 0;
+    let polling = false;
     let timer = 0;
     let last: DisplayedFrame | null = null;
-    const abort = new AbortController();
+    let abort = new AbortController();
+    const isVisible = () => !stopped && visible && !document.hidden;
     const subscriber = `window-${id}`;
     const poll = async () => {
+      if (!isVisible() || polling) return;
+      polling = true;
+      const epoch = visibilityEpoch;
+      const current = () => isVisible() && epoch === visibilityEpoch;
       let connected = false;
       try {
         const next = await call<ObserverStatus>("assetTask.status", {
           id,
           subscriber,
         });
-        if (stopped) return;
+        if (!current()) return;
         publishStatus(presentObserverStatus(statusRef.current, next));
         connected = next.connected;
         if (next.connected && next.sessionId && next.view) {
@@ -91,6 +99,7 @@ export function useObserver(id: string, finished: boolean) {
           );
           if (!response.ok) throw new Error("画面已更新，正在获取下一帧");
           const blob = await response.blob();
+          if (!current()) return;
           if (blob.size > 4 * 1024 * 1024) throw new Error("预览超过大小限制");
           const url = URL.createObjectURL(blob);
           try {
@@ -102,7 +111,7 @@ export function useObserver(id: string, finished: boolean) {
               image.naturalHeight !== frame.height
             )
               throw new Error("画面尺寸与元数据不一致");
-            if (stopped) {
+            if (!current()) {
               URL.revokeObjectURL(url);
               return;
             }
@@ -117,7 +126,7 @@ export function useObserver(id: string, finished: boolean) {
         }
         publishError("");
       } catch (failure) {
-        if (!stopped) {
+        if (current()) {
           publishError(errorMessage(failure));
           // A rotated frame cache or decode failure does not disconnect the view channel.
           if (!connected) {
@@ -128,18 +137,40 @@ export function useObserver(id: string, finished: boolean) {
           }
         }
       } finally {
-        if (!stopped) timer = window.setTimeout(() => void poll(), 250);
-        else
+        polling = false;
+        if (stopped) {
           void call("assetTask.status", {
             id,
             subscriber,
             release: true,
           }).catch(() => {});
+        } else if (isVisible()) {
+          if (epoch === visibilityEpoch)
+            timer = window.setTimeout(() => void poll(), 250);
+          else void poll();
+        }
       }
     };
+    const visibilityChanged = () => {
+      const next = !document.hidden;
+      if (next === visible) return;
+      visible = next;
+      visibilityEpoch++;
+      window.clearTimeout(timer);
+      if (visible) void poll();
+      else {
+        // Keep the current image and let this observer's lease expire. A
+        // hidden window must not cancel an explicit capture or another lease.
+        abort.abort();
+        abort = new AbortController();
+        publishStatus(disconnectedObserverStatus(statusRef.current));
+      }
+    };
+    document.addEventListener("visibilitychange", visibilityChanged);
     void poll();
     return () => {
       stopped = true;
+      document.removeEventListener("visibilitychange", visibilityChanged);
       window.clearTimeout(timer);
       abort.abort();
       queue.current?.dispose();

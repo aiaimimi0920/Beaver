@@ -101,3 +101,37 @@ fn live_preview_wire_preserves_worker_error_and_validation_order() -> Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn live_preview_rows_still_verify_complete_image_data_and_preserve_other_pngs() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let output = temp.path();
+    write_metadata(output, &metadata())?;
+    let path = output.join("frame-7.png");
+
+    let pixels = png(8, 6)?;
+    assert_eq!(&pixels[pixels.len() - 8..pixels.len() - 4], b"IEND");
+    let tail = pixels.len() - 13; // the preceding IDAT's last CRC byte
+    let mut changed = pixels.clone();
+    changed[tail] ^= 1;
+    for corrupt in [&changed[..], &pixels[..tail], &pixels[..pixels.len() / 2]] {
+        fs::write(&path, corrupt)?;
+        assert!(read_frame(output, "live-view", 6, 8, 6, 2).is_err());
+    }
+
+    let mut rgba16 = Vec::new();
+    PngEncoder::new(&mut rgba16).write_image(&[0; 8 * 6 * 8], 8, 6, ColorType::Rgba16.into())?;
+    let mut rgb8 = Vec::new();
+    PngEncoder::new(&mut rgb8).write_image(&[1; 8 * 6 * 3], 8, 6, ColorType::Rgb8.into())?;
+    for (payload, rows) in [(&rgba16, false), (&rgb8, true), (&pixels, true)] {
+        assert_eq!(super::validate_preview_rows(payload, (8, 6))?, rows);
+        fs::write(&path, payload)?;
+        let received = read_frame(output, "live-view", 6, 8, 6, 2)?;
+        assert_eq!(received["sha256"], format!("{:x}", Sha256::digest(payload)));
+        assert_eq!(
+            received["dataUrl"],
+            format!("data:image/png;base64,{}", STANDARD.encode(payload))
+        );
+    }
+    Ok(())
+}
