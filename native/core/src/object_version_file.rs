@@ -61,13 +61,15 @@ pub fn read(runtime: &ProjectRuntime, request: &Request) -> Result<Response> {
             .filter(|v| v.version_id == request.version_id);
         let version = versions.next().context("OBJECT_VERSION_NOT_FOUND")?;
         ensure!(versions.next().is_none(), "DUPLICATE_OBJECT_VERSION");
-        let saved: (String, ObjectVersion) = store
-            .get("object_version", &request.version_id)?
-            .context("OBJECT_VERSION_NOT_FOUND")?;
-        ensure!(
-            saved == (object.id.clone(), version.clone()),
-            "OBJECT_VERSION_MISMATCH"
-        );
+        {
+            let (saved_owner, saved): (String, ObjectVersion) = store
+                .get("object_version", &request.version_id)?
+                .context("OBJECT_VERSION_NOT_FOUND")?;
+            ensure!(
+                saved_owner == object.id && &saved == version,
+                "OBJECT_VERSION_MISMATCH"
+            );
+        }
         object_version_manifest::read_frozen_version(&object, version)?
     };
     let file = manifest

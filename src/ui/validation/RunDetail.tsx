@@ -10,6 +10,7 @@ import {
   type EvidenceConfirmationIntent,
 } from "./ConfirmEvidence";
 import { EvidenceViewer } from "./EvidenceViewer";
+import { isReadableEvidence, type SelectedEvidenceRead } from "./EvidenceMedia";
 import { FeedbackPanel } from "./FeedbackPanel";
 import {
   bindFeedbackSelection,
@@ -74,6 +75,7 @@ export function RunDetail({
   const [confirmation, setConfirmation] =
     useState<EvidenceConfirmationIntent>();
   const [panel, setPanel] = useState("results");
+  const [viewedMedia, setViewedMedia] = useState<SelectedEvidenceRead>();
   const run =
     reported?.id === runId && reported.projectId === projectId
       ? reported
@@ -120,7 +122,10 @@ export function RunDetail({
     feedbackDrafts.changeAttachment(scope, next);
   };
   const media = run.evidence.find((e) => e.id === selected.evidenceId);
-  const reviewIntent = planEvidenceConfirmation(confirmable, media?.id);
+  const reviewIntent =
+    active && isReadableEvidence(run, media, viewedMedia)
+      ? planEvidenceConfirmation(confirmable, media?.id)
+      : undefined;
   const approved = new Set(
     run.confirmations
       .filter((c) => c.source === "user")
@@ -238,6 +243,7 @@ export function RunDetail({
               selection={selected}
               active={active && panel === "results"}
               change={change}
+              onSelectedRead={setViewedMedia}
             />
             <div className="validation-toolbar">
               <button onClick={() => setPanel("feedback")}>
@@ -263,7 +269,9 @@ export function RunDetail({
                 !reviewIntent && (
                   <span className="muted">
                     {confirmable
-                      ? "请先选择并查看画面，再标记正确。"
+                      ? media
+                        ? "当前画面尚不可查看。请等待读取、播放视频或重读此证据，再标记正确。"
+                        : "请先选择并查看画面，再标记正确。"
                       : "画面回执不完整，请刷新结果后再确认。"}
                   </span>
                 )}

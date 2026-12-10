@@ -146,3 +146,60 @@ fn object_version_file_rejects_divergent_version_projection() -> Result<()> {
         .contains("OBJECT_VERSION_MISMATCH"));
     Ok(())
 }
+
+#[test]
+fn object_version_file_checks_independent_projection_before_member_resolution() -> Result<()> {
+    let f = Fixture::new()?;
+    let request = capture(&f, "scene.tscn", b"frozen scene")?;
+    let object = f.object(&request.object_id)?;
+    let version = &object.versions[0];
+    let handle = f.runtime.store();
+
+    // A missing or invalid projection remains the first error even when
+    // the request names a stale member; never fall back to the catalog alone.
+    let mut stale = request.clone();
+    stale.path = "not-in-version.tscn".into();
+    handle
+        .lock()
+        .unwrap()
+        .remove("object_version", &request.version_id)?;
+    assert_eq!(
+        read(&f.runtime, &stale).unwrap_err().to_string(),
+        "OBJECT_VERSION_NOT_FOUND"
+    );
+    handle.lock().unwrap().put(
+        "object_version",
+        &request.version_id,
+        &serde_json::json!({"not": "version metadata"}),
+    )?;
+    assert_eq!(
+        read(&f.runtime, &stale).unwrap_err().to_string(),
+        "invalid stored entity JSON"
+    );
+    handle.lock().unwrap().put(
+        "object_version",
+        &request.version_id,
+        &("different-object", version),
+    )?;
+    assert_eq!(
+        read(&f.runtime, &stale).unwrap_err().to_string(),
+        "OBJECT_VERSION_MISMATCH"
+    );
+
+    handle.lock().unwrap().put(
+        "object_version",
+        &request.version_id,
+        &(&object.id, version),
+    )?;
+    assert_eq!(
+        read(&f.runtime, &stale).unwrap_err().to_string(),
+        "OBJECT_VERSION_FILE_NOT_IN_MANIFEST"
+    );
+    assert_eq!(
+        read(&f.runtime, &request)?.content,
+        Content::Text {
+            text: "frozen scene".into()
+        }
+    );
+    Ok(())
+}

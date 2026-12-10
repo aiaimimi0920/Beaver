@@ -1,12 +1,15 @@
-import { memo, useLayoutEffect, useRef, useState } from "react";
-import { assetUrl } from "../api";
+import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Field } from "../components";
 import { Icon } from "../Icon";
 import { imagePointer } from "../object-preview/preview-region-gesture";
+import { pairedBaselineKeyframeTime } from "./evidence-playback";
 import {
-  guardEvidencePlayback,
-  pairedBaselineKeyframeTime,
-} from "./evidence-playback";
+  EvidenceMedia,
+  evidenceMediaKey,
+  reviewMediaUrl,
+  type EvidenceReadStatus,
+  type SelectedEvidenceRead,
+} from "./EvidenceMedia";
 import type { Evidence, Selection, ValidationRun } from "./types";
 import type { Region } from "./flow";
 
@@ -24,66 +27,6 @@ const EvidenceStateDetails = memo(function EvidenceStateDetails({
     </details>
   );
 });
-
-function Media({
-  runId,
-  item,
-  active,
-  videoRef,
-  seek,
-}: {
-  runId: string;
-  item: Evidence;
-  active: boolean;
-  videoRef?: React.RefObject<HTMLVideoElement | null>;
-  seek?: (time: number) => void;
-}) {
-  const [error, setError] = useState(false);
-  const url = assetUrl("validation", `${runId}/${item.id}`);
-  const paneVideo = useRef<HTMLVideoElement>(null);
-  const source = videoRef ?? paneVideo;
-  useLayoutEffect(() => {
-    const video = source.current;
-    if (video)
-      return guardEvidencePlayback(video, video.ownerDocument, active, seek);
-  }, [source, url, item.kind, active, seek]);
-  return (
-    <>
-      {item.kind === "video" ? (
-        <video
-          key={url}
-          ref={source}
-          controls
-          preload="metadata"
-          src={url}
-          onTimeUpdate={(e) => {
-            const video = e.currentTarget;
-            if (
-              active &&
-              !video.ownerDocument.hidden &&
-              source.current === video
-            )
-              seek?.(video.currentTime);
-          }}
-          onError={() => setError(true)}
-        />
-      ) : (
-        <img
-          src={url}
-          alt={`采集点 ${item.point}`}
-          title="棋盘格表示透明区域，仅用于预览，不改变原图。"
-          draggable={false}
-          onError={() => setError(true)}
-        />
-      )}
-      {error && (
-        <p className="validation-error">
-          媒体无法读取，请检查证据完整性或重新运行。
-        </p>
-      )}
-    </>
-  );
-}
 
 type ScreenshotDrag = {
   pointer: number;
@@ -149,11 +92,13 @@ export function EvidenceViewer({
   selection,
   active = true,
   change,
+  onSelectedRead,
 }: {
   run: ValidationRun;
   selection: Selection;
   active?: boolean;
   change: (value: Selection) => void;
+  onSelectedRead?: (value: SelectedEvidenceRead) => void;
 }) {
   const item = run.evidence.find((e) => e.id === selection.evidenceId);
   const video = useRef<HTMLVideoElement>(null);
@@ -162,13 +107,12 @@ export function EvidenceViewer({
   const [cursor, setCursor] = useState(0);
   const [annotate, setAnnotate] = useState(false);
   const [compare, setCompare] = useState(false);
-  const screenshotScope = JSON.stringify([
-    run.projectId,
-    run.id,
-    run.snapshotId,
-    item?.id,
-    item?.sha256,
-  ]);
+  const screenshotScope = evidenceMediaKey(run, item);
+  const showReadStatus = useCallback(
+    (status: EvidenceReadStatus) =>
+      onSelectedRead?.({ key: screenshotScope, status }),
+    [onSelectedRead, screenshotScope],
+  );
   const canAnnotate = active && annotate && item?.kind === "image";
   useLayoutEffect(
     () => () => clearScreenshotDrag(start),
@@ -321,13 +265,14 @@ export function EvidenceViewer({
                     clearScreenshotDrag(start);
                 }}
               >
-                <Media
+                <EvidenceMedia
                   key={screenshotScope}
                   runId={run.id}
                   item={item}
                   active={active}
                   videoRef={video}
                   seek={setCursor}
+                  onRead={showReadStatus}
                 />
                 {selection.region && (
                   <span
@@ -349,7 +294,7 @@ export function EvidenceViewer({
                   {new Date(baseline.record.confirmedAt).toLocaleString()} ·{" "}
                   {baseline.record.snapshotId.slice(0, 10)}
                 </figcaption>
-                <Media
+                <EvidenceMedia
                   key={JSON.stringify([
                     baseline.run.id,
                     baseline.run.snapshotId,
@@ -442,7 +387,7 @@ export function EvidenceViewer({
                 >
                   <img
                     loading="lazy"
-                    src={assetUrl("validation", `${run.id}/${e.id}`)}
+                    src={reviewMediaUrl(run.id, e)}
                     alt={e.point}
                   />
                   <span>

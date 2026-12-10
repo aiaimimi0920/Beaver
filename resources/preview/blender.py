@@ -115,14 +115,68 @@ def automatic_font_points(scene):
     return points
 
 
+UDIM = "<UDIM>"
+
+
+def udim_leaf(path):
+    return (path.name.count(UDIM) == 1 and UDIM not in str(path.parent)
+            and not any(ch in path.name.replace(UDIM, "") for ch in "<>"))
+
+
+def frozen_udim_sources(root, dependencies):
+    counts = {}
+    for dependency in dependencies:
+        path = Path(dependency)
+        if path.is_relative_to(root) and udim_leaf(path):
+            path = path.resolve()
+            counts[path] = counts.get(path, 0) + 1
+    sources = {}
+    for image in bpy.data.images:
+        if image.library is not None or UDIM not in image.filepath:
+            continue
+        path = Path(bpy.path.abspath(image.filepath))
+        if not path.is_relative_to(root) or not udim_leaf(path):
+            continue
+        path = path.resolve()
+        if counts.get(path) != 1:
+            continue
+        if path in sources or image.source != "TILED" or image.packed_files:
+            sources[path] = ()
+        else:
+            sources[path] = tuple(tile.number for tile in image.tiles)
+    return sources
+
+
+def frozen_udim_tiles(path, root, numbers):
+    if not numbers or len(set(numbers)) != len(numbers):
+        return False
+    for number in numbers:
+        if not 1001 <= number <= 2000:
+            return False
+        tile = path.with_name(path.name.replace(UDIM, str(number))).resolve()
+        if not tile.is_relative_to(root) or not tile.is_file():
+            return False
+    return True
+
+
 def prepare(source, root, width, height):
     root = Path(root).resolve()
     bpy.ops.wm.open_mainfile(filepath=source, load_ui=False, use_scripts=False)
     # A frozen preview must never silently render resources from a mutable workspace.
-    for dependency in bpy.utils.blend_paths(absolute=True, packed=False):
-        path = Path(dependency).resolve()
-        if not path.is_relative_to(root) or not path.is_file():
-            raise RuntimeError("BLENDER_PREVIEW_DEPENDENCY_NOT_FROZEN: " + dependency)
+    dependencies = bpy.utils.blend_paths(absolute=True, packed=False)
+    udim_sources = None
+    for dependency in dependencies:
+        raw_path = Path(dependency)
+        path = raw_path.resolve()
+        if path.is_relative_to(root):
+            if path.is_file():
+                continue
+            if raw_path.is_relative_to(root) and udim_leaf(path):
+                if udim_sources is None:
+                    udim_sources = frozen_udim_sources(root, dependencies)
+                if frozen_udim_tiles(path, root, udim_sources.get(path)):
+                    continue
+        raise RuntimeError("BLENDER_PREVIEW_DEPENDENCY_NOT_FROZEN: " + dependency)
     scene = bpy.context.scene
     camera_source = "frozen"
     center = None

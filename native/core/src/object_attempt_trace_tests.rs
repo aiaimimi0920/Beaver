@@ -314,3 +314,78 @@ fn object_attempt_trace_cache_revalidates_live_rows_and_preserves_errors() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn thread_and_turn_binding_keep_original_record_until_commit() -> Result<()> {
+    let fixture = fixture()?;
+    let runtime = &fixture.runtime;
+    let mut lease = start(&fixture)?;
+    let handle = runtime.store();
+    let id = lease.record().id.clone();
+    let original_allocation = lease.record().id.as_ptr() as usize;
+    let raw_record = || -> Result<String> {
+        Ok(handle.lock().unwrap().connection.query_row(
+            "SELECT value FROM entities WHERE kind=? AND id=?",
+            params![object_attempt::KIND, &id],
+            |row| row.get(0),
+        )?)
+    };
+    let sql = |statement: &str| -> Result<()> {
+        handle.lock().unwrap().connection.execute_batch(statement)?;
+        Ok(())
+    };
+
+    let before_thread = lease.record().clone();
+    let bytes_before_thread = raw_record()?;
+    sql("CREATE TRIGGER bind_reject_write BEFORE UPDATE ON entities
+         WHEN NEW.kind='object_attempt' AND json_extract(NEW.value,'$.threadId') IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'synthetic binding write rejected'); END;")?;
+    assert!(object_attempt::bind(runtime, &mut lease, "thread", None)
+        .unwrap_err()
+        .to_string()
+        .contains("synthetic binding write rejected"));
+    assert_eq!(lease.record(), &before_thread);
+    assert_eq!(raw_record()?, bytes_before_thread);
+    sql("DROP TRIGGER bind_reject_write;")?;
+
+    object_attempt::bind(runtime, &mut lease, "thread", None)?;
+    let before_turn = lease.record().clone();
+    let bytes_before_turn = raw_record()?;
+    assert_eq!(before_turn.thread_id.as_deref(), Some("thread"));
+    assert!(before_turn.turn_id.is_none());
+    handle
+        .lock()
+        .unwrap()
+        .connection
+        .pragma_update(None, "foreign_keys", true)?;
+    sql(
+        "CREATE TABLE bind_parent(id INTEGER PRIMARY KEY);
+         CREATE TABLE bind_child(id INTEGER REFERENCES bind_parent(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER bind_reject_commit AFTER UPDATE ON entities
+         WHEN NEW.kind='object_attempt' AND json_extract(NEW.value,'$.turnId') IS NOT NULL
+         BEGIN INSERT INTO bind_child(id) VALUES (1); END;",
+    )?;
+    assert!(
+        object_attempt::bind(runtime, &mut lease, "thread", Some("turn"))
+            .unwrap_err()
+            .to_string()
+            .contains("FOREIGN KEY constraint failed")
+    );
+    assert_eq!(lease.record(), &before_turn);
+    assert_eq!(raw_record()?, bytes_before_turn);
+    let orphan_rows: i64 = handle.lock().unwrap().connection.query_row(
+        "SELECT COUNT(*) FROM bind_child",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(orphan_rows, 0);
+    sql("DROP TRIGGER bind_reject_commit;")?;
+
+    object_attempt::bind(runtime, &mut lease, "thread", Some("turn"))?;
+    assert_eq!(lease.record().id.as_ptr() as usize, original_allocation);
+    let mut expected = before_turn;
+    expected.turn_id = Some("turn".into());
+    assert_eq!(lease.record(), &expected);
+    assert_eq!(raw_record()?, serde_json::to_string(&expected)?);
+    Ok(())
+}

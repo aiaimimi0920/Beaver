@@ -23,6 +23,18 @@ use std::{
 fn capture(engine: &str, mode: &str) -> Result<(Fixture, Target)> {
     let f = Fixture::new()?;
     let source = f.temp.path().join("scene.blend");
+    const UDIM_TILES: [&str; 2] = ["Textures/Fabric.1001.png", "Textures/Fabric.1002.png"];
+    let udim = matches!(mode, "udim-complete" | "udim-unselected");
+    if udim {
+        fs::create_dir(f.temp.path().join("Textures"))?;
+        for (tile, color) in UDIM_TILES
+            .into_iter()
+            .zip([[201, 19, 37, 255], [9, 70, 214, 255]])
+        {
+            image::RgbaImage::from_pixel(16, 16, image::Rgba(color))
+                .save(f.temp.path().join(tile))?;
+        }
+    }
     let script = f.temp.path().join("fixture.py");
     fs::write(
         &script,
@@ -115,6 +127,20 @@ if mode == "non-square-automatic":
         marker = bpy.data.materials.new(name)
         marker.diffuse_color = tint
         bpy.context.object.data.materials.append(marker)
+if mode in {"udim-complete", "udim-unselected"}:
+    from pathlib import Path
+    mesh = bpy.context.object
+    tile = Path(destination).parent/"Textures"/"Fabric.1001.png"
+    image = bpy.data.images.load(str(tile), check_existing=False)
+    image.source = "TILED"
+    image.filepath = "//Textures/Fabric.<UDIM>.png"
+    if 1002 not in [tile.number for tile in image.tiles]:
+        image.tiles.new(1002)
+    material.use_nodes = True
+    node = material.node_tree.nodes.new("ShaderNodeTexImage")
+    node.image = image
+    shader = material.node_tree.nodes.get("Principled BSDF")
+    material.node_tree.links.new(node.outputs["Color"], shader.inputs["Base Color"])
 if mode in {"camera", "picking"}:
     bpy.ops.object.camera_add(location=(0, 0, 8))
     bpy.context.scene.camera = bpy.context.object
@@ -161,19 +187,41 @@ bpy.ops.wm.save_as_mainfile(filepath=destination)
         path: "scene.blend".into(),
         role: "source".into(),
     }];
+    if udim {
+        let selected = if mode == "udim-complete" { 2 } else { 1 };
+        for tile in &UDIM_TILES[..selected] {
+            registration.files.push(ObjectFile {
+                path: (*tile).into(),
+                role: "resource".into(),
+            });
+        }
+    }
     let object = object_registration::register(&f.runtime, &registration)?.object;
     let object =
         object_version_capture::capture(&f.runtime, &capture_request(&object, "freeze-blend"))?
             .object;
     let version = &object.versions[0];
+    let frozen = version.manifest["files"]
+        .as_array()
+        .context("Frozen fixture files are missing")?;
+    if udim {
+        assert!(f.temp.path().join(UDIM_TILES[1]).is_file());
+        assert!(frozen.iter().any(|file| file["path"] == UDIM_TILES[0]));
+        assert_eq!(
+            frozen.iter().any(|file| file["path"] == UDIM_TILES[1]),
+            mode == "udim-complete"
+        );
+    }
     let target = Target {
         project_id: object.project_id.clone(),
         object_id: object.id.clone(),
         version_id: version.version_id.clone(),
         path: "scene.blend".into(),
-        sha256: version.manifest["files"][0]["sha256"]
-            .as_str()
-            .unwrap()
+        sha256: frozen
+            .iter()
+            .find(|file| file["path"] == "scene.blend")
+            .and_then(|file| file["sha256"].as_str())
+            .context("Frozen source scene digest missing")?
             .into(),
     };
     fs::remove_file(source)?;
@@ -198,6 +246,8 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
         "only-hidden-font",
         "only-extruded-font",
         "font-with-excluded-mesh",
+        "udim-complete",
+        "udim-unselected",
         "external",
     ] {
         let (f, target) = capture(&engine, mode)?;
@@ -241,8 +291,9 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
                 | "only-hidden-font"
                 | "only-extruded-font"
                 | "font-with-excluded-mesh"
+                | "udim-unselected"
         ) {
-            let expected = if mode == "external" {
+            let expected = if matches!(mode, "external" | "udim-unselected") {
                 "BLENDER_PREVIEW_DEPENDENCY_NOT_FROZEN"
             } else {
                 "BLENDER_PREVIEW_NO_CAMERA_OR_MESH"

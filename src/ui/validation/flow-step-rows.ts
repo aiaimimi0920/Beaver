@@ -12,6 +12,15 @@ export function initialFlowStepRowIds(steps: readonly Step[]): FlowStepRowIds {
   return { ids: steps.map((_step, index) => index), nextId: steps.length };
 }
 
+export function flowStepRowIndex(
+  steps: readonly Step[],
+  rows: FlowStepRowIds,
+  rowId: number,
+) {
+  if (steps.length !== rows.ids.length) return -1;
+  return rows.ids.indexOf(rowId);
+}
+
 // Row IDs belong to the editor, not to editable/possibly duplicate step IDs.
 // Keep identity and data moving together without sending an editor ID to Core.
 export function editFlowStepRows(

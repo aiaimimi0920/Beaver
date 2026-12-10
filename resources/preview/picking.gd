@@ -9,6 +9,7 @@ var inverse_projection: Projection
 var skipped := 0
 var triangles := 0
 var position_only_format := position_only_surface_format()
+var can_measure_visibility_ranges := false
 
 
 func freeze(root: Node, camera: Camera3D) -> Dictionary:
@@ -17,6 +18,13 @@ func freeze(root: Node, camera: Camera3D) -> Dictionary:
 	triangles = 0
 	transform = camera.get_camera_transform()
 	inverse_projection = camera.get_camera_projection().inverse()
+	var viewport := camera.get_viewport()
+	var scene_tree := camera.get_tree()
+	can_measure_visibility_ranges = (
+		not viewport.use_xr
+		and scene_tree.has_method(&"is_physics_interpolation_enabled")
+		and not bool(scene_tree.call(&"is_physics_interpolation_enabled"))
+	)
 	collect(root, camera.cull_mask, camera.get_world_3d())
 	return {"capability": "frozen-static-mesh-ray", "triangles": triangles, "skipped": skipped}
 
@@ -30,7 +38,10 @@ func collect(node: Node, mask: int, world: World3D) -> void:
 		and node.get_world_3d() == world
 		and not (
 			node is MeshInstance3D
-			and node.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+			and (
+				node.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+				or outside_visibility_range(node)
+			)
 		)
 	)
 	if in_world and node is MeshInstance3D and node.layers & mask:
@@ -81,6 +92,37 @@ func collect(node: Node, mask: int, world: World3D) -> void:
 	for child in node.get_children():
 		collect(child, mask, world)
 
+
+
+func outside_visibility_range(node: MeshInstance3D) -> bool:
+	var begin := node.visibility_range_begin
+	var end := node.visibility_range_end
+	var mesh := node.mesh
+	# Hysteresis, fades, visibility dependencies and interpolated or custom
+	# render bounds are not observable here. Keep their existing pick behavior.
+	if (
+		not can_measure_visibility_ranges
+		or (begin <= 0.0 and end <= 0.0)
+		or not is_finite(begin) or not is_finite(end)
+		or node.visibility_range_begin_margin != 0.0 or node.visibility_range_end_margin != 0.0
+		or node.visibility_range_fade_mode != GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+		or not node.visibility_parent.is_empty()
+		or node.custom_aabb != AABB() or node.extra_cull_margin != 0.0
+		or node.skin != null
+		or (not mesh is ArrayMesh and not mesh is PrimitiveMesh)
+		or mesh.get_script() != null or mesh.custom_aabb != AABB()
+		or mesh.get_blend_shape_count() != 0
+	):
+		return false
+	# The renderer uses the center of the transformed AABB, not the node origin.
+	var box: AABB = node.global_transform * mesh.get_aabb()
+	var distance := transform.origin.distance_to(box.get_center())
+	if not is_finite(distance):
+		return false
+	return (
+		(begin > 0.0 and distance < begin and not is_equal_approx(distance, begin))
+		or (end > 0.0 and distance > end and not is_equal_approx(distance, end))
+	)
 
 
 # Match the cap before the engine builds a triangle cache, but only for

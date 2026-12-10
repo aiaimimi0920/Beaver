@@ -8,6 +8,10 @@ import {
   planEvidenceConfirmation,
   type EvidenceConfirmationIntent,
 } from "../src/ui/validation/ConfirmEvidence";
+import {
+  evidenceMediaKey,
+  isReadableEvidence,
+} from "../src/ui/validation/EvidenceMedia";
 import type { ValidationRun } from "../src/ui/validation/types";
 
 const image = {
@@ -132,5 +136,38 @@ test("equivalent receipts in another order keep the selected frame's intent", ()
   assert.equal(
     (render(reordered, intent).match(/checked=""/g) ?? []).length,
     1,
+  );
+});
+
+test("only a ready observation of the selected exact media may open a review", () => {
+  const run = fixture();
+  const key = evidenceMediaKey(run, image);
+  const ready = { key, status: "ready" } as const;
+  assert.equal(isReadableEvidence(run, image, ready), true);
+  assert.equal(isReadableEvidence(run, undefined, ready), false);
+  assert.equal(isReadableEvidence(run, video, ready), false);
+  assert.equal(
+    isReadableEvidence(run, image, { key, status: "pending" }),
+    false,
+  );
+  assert.equal(
+    isReadableEvidence(run, image, { key, status: "unavailable" }),
+    false,
+  );
+  assert.equal(
+    isReadableEvidence(run, { ...image, file: "replacement.png" }, ready),
+    false,
+  );
+  assert.equal(
+    isReadableEvidence(run, { ...image, sha256: "e".repeat(64) }, ready),
+    false,
+  );
+  assert.equal(
+    isReadableEvidence({ ...run, projectId: "foreign" }, image, ready),
+    false,
+  );
+  assert.equal(
+    isReadableEvidence({ ...run, snapshotId: "replaced" }, image, ready),
+    false,
   );
 });

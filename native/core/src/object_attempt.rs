@@ -215,19 +215,51 @@ pub(crate) fn bind(
             && lease.record.turn_id.is_none(),
         "OBJECT_ATTEMPT_RPC_ALREADY_BOUND"
     );
-    let mut record = lease.record.clone();
-    record.thread_id = Some(thread.into());
-    record.turn_id = turn.map(str::to_owned);
+    let mut thread = Some(thread.into());
+    let mut turn = turn.map(str::to_owned);
     transact(runtime, |connection| {
         storage::current(connection, lease)?;
         ensure!(
             !crate::object_attempt_control::requested(connection, &lease.record)?,
             "OBJECT_ATTEMPT_INTERRUPTED"
         );
-        object_task_storage::replace(connection, KIND, &record.id, &record)
+        with_binding(&mut lease.record, &mut thread, &mut turn, |record| {
+            object_task_storage::replace(connection, KIND, &record.id, record)
+        })
     })?;
-    lease.record = record;
+    lease.record.thread_id = thread;
+    lease.record.turn_id = turn;
     Ok(())
+}
+
+fn with_binding<T>(
+    record: &mut Attempt,
+    thread: &mut Option<String>,
+    turn: &mut Option<String>,
+    write: impl FnOnce(&Attempt) -> T,
+) -> T {
+    // Serialize the two new IDs without cloning the frozen attempt. Restore
+    // the owned lease before transaction commit, including on errors/unwind.
+    struct Restore<'a> {
+        record: &'a mut Attempt,
+        thread: &'a mut Option<String>,
+        turn: &'a mut Option<String>,
+    }
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            std::mem::swap(&mut self.record.thread_id, self.thread);
+            std::mem::swap(&mut self.record.turn_id, self.turn);
+        }
+    }
+
+    std::mem::swap(&mut record.thread_id, thread);
+    std::mem::swap(&mut record.turn_id, turn);
+    let restore = Restore {
+        record,
+        thread,
+        turn,
+    };
+    write(&*restore.record)
 }
 
 /// Caller must have successfully disposed of the owned process tree. A close
