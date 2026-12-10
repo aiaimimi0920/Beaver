@@ -47,6 +47,17 @@ export function currentReworkImageSource(
     return selected;
 }
 
+function readsImage(
+  request: ReturnType<ObjectAttemptFile["getSnapshot"]>["request"],
+  source: ImageSource,
+) {
+  return (
+    request?.checkpoint === "output" &&
+    request.path === source.path &&
+    request.sha256 === source.sha256
+  );
+}
+
 export function ObjectReworkImageEditor(props: Props) {
   return (
     <ReworkImageEditor key={JSON.stringify(props.report.request)} {...props} />
@@ -85,14 +96,14 @@ function ReworkImageEditor({
   const files = report.files.filter(
     (file) => file.after && /\.png$/i.test(file.path),
   );
-  const response = state.response;
-  const content =
-    current &&
-    response?.request.path === current.path &&
-    response.request.sha256 === current.sha256 &&
-    response.request.checkpoint === "output"
-      ? response.content
-      : null;
+  const read = current && readsImage(state.request, current) ? state : null;
+  const content = read?.response?.content;
+  const retryRead = () => {
+    if (disabled || !current) return;
+    const latest = viewer.getSnapshot();
+    if (latest.error && !latest.loading && readsImage(latest.request, current))
+      void viewer.open("output", current.path, current.sha256);
+  };
   return (
     <fieldset disabled={disabled}>
       <legend>冻结 PNG 区域（可选）</legend>
@@ -126,8 +137,17 @@ function ReworkImageEditor({
           1600 万像素的 PNG。
         </p>
       )}
-      {path && state.loading && <p role="status">正在读取冻结图片…</p>}
-      {path && state.error && <p role="alert">{state.error}</p>}
+      {read?.loading && <p role="status">正在读取冻结图片…</p>}
+      {read?.error && <p role="alert">{read.error}</p>}
+      {(read?.loading || read?.error) && (
+        <button
+          type="button"
+          disabled={disabled || read.loading}
+          onClick={retryRead}
+        >
+          重试读取同一冻结 PNG
+        </button>
+      )}
       {path && !current && (
         <p role="alert">
           草稿图片与此审阅不一致，请重新选择；已保留原稿，未自动改用新图片。

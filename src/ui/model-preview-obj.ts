@@ -1,7 +1,12 @@
 import { Mesh, MeshPhongMaterial, SRGBColorSpace, type Object3D } from "three";
 
 type Diffuse = readonly [number, number, number];
-type Material = { diffuse?: Diffuse; usable: boolean };
+type Material = {
+  diffuse?: Diffuse;
+  usable: boolean;
+  opacity?: number;
+  opacityKey?: string;
+};
 const number = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
 const harmless = new Set(["Ka", "Ks", "Ns", "Ni", "illum"]);
 
@@ -48,10 +53,21 @@ function rgb(value: string): Diffuse | undefined {
 
 function ordinaryOpacity(property: string, value: string) {
   if (property === "Ke") return rgb(value)?.every((x) => x === 0) === true;
-  if (property === "d" || property === "Tr") {
-    return number.test(value) && Number(value) === (property === "d" ? 1 : 0);
-  }
   return harmless.has(property);
+}
+
+function readOpacity(material: Material, key: string, args: string) {
+  if (!number.test(args)) return false;
+  const scalar = Number(args);
+  if (!Number.isFinite(scalar) || scalar < 0 || scalar > 1) return false;
+  const alpha = key === "d" ? scalar : 1 - scalar;
+  // Existing fully-opaque d/Tr declarations can coexist. Do not guess when
+  // an authored translucent value is duplicated or claims two conventions.
+  if (material.opacityKey && (material.opacity !== 1 || alpha !== 1))
+    return false;
+  material.opacity = alpha;
+  material.opacityKey = key;
+  return true;
 }
 
 function diffusePalette(text: string): Map<string, Material> | undefined {
@@ -74,6 +90,8 @@ function diffusePalette(text: string): Map<string, Material> | undefined {
         if (current.diffuse) current.usable = false; // Ambiguous duplicate color.
         current.diffuse = rgb(args);
         if (!current.diffuse) current.usable = false;
+      } else if (key === "d" || key === "Tr") {
+        if (!readOpacity(current, key, args)) current.usable = false;
       } else if (!ordinaryOpacity(key, args)) {
         current.usable = false;
       }
@@ -89,7 +107,7 @@ export function applyObjDiffuse(model: Object3D, text: string) {
   const palette = diffusePalette(text);
   if (!palette) return;
   let complete = true;
-  const updates = new Map<MeshPhongMaterial, Diffuse>();
+  const updates = new Map<MeshPhongMaterial, Material & { diffuse: Diffuse }>();
   model.traverse((node) => {
     if (!(node instanceof Mesh)) return;
     for (const material of Array.isArray(node.material)
@@ -104,18 +122,46 @@ export function applyObjDiffuse(model: Object3D, text: string) {
       ) {
         complete = false;
       } else {
-        updates.set(material, color.diffuse);
+        updates.set(material, { ...color, diffuse: color.diffuse });
       }
     }
   });
   if (!complete || updates.size === 0) return;
-  const original = Array.from(
-    updates.keys(),
-    (material) => [material, material.color.clone()] as const,
-  );
-  for (const [material, value] of updates)
-    material.color.setRGB(...value, SRGBColorSpace);
+  const original = Array.from(updates.keys(), (material) => ({
+    material,
+    color: material.color.clone(),
+    opacity: material.opacity,
+    transparent: material.transparent,
+    depthWrite: material.depthWrite,
+  }));
+  for (const [material, state] of updates) {
+    material.color.setRGB(...state.diffuse, SRGBColorSpace);
+    if ((state.opacity ?? 1) < 1) {
+      material.opacity = state.opacity!;
+      material.transparent = true;
+      material.depthWrite = false;
+      material.needsUpdate = true;
+    }
+  }
   return () => {
-    for (const [material, color] of original) material.color.copy(color);
+    for (const {
+      material,
+      color,
+      opacity,
+      transparent,
+      depthWrite,
+    } of original) {
+      material.color.copy(color);
+      if (
+        material.opacity !== opacity ||
+        material.transparent !== transparent ||
+        material.depthWrite !== depthWrite
+      ) {
+        material.opacity = opacity;
+        material.transparent = transparent;
+        material.depthWrite = depthWrite;
+        material.needsUpdate = true;
+      }
+    }
   };
 }

@@ -36,7 +36,13 @@ pub(crate) async fn run(
         scratch,
     } = launch;
     let _scratch = scratch;
-    let (rpc, mut events) = Rpc::spawn(command).map_err(|error| redact(&error, &secrets))?;
+    // On Windows the app-server root can exit while its children still own
+    // pipes or the temporary HOME. Reuse the existing job-owned shutdown path.
+    #[cfg(windows)]
+    let spawned = Rpc::spawn_owned(command);
+    #[cfg(not(windows))]
+    let spawned = Rpc::spawn(command);
+    let (rpc, mut events) = spawned.map_err(|error| redact(&error, &secrets))?;
     let params = json!({
         "cwd":cwd,"model":model,"modelProvider":"beaver","approvalPolicy":"never",
         "sandbox":"read-only","ephemeral":true,"developerInstructions":INSTRUCTIONS,

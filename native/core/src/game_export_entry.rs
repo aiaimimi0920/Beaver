@@ -1,6 +1,7 @@
 //! Optional launch-path advice for an already authorized frozen export.
 use crate::{
     files::{Files, Snapshot},
+    game_export::Target,
     godot_bundle::preset_syntax,
     object_version_manifest::valid_asset_path,
 };
@@ -26,7 +27,10 @@ fn frozen_settings(files: &Files, snapshot: &Snapshot) -> Option<String> {
 }
 
 fn plain_path(value: &str) -> Option<&str> {
-    let path = value.strip_prefix("\"res://")?.strip_suffix('"')?;
+    literal_scene_path(value.strip_prefix("\"res://")?.strip_suffix('"')?)
+}
+
+fn literal_scene_path(path: &str) -> Option<&str> {
     let ext = Path::new(path).extension()?.to_str()?;
     (path.len() <= 240
         && path
@@ -96,7 +100,10 @@ fn explicit_root_entry(config: &str) -> Option<&str> {
 /// Only describe the frozen spelling; do not predict execution or rewrite a source.
 pub fn formal_startup_case_warning(files: &Files, snapshot: &Snapshot) -> Option<String> {
     let config = frozen_settings(files, snapshot)?;
-    let declared = explicit_root_entry(&config)?;
+    case_warning(snapshot, explicit_root_entry(&config)?)
+}
+
+fn case_warning(snapshot: &Snapshot, declared: &str) -> Option<String> {
     if snapshot.contains_key(declared) {
         return None;
     }
@@ -125,10 +132,95 @@ pub fn formal_startup_case_warning(files: &Files, snapshot: &Snapshot) -> Option
     ))
 }
 
+/// Only advise for an exact, literal desktop exclusion in an unambiguous preset.
+/// This neither emulates export-filter globbing nor grants an input path.
+pub(crate) fn excluded_entry(config: &str, chosen: &str, target: &Target) -> Option<String> {
+    if target.entry != "Game.exe" {
+        return None;
+    }
+    let (mut section, mut seen) = ("", false);
+    let (mut filter, mut include, mut exclude) = (None, None, None);
+    for line in config.lines().map(preset_syntax) {
+        if line.starts_with('[') {
+            section = line;
+            if line == chosen && std::mem::replace(&mut seen, true) {
+                return None;
+            }
+        } else if section == chosen {
+            let Some((key, value)) = line.split_once('=') else {
+                if !line.is_empty() {
+                    return None;
+                }
+                continue;
+            };
+            let item = match key.trim() {
+                "export_filter" => &mut filter,
+                "include_filter" => &mut include,
+                "exclude_filter" => &mut exclude,
+                _ => continue,
+            };
+            let value = value.trim().strip_prefix('"')?.strip_suffix('"')?;
+            if item.replace(value).is_some() {
+                return None;
+            }
+        }
+    }
+    let path = exclude?;
+    let path = literal_scene_path(path.strip_prefix("res://").unwrap_or(path))?;
+    (filter == Some("all_resources") && include.is_none_or(str::is_empty) && simple_labels(config))
+        .then(|| path.to_owned())
+}
+
+fn simple_labels(config: &str) -> bool {
+    fn simple(label: &str) -> bool {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-/".contains(&b))
+    }
+
+    config.lines().map(preset_syntax).all(|line| {
+        if let Some(section) = line.strip_prefix('[') {
+            return section.strip_suffix(']').is_some_and(simple);
+        }
+        line.split_once('=')
+            .is_none_or(|(key, _)| simple(key.trim()))
+    })
+}
+
+/// The result only describes existing frozen settings. It is not runtime evidence.
+pub fn formal_startup_warning(
+    files: &Files,
+    snapshot: &Snapshot,
+    excluded: Option<&str>,
+) -> Option<String> {
+    let config = frozen_settings(files, snapshot)?;
+    let declared = explicit_root_entry(&config)?;
+    if !snapshot.contains_key(declared) {
+        return case_warning(snapshot, declared);
+    }
+    if excluded != Some(declared) || !simple_labels(&config) {
+        return None;
+    }
+    let remap = format!("{declared}.remap");
+    let import = format!("{declared}.import");
+    if snapshot.keys().any(|path| {
+        (path != declared && path.eq_ignore_ascii_case(declared))
+            || ["override.cfg", "project.binary", &remap, &import]
+                .iter()
+                .any(|ambiguous| ambiguous.eq_ignore_ascii_case(path))
+    }) {
+        return None;
+    }
+    Some(format!(
+        "冻结导出预设显式排除了启动场景 res://{declared}。移除该排除项后重新导出；包完整性已校验，启动未验证。"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::Result;
+    use anyhow::{Context, Result};
     use std::{fs, path::PathBuf};
 
     const LOWER: &str = "run/main_scene=\"res://scenes/main.tscn\"";
@@ -143,6 +235,92 @@ mod tests {
         fs::create_dir_all(path.join("scenes"))?;
         fs::write(path.join("scenes/Main.tscn"), "[gd_scene format=3]")?;
         Ok((path, Files::new(temp.path().join("content"))))
+    }
+
+    #[test]
+    fn explicit_selected_exclusion_only_warns_for_verified_frozen_entry() -> Result<()> {
+        use crate::game_export;
+        use serde_json::json;
+        let temp = tempfile::tempdir()?;
+        let (root, files) = project(&temp)?;
+        let scratch = temp.path().join("scratch");
+        let dest = temp.path().join("dest");
+        fs::create_dir(&scratch)?;
+        fs::create_dir(&dest)?;
+        let settings = config(UPPER);
+        let path = root.join("project.godot");
+        fs::write(&path, &settings)?;
+        let presets = "[preset.0]\nname=\"Desktop\"\nplatform=\"Windows Desktop\"\n\
+                       export_filter=\"all_resources\"\ninclude_filter=\"\"\n\
+                       exclude_filter=\"res://scenes/Main.tscn\"\n";
+        let target = "Desktop";
+        let prepare = |settings: &str, raw: &str| -> Result<_> {
+            fs::write(&path, settings)?;
+            fs::write(root.join("export_presets.cfg"), raw)?;
+            let snapshot = files.capture(&root)?;
+            let job = game_export::prepare_snapshot(
+                &files,
+                &scratch,
+                &json!({"path": root}),
+                &dest,
+                target,
+                &snapshot,
+            )?;
+            Ok((snapshot, job))
+        };
+        let (snapshot, job) = prepare(&settings, presets)?;
+        assert_eq!(job.startup_exclusion.as_deref(), Some("scenes/Main.tscn"));
+        let warning = formal_startup_warning(&files, &snapshot, job.startup_exclusion.as_deref())
+            .context("missing exact exclusion advice")?;
+        assert!(warning.contains("排除") && warning.contains("res://scenes/Main.tscn"));
+        for extra in [
+            "override.cfg",
+            "PROJECT.BINARY",
+            "scenes/Main.tscn.remap",
+            "scenes/Main.tscn.import",
+            "scenes/MAIN.tscn",
+        ] {
+            let mut ambiguous = snapshot.clone();
+            ambiguous.insert(extra.into(), "not read for advice".into());
+            assert!(
+                formal_startup_warning(&files, &ambiguous, job.startup_exclusion.as_deref())
+                    .is_none(),
+                "{extra}"
+            );
+        }
+        let (case, job) = prepare(&config(LOWER), presets)?;
+        assert_eq!(
+            formal_startup_warning(&files, &case, job.startup_exclusion.as_deref()),
+            formal_startup_case_warning(&files, &case)
+        );
+        let (escaped, job) = prepare(
+            &config(&format!("{UPPER}\n\"run/main_scene\"=\"res://other.tscn\"")),
+            presets,
+        )?;
+        assert!(
+            formal_startup_warning(&files, &escaped, job.startup_exclusion.as_deref()).is_none()
+        );
+        for raw in [
+            presets.replace("\"res://scenes/Main.tscn\"", "\"\""),
+            presets.replace("\"res://scenes/Main.tscn\"", "\"scenes/*.tscn\""),
+            presets.replace("include_filter=\"\"", "include_filter=\"*.tscn\""),
+            presets.replace("all_resources", "scenes"),
+            format!("{presets}exclude_filter=\"res://scenes/Main.tscn\"\n"),
+            format!("{presets}\"exclude_filter\"=\"other.tscn\"\n"),
+            format!("{presets}[preset.0]\nname=\"Other\"\n"),
+            format!(
+                "{}[preset.1]\nname=\"Other\"\nexclude_filter=\"res://scenes/Main.tscn\"\n",
+                presets.replace("\"res://scenes/Main.tscn\"", "\"\"")
+            ),
+        ] {
+            let (snapshot, job) = prepare(&settings, &raw)?;
+            assert!(job.startup_exclusion.is_none(), "{raw}");
+            assert!(
+                formal_startup_warning(&files, &snapshot, None).is_none(),
+                "{raw}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

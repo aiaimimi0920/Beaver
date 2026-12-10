@@ -150,7 +150,7 @@ fn script(mode: &str) -> Vec<Value> {
             json!({"method":"error","params":{"threadId":"thread","turnId":"turn",
             "willRetry":false,"error":{"message":"Provider rejected test-provider-secret"}}}),
         ],
-        "hang" | "initialize-hang" => vec![],
+        "hang" | "initialize-hang" | "root-with-live-helper" => vec![],
         _ => vec![call(100, "beaver_propose_object_tasks", proposal)],
     }
 }
@@ -192,8 +192,80 @@ fn fake_server() -> Result<()> {
             }
         }
         stdout.flush()?;
+        #[cfg(windows)]
+        if mode == "root-with-live-helper" && method == "turn/start" {
+            start_helper(root)?;
+            return Ok(());
+        }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn start_helper(root: &Path) -> Result<()> {
+    use std::{os::windows::process::CommandExt, process::Stdio, time::Instant};
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "object_task_planning_rpc_fixture::fake_planning_helper",
+            "--nocapture",
+        ])
+        .env("BEAVER_PLANNING_FAKE_HELPER_ROOT", root)
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !root.join("helper-ready").exists() {
+        anyhow::ensure!(
+            child.try_wait()?.is_none(),
+            "planning fixture helper exited early"
+        );
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "planning fixture helper did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn fake_planning_helper() -> Result<()> {
+    let Some(root) = std::env::var_os("BEAVER_PLANNING_FAKE_HELPER_ROOT") else {
+        return Ok(());
+    };
+    let root = Path::new(&root);
+    let lease = File::create(root.join("helper-lease"))?;
+    FileExt::lock_exclusive(&lease)?;
+    std::fs::write(root.join("helper-ready"), "ready")?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while std::time::Instant::now() < deadline && !root.join("helper-stop").exists() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+/// Report whether the host reaped this fixture before any fallback cleanup.
+#[cfg(windows)]
+pub(crate) async fn helper_was_closed(root: &Path) -> Result<bool> {
+    let lease = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join("helper-lease"))?;
+    if FileExt::try_lock_exclusive(&lease).is_ok() {
+        return Ok(true);
+    }
+    std::fs::write(root.join("helper-stop"), "stop test helper")?;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while FileExt::try_lock_exclusive(&lease).is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok(false)
 }
 
 // The host deliberately kills the fixture immediately after its final reply.

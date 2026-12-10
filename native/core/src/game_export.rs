@@ -1,6 +1,7 @@
 use crate::{
     export_bundle,
     files::{safe_path, Files, Snapshot},
+    game_export_entry::excluded_entry,
     godot_bundle::{preset_label, preset_syntax},
     process,
 };
@@ -130,6 +131,8 @@ pub struct Prepared {
     project: String,
     template_directory: Option<PathBuf>,
     requires_windows_pck: bool,
+    /// Exact frozen filter hint, never release evidence or execution input.
+    pub startup_exclusion: Option<String>,
     provenance: Value,
 }
 
@@ -273,6 +276,7 @@ pub fn prepare_snapshot(
     Ok(Prepared {
         workspace,
         parent,
+        startup_exclusion: excluded_entry(&export_config, chosen.section, &chosen.target),
         target: chosen.target,
         project: project["name"].as_str().unwrap_or("Game").to_owned(),
         template_directory,

@@ -104,6 +104,41 @@ async fn empty_completion_provider_error_and_timeouts_are_errors_and_close_the_p
     Ok(())
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_planning_timeout_reaps_the_helper_after_the_server_root_exits() -> Result<()> {
+    let f = Fixture::new()?;
+    let key = RoundKey::from(&planning::start(&f.runtime, &fixture::input())?.session);
+    let output = tempfile::tempdir()?;
+    let mut launch = fake::launch(
+        output.path(),
+        "root-with-live-helper",
+        round::context(&f.runtime, &key)?,
+    )?;
+    launch.timeout = Duration::from_secs(3);
+    let scratch = launch.cwd.clone();
+    let (_stop, receiver) = watch::channel(false);
+    let result = run(&f.runtime, &key, launch, receiver, &fake::notify()).await;
+    let closed = fake::helper_was_closed(output.path()).await?;
+    assert_eq!(result.unwrap_err(), "OBJECT_PLANNING_TIMEOUT");
+    fake::assert_closed(output.path())?;
+    assert!(
+        closed,
+        "planner returned before the same request's helper exited"
+    );
+    assert!(!scratch.exists());
+    assert!(fixture::session(&f.runtime)?.proposal.is_none());
+    let transcript = fake::transcript(output.path())?;
+    assert_eq!(
+        transcript
+            .iter()
+            .filter(|frame| frame["method"] == "turn/start")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn cancellation_closes_a_hung_handshake_and_late_round_cannot_spawn() -> Result<()> {
     let project = Fixture::new()?;

@@ -76,7 +76,7 @@ test("well-defined diffuse colors use exact quoted/space material tags and are r
   assert.deepEqual(value.colors(), original);
 });
 
-test("partial, textured, transparent, ambiguous or vertex-colored models retain all preview colors", () => {
+test("partial, textured, malformed, ambiguous or vertex-colored models retain all preview colors", () => {
   for (const contents of [
     'newmtl "Ruby"\nKd .8 0 0\n',
     palette + "map_Kd explicitly-unloaded.png\n",
@@ -100,4 +100,59 @@ test("partial, textured, transparent, ambiguous or vertex-colored models retain 
   assert(undo);
   assert.deepEqual(single.colors(), ["cc1f0f", original[1]]);
   undo();
+});
+
+test("known Wavefront opacity applies transactionally and restores material draw state", () => {
+  for (const [declaration, expected] of [
+    ["d 0.45", 0.45],
+    ["Tr 0.55", 0.45],
+    ["d 0", 0],
+  ] as const) {
+    const value = model();
+    const ruby = value.materials[0]!;
+    ruby.opacity = 0.82;
+    const undo = applyObjDiffuse(
+      value.group,
+      palette.replace("d 1", declaration),
+    );
+    assert(undo);
+    assert.deepEqual(value.colors(), ["cc1f0f", "1fb8cc"]);
+    assert.ok(Math.abs(ruby.opacity - expected) < 1e-12);
+    assert.equal(ruby.transparent, true);
+    assert.equal(ruby.depthWrite, false);
+    assert.equal(value.materials[1]!.opacity, 1);
+    assert.equal(value.materials[1]!.transparent, false);
+    assert.equal(value.materials[1]!.depthWrite, true);
+
+    undo();
+    assert.deepEqual(value.colors(), original);
+    assert.equal(ruby.opacity, 0.82);
+    assert.equal(ruby.transparent, false);
+    assert.equal(ruby.depthWrite, true);
+  }
+});
+
+test("ambiguous or unsupported opacity leaves every previous material state intact", () => {
+  for (const declaration of [
+    "d .4\nTr .2",
+    "d .4\nd .4",
+    "d -halo .4",
+    "d 0.5 extra",
+    "d -0.01",
+    "Tr 2",
+    "d NaN",
+    "Tr 1e999",
+    "d .5\nmap_d not-authorized.png",
+  ]) {
+    const value = model();
+    const ruby = value.materials[0]!;
+    assert.equal(
+      applyObjDiffuse(value.group, palette.replace("d 1", declaration)),
+      undefined,
+    );
+    assert.deepEqual(value.colors(), original);
+    assert.equal(ruby.opacity, 1);
+    assert.equal(ruby.transparent, false);
+    assert.equal(ruby.depthWrite, true);
+  }
 });

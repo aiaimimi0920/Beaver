@@ -137,9 +137,10 @@ pub fn call(backend: &Backend, method: &str, input: Value) -> Result<Value, Stri
                 )?
                 .with_provenance(provenance);
                 if !job.uses_custom_template() {
-                    startup_case_warning = game_export_entry::formal_startup_case_warning(
+                    startup_case_warning = game_export_entry::formal_startup_warning(
                         &storage.files,
                         &release.snapshot,
+                        job.startup_exclusion.as_deref(),
                     );
                 }
                 authorized = Some(release);
@@ -211,7 +212,7 @@ pub fn call(backend: &Backend, method: &str, input: Value) -> Result<Value, Stri
         store
             .put("project", &storage.project_id, &project)
             .map_err(|e| e.to_string())?;
-        // The warning is only part of this response, after existing receipts are saved.
+        // The existing warning field is response-only; it is not acceptance evidence.
         if let (Ok(value), Some(warning)) = (&mut result, startup_case_warning) {
             if value["bundleVerified"] == true
                 && value["runtimeVerified"] == false
