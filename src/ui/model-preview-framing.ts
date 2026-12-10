@@ -1,4 +1,11 @@
-import { Vector3 } from "three";
+import {
+  Box3,
+  Mesh,
+  MeshStandardMaterial,
+  Vector3,
+  type Material,
+  type Object3D,
+} from "three";
 
 const FIT_MARGIN = 0.94;
 // A temporarily collapsed pane must not make the camera distance unbounded.
@@ -43,4 +50,61 @@ export function modelPreviewAutoOffset(
   // The margin only applies when the old default actually crops its bounds.
   if (minimum > distance && Number.isFinite(padded)) offset.setLength(padded);
   return offset;
+}
+
+function zeroMaskMaterial(material: Material) {
+  return (
+    material instanceof MeshStandardMaterial &&
+    material.constructor === MeshStandardMaterial &&
+    material.opacity === 0 &&
+    !material.transparent &&
+    material.alphaTest > 0 &&
+    material.alphaTest <= 1 &&
+    !material.alphaHash &&
+    !material.alphaToCoverage &&
+    !material.map &&
+    !material.alphaMap &&
+    !material.vertexColors
+  );
+}
+
+/** Exclude only complete, constant-zero MASK leaves during static glTF framing. */
+export function modelPreviewGltfBounds(
+  object: Object3D,
+  sourceMaterials: unknown,
+) {
+  const all = new Box3().setFromObject(object);
+  if (
+    !Array.isArray(sourceMaterials) ||
+    !sourceMaterials.some(
+      (material) =>
+        material?.alphaMode === "MASK" &&
+        material.pbrMetallicRoughness?.baseColorFactor?.[3] === 0,
+    ) ||
+    all.isEmpty() ||
+    ![...all.min, ...all.max].every(Number.isFinite)
+  )
+    return all;
+
+  // Top-level leaves can be left out without changing how Three derives
+  // animation, mixed surfaces or parented children's world bounds.
+  if ("geometry" in object) return all;
+  const retained = object.children.filter((node) => {
+    if (
+      !(node instanceof Mesh) ||
+      node.constructor !== Mesh ||
+      node.children.length !== 0
+    )
+      return true;
+    const materials = Array.isArray(node.material)
+      ? node.material
+      : [node.material];
+    return materials.length === 0 || !materials.every(zeroMaskMaterial);
+  });
+  if (!retained.length || retained.length === object.children.length)
+    return all;
+
+  const visible = new Box3();
+  for (const node of retained) visible.expandByObject(node);
+  return visible.isEmpty() ? all : visible;
 }

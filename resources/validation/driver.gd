@@ -226,8 +226,53 @@ func apply_replay_modifiers(event: InputEventWithModifiers) -> void:
 	event.meta_pressed = held_keys.has(KEY_META)
 
 
+func axis_aligned_clip_rect(control: Control) -> Rect2:
+	var transform := control.get_global_transform_with_canvas()
+	if (
+		not transform.is_finite()
+		or transform.x.y != 0.0
+		or transform.y.x != 0.0
+		or transform.x.x <= 0.0
+		or transform.y.y <= 0.0
+	):
+		return Rect2()
+	return Rect2(transform.origin, Vector2(transform.x.x, transform.y.y) * control.size)
+
+
+func visible_clipped_center(node: Control, original: Vector2) -> Vector2:
+	# Keep existing positioning for unsupported canvases or transformed clips.
+	if (
+		node.get_viewport() != get_viewport()
+		or node.is_set_as_top_level()
+		or node.mouse_filter == Control.MOUSE_FILTER_IGNORE
+	):
+		return original
+	var visible := axis_aligned_clip_rect(node)
+	if not visible.has_area():
+		return original
+	var ancestor := node.get_parent()
+	while ancestor is CanvasItem:
+		if (
+			ancestor.get_viewport() != node.get_viewport()
+			or ancestor.get_canvas() != node.get_canvas()
+			or ancestor.is_set_as_top_level()
+		):
+			return original
+		if ancestor is Control and ancestor.clip_contents:
+			var rect := axis_aligned_clip_rect(ancestor)
+			if not rect.has_area():
+				return original
+			visible = visible.intersection(rect)
+			if not visible.has_area():
+				return original
+		ancestor = ancestor.get_parent()
+	# Do not move existing clicks if their center already lies in the visible region.
+	return original if visible.has_point(original) else visible.get_center()
+
+
 func click_location(node: Control) -> Vector2:
 	var canvas_position: Vector2 = node.get_global_transform_with_canvas() * (node.size / 2)
+	canvas_position = visible_clipped_center(node, canvas_position)
 	var root_viewport := get_viewport()
 	var target := node.get_viewport()
 	if target != root_viewport and is_embedded_in(target, root_viewport):

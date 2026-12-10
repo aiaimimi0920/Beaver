@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Box3, PerspectiveCamera, Vector3 } from "three";
-import { modelPreviewAutoOffset } from "../src/ui/model-preview-framing";
+import {
+  Box3,
+  BoxGeometry,
+  Group,
+  Mesh,
+  MeshStandardMaterial,
+  PerspectiveCamera,
+  Texture,
+  Vector3,
+} from "three";
+import {
+  modelPreviewAutoOffset,
+  modelPreviewGltfBounds,
+} from "../src/ui/model-preview-framing";
 import { modelPreviewNearPlane } from "../src/ui/model-preview-paint";
 
 const cube = new Vector3(3, 3, 3);
@@ -82,4 +94,87 @@ test("invalid or transiently collapsed layout does not produce a runaway offset"
     narrow.toArray(),
   );
   assert(narrow.length() < extent * 20);
+});
+
+const zeroAlphaSource = [
+  {
+    alphaMode: "MASK",
+    pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 0] },
+  },
+];
+
+function framingScene() {
+  const root = new Group();
+  root.position.set(3, -4, 7);
+  root.rotation.y = 0.35;
+  const shape = new BoxGeometry(2, 3, 4);
+  const visible = new Mesh(shape, new MeshStandardMaterial());
+  const mask = new MeshStandardMaterial({ opacity: 0, alphaTest: 0.5 });
+  const helper = new Mesh(shape, mask);
+  helper.position.set(160, -95, 65);
+  root.add(visible, helper);
+  return { root, visible, helper, mask };
+}
+
+test("a whole static zero-alpha MASK leaf does not spoil the visible glTF framing", () => {
+  const { root, visible, helper, mask } = framingScene();
+  const unfiltered = new Box3().setFromObject(root);
+  const onlySubject = new Box3().setFromObject(visible);
+  assert(unfiltered.getSize(new Vector3()).length() > 100);
+  assert.deepEqual(modelPreviewGltfBounds(root, zeroAlphaSource), onlySubject);
+  assert.equal(helper.parent, root);
+  assert.equal(helper.material, mask);
+  assert.equal(helper.visible, true);
+  assert.deepEqual(new Box3().setFromObject(root), unfiltered);
+});
+
+test("unknown, partial, mixed or hierarchical materials keep the exact prior GLTF bounds", () => {
+  for (const build of [
+    () => {
+      const { root } = framingScene();
+      return { root, hint: undefined };
+    },
+    () => {
+      const { root, mask } = framingScene();
+      mask.opacity = 0.25;
+      return { root, hint: zeroAlphaSource };
+    },
+    () => {
+      const { root, mask } = framingScene();
+      mask.alphaTest = 0;
+      return { root, hint: zeroAlphaSource };
+    },
+    () => {
+      const { root, mask } = framingScene();
+      mask.map = new Texture();
+      return { root, hint: zeroAlphaSource };
+    },
+    () => {
+      const { root, helper } = framingScene();
+      helper.add(new Mesh(new BoxGeometry(), new MeshStandardMaterial()));
+      return { root, hint: zeroAlphaSource };
+    },
+    () => {
+      const { root, visible } = framingScene();
+      root.remove(visible);
+      return { root, hint: zeroAlphaSource };
+    },
+    () => {
+      const { root, helper, mask } = framingScene();
+      root.remove(helper);
+      const mixed = new Mesh(helper.geometry, [
+        mask,
+        new MeshStandardMaterial(),
+      ]);
+      mixed.position.copy(helper.position);
+      root.add(mixed);
+      return { root, hint: zeroAlphaSource };
+    },
+  ]) {
+    const { root, hint } = build();
+    assert.deepEqual(
+      modelPreviewGltfBounds(root, hint),
+      new Box3().setFromObject(root),
+    );
+  }
 });

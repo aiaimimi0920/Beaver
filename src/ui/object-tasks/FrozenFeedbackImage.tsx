@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ObjectReworkImage } from "../../shared/object-rework-image";
+import { decodeBase64Bytes } from "../../shared/base64-bytes";
 import type { ObjectAttemptFile } from "./object-attempt-file";
 import type { FrozenFeedbackPng } from "./final-relocation-source";
 import { RegionContextThumbnail } from "../object-preview/RegionContextThumbnail";
@@ -109,7 +110,7 @@ function NumberedImage({
     setStatus("loading");
     let objectUrl = "";
     try {
-      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      const bytes = decodeBase64Bytes(base64);
       objectUrl = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
       setUrl(objectUrl);
     } catch {

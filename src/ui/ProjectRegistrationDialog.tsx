@@ -5,6 +5,55 @@ import { Dialog, Field } from "./components";
 import { useNotify } from "./Notifications";
 import { errorMessage } from "./notification-state";
 
+interface RegistrationStatus {
+  projectId: string;
+  path: string;
+  message: string;
+  action?: string;
+  conflictProjectId?: string | null;
+}
+
+interface RegistrationInspection {
+  projectId: string;
+  path: string;
+  attempt: number;
+  message: string;
+}
+
+export function registrationStatusMessage(
+  result: RegistrationStatus,
+  projectId: string,
+  path: string,
+): string {
+  if (result.projectId !== projectId)
+    return "位置检查结果与当前项目不一致，请重新检查。";
+  if (result.path !== path)
+    return "项目登记路径已改变，请关闭此窗口并刷新后重试。";
+  const suffix = result.conflictProjectId
+    ? "（与项目 " + result.conflictProjectId + " 冲突，请先解决登记冲突）"
+    : result.action === "reassociate"
+      ? "（可选择新的项目目录重新关联）"
+      : result.action === "migrate"
+        ? "（需要完成项目存储迁移）"
+        : result.action === "repair_storage"
+          ? "（请修复项目存储后重试）"
+          : "";
+  return result.message + suffix;
+}
+
+export function currentRegistrationMessage(
+  result: RegistrationInspection | undefined,
+  projectId: string,
+  path: string,
+  attempt: number,
+) {
+  return result?.projectId === projectId &&
+    result.path === path &&
+    result.attempt === attempt
+    ? result.message
+    : "正在检查项目位置…";
+}
+
 export function ProjectRegistrationDialog({
   project,
   close,
@@ -20,38 +69,25 @@ export function ProjectRegistrationDialog({
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const [inspection, setInspection] = useState(0);
-  const [diagnostic, setDiagnostic] = useState("正在检查项目位置…");
+  const [observation, observe] = useState<RegistrationInspection>();
+  const diagnostic = currentRegistrationMessage(
+    observation,
+    project.id,
+    project.path,
+    inspection,
+  );
   useEffect(() => {
     let active = true;
-    setDiagnostic("正在检查项目位置…");
-    void call<{
-      path: string;
-      message: string;
-      action?: string;
-      conflictProjectId?: string | null;
-    }>("project.storage.status", {
-      id: project.id,
-    })
+    const projectId = project.id;
+    const path = project.path;
+    const publish = (message: string) => {
+      if (active) observe({ projectId, path, attempt: inspection, message });
+    };
+    void call<RegistrationStatus>("project.storage.status", { id: projectId })
       .then((result) => {
-        if (active)
-          if (result.path !== project.path) {
-            setDiagnostic("项目登记路径已改变，请关闭此窗口并刷新后重试。");
-            return;
-          }
-        const suffix = result.conflictProjectId
-          ? `（与项目 ${result.conflictProjectId} 冲突，请先解决登记冲突）`
-          : result.action === "reassociate"
-            ? "（可选择新的项目目录重新关联）"
-            : result.action === "migrate"
-              ? "（需要完成项目存储迁移）"
-              : result.action === "repair_storage"
-                ? "（请修复项目存储后重试）"
-                : "";
-        setDiagnostic(`${result.message}${suffix}`);
+        if (active) publish(registrationStatusMessage(result, projectId, path));
       })
-      .catch((error: unknown) => {
-        if (active) setDiagnostic(`检查失败：${errorMessage(error)}`);
-      });
+      .catch((error: unknown) => publish("检查失败：" + errorMessage(error)));
     return () => {
       active = false;
     };

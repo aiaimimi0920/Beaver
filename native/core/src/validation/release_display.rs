@@ -28,12 +28,33 @@ pub fn prepare(store: &Store, release: &Release) -> Result<Prepared> {
 }
 
 pub fn list(store: &Store, project: &str) -> Result<Vec<Prepared>> {
-    let mut releases: Vec<Release> = store.list("validationRelease")?;
-    releases.retain(|release| release.project_id == project);
-    releases.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    const LIMIT: usize = 30;
+    let newest = |a: &Release, b: &Release| b.created_at.cmp(&a.created_at);
+    let mut releases = Vec::<Release>::new();
+    store.visit_entities("validationRelease", |_, release: Release| {
+        if release.project_id != project {
+            return;
+        }
+        if releases.len() < LIMIT {
+            releases.push(release);
+            if releases.len() == LIMIT {
+                releases.sort_by(newest);
+            }
+            return;
+        }
+        // Match the stable sort: equal times stay in SQLite scan order.
+        let position =
+            releases.partition_point(|previous| previous.created_at >= release.created_at);
+        if position < LIMIT {
+            releases.pop();
+            releases.insert(position, release);
+        }
+    })?;
+    if releases.len() < LIMIT {
+        releases.sort_by(newest);
+    }
     releases
         .iter()
-        .take(30)
         .map(|release| prepare(store, release))
         .collect()
 }
@@ -64,3 +85,7 @@ impl Prepared {
         self.value
     }
 }
+
+#[cfg(test)]
+#[path = "release_display_tests.rs"]
+mod tests;

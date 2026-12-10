@@ -3,7 +3,10 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
-import { modelPreviewAutoOffset } from "./model-preview-framing";
+import {
+  modelPreviewAutoOffset,
+  modelPreviewGltfBounds,
+} from "./model-preview-framing";
 import {
   modelPreviewDefaultNear,
   modelPreviewNearPlane,
@@ -188,6 +191,7 @@ export function ModelPreview({
     const loaded = (
       object: THREE.Object3D,
       clips: THREE.AnimationClip[] = [],
+      gltfMaterials?: unknown,
     ) => {
       if (dead) {
         dispose(object);
@@ -195,7 +199,7 @@ export function ModelPreview({
       }
       model = object;
       scene.add(object);
-      const box = new THREE.Box3().setFromObject(object);
+      const box = modelPreviewGltfBounds(object, gltfMaterials);
       const center = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());
       const extent = size.length() || 1;
@@ -240,7 +244,12 @@ export function ModelPreview({
     } else
       new GLTFLoader().load(
         url,
-        (g) => loaded(g.scene, g.animations),
+        (g) =>
+          loaded(
+            g.scene,
+            g.animations,
+            g.animations.length ? undefined : g.parser.json.materials,
+          ),
         undefined,
         failed,
       );

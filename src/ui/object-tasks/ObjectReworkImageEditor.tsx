@@ -12,6 +12,7 @@ import {
   type ObjectReworkImage,
 } from "../../shared/object-rework-image";
 import type { ObjectCandidateReport } from "../../shared/object-candidate-review";
+import { decodeBase64Bytes } from "../../shared/base64-bytes";
 import type { ObjectAttemptFile } from "./object-attempt-file";
 import type { FeedbackImageDraft } from "./object-candidate-feedback-draft";
 import { RegionContextThumbnail } from "../object-preview/RegionContextThumbnail";
@@ -232,7 +233,7 @@ function RegionCanvas({
     };
   }, [gesture, scope, writable]);
   useEffect(() => {
-    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const bytes = decodeBase64Bytes(base64);
     const source = URL.createObjectURL(
       new Blob([bytes], { type: "image/png" }),
     );

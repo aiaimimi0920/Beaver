@@ -204,6 +204,108 @@ fn manual_approval_blocks_dependents_and_restart_preserves_plan() -> Result<()> 
     );
     Ok(())
 }
+
+#[test]
+fn expanded_parent_waits_without_writes_and_settles_only_its_own_withdrawal() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut store = Store::open(temp.path())?;
+    let files = Files::new(temp.path().into());
+    let baseline: serde_json::Map<String, Value> = (0..128)
+        .map(|index| {
+            (
+                format!("assets/{index:03}.bin"),
+                json!(format!("{index:064x}")),
+            )
+        })
+        .collect();
+    let parent = json!({"id":"parent","projectId":"p","status":"waitingChildren",
+        "validationVersion":1,"subtaskIds":["accepted","supplement"],"plan":plan(),"baseline":baseline});
+    store.put("task", "parent", &parent)?;
+    store.put(
+        "task",
+        "accepted",
+        &json!({"id":"accepted","status":"completed","accepted":true}),
+    )?;
+    let mut supplement = json!({"id":"supplement","parentTaskId":"parent","projectId":"other",
+        "origin":"user","status":"interrupted","accepted":false,
+        "supplementWithdrawal":{"schemaVersion":1,"parentId":"parent"}});
+    for mark in [false, true] {
+        if mark {
+            supplement["projectId"] = json!("p");
+            supplement["objectFramework"] = Value::Null;
+        }
+        store.put("task", "supplement", &supplement)?;
+        let before = store.connection.total_changes();
+        task_plan::reconcile(&mut store, &files)?;
+        assert_eq!(store.connection.total_changes(), before);
+        assert_eq!(store.get::<Value>("task", "parent")?, Some(parent.clone()));
+    }
+    supplement
+        .as_object_mut()
+        .unwrap()
+        .remove("objectFramework");
+    store.put("task", "supplement", &supplement)?;
+    let before = store.connection.total_changes();
+    task_plan::reconcile(&mut store, &files)?;
+    assert_eq!(store.connection.total_changes(), before + 1);
+    let settled = store.get::<Value>("task", "parent")?.unwrap();
+    assert_eq!(settled["status"], "queued");
+    assert_eq!(settled["integrationValidation"], true);
+    assert_eq!(settled["validationOnly"], true);
+    assert_eq!(settled["baseline"], parent["baseline"]);
+    assert_eq!(settled["subtaskIds"], parent["subtaskIds"]);
+    assert!(settled["report"].as_str().unwrap().contains("1 个子任务"));
+    assert_eq!(store.get::<Value>("task", "supplement")?, Some(supplement));
+    task_plan::reconcile(&mut store, &files)?;
+    assert_eq!(store.connection.total_changes(), before + 1);
+    Ok(())
+}
+
+#[test]
+fn reconcile_preserves_error_and_order_when_missing_or_invalid_child_lists_expand() -> Result<()> {
+    for ids in [None, Some(json!([])), Some(json!({"old":"invalid"}))] {
+        let temp = tempfile::tempdir()?;
+        let mut store = Store::open(temp.path())?;
+        let files = Files::new(temp.path().into());
+        let mut parent = json!({"id":"parent","projectId":"p","status":"waitingChildren",
+            "plan":{"summary":"未完成","steps":[]}});
+        if let Some(ids) = ids {
+            parent["subtaskIds"] = ids;
+        }
+        store.put("task", "parent", &parent)?;
+        let before = store.connection.total_changes();
+        assert_eq!(
+            task_plan::reconcile(&mut store, &files)
+                .unwrap_err()
+                .to_string(),
+            "请提交 2-12 个子任务"
+        );
+        assert_eq!(store.connection.total_changes(), before);
+        assert_eq!(store.get::<Value>("task", "parent")?, Some(parent.clone()));
+        parent["plan"] = plan();
+        store.put("task", "parent", &parent)?;
+        task_plan::reconcile(&mut store, &files)?;
+        let expanded = store.get::<Value>("task", "parent")?.unwrap();
+        let ids = expanded["subtaskIds"].as_array().unwrap();
+        assert_eq!(ids.len(), 2);
+        let first = store
+            .get::<Value>("task", ids[0].as_str().unwrap())?
+            .unwrap();
+        let second = store
+            .get::<Value>("task", ids[1].as_str().unwrap())?
+            .unwrap();
+        assert_eq!(first["title"], "角色设定");
+        assert_eq!(second["title"], "流程校验");
+        assert_eq!(first["dependsOn"], json!([]));
+        assert_eq!(second["dependsOn"], json!([ids[0]]));
+        let after = store.connection.total_changes();
+        task_plan::reconcile(&mut store, &files)?;
+        assert_eq!(store.connection.total_changes(), after);
+        assert_eq!(store.list::<Value>("task")?.len(), 3);
+    }
+    Ok(())
+}
+
 #[test]
 fn missing_plan_and_conflicts_never_create_or_approve_children() -> Result<()> {
     let (_temp, mut store, files, parent) = setup()?;

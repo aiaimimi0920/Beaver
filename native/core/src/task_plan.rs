@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::HashSet, fs, path::Path};
+use std::{borrow::Cow, collections::HashSet, fs, path::Path};
 
 #[path = "task_plan_eligibility.rs"]
 mod eligibility;
@@ -160,11 +160,7 @@ fn submit_validated(
 /// After a successful planning merge. Parent + all child identities commit together.
 pub fn expand(store: &mut Store, files: &Files, parent: &mut Value) -> Result<()> {
     crate::object_framework::require_legacy(parent)?;
-    if parent["status"] != "waitingChildren"
-        || parent["subtaskIds"]
-            .as_array()
-            .is_some_and(|ids| !ids.is_empty())
-    {
+    if parent["status"] != "waitingChildren" || has_children(parent) {
         return Ok(());
     }
     let plan = validate(parent["plan"].clone())?;
@@ -215,6 +211,12 @@ pub fn expand(store: &mut Store, files: &Files, parent: &mut Value) -> Result<()
     })
 }
 
+fn has_children(parent: &Value) -> bool {
+    parent["subtaskIds"]
+        .as_array()
+        .is_some_and(|ids| !ids.is_empty())
+}
+
 /// Freeze the latest integrated files only when dependencies have passed approval.
 pub fn prepare(store: &mut Store, files: &Files, task: &mut Value) -> Result<()> {
     crate::object_framework::require_legacy(task)?;
@@ -263,20 +265,21 @@ pub fn reconcile(store: &mut Store, files: &Files) -> Result<()> {
 
 /// The caller reads the authoritative task snapshot with exclusive Store access.
 pub(crate) fn reconcile_snapshot(store: &mut Store, files: &Files, tasks: &[Value]) -> Result<()> {
-    for mut parent in tasks
-        .iter()
-        .filter(|t| {
-            !crate::object_framework::marked(t)
-                && t["status"] == "waitingChildren"
-                && t["planPaused"] != true
-        })
-        .cloned()
-    {
-        expand(store, files, &mut parent)?;
-        let ids = parent["subtaskIds"]
-            .as_array()
-            .context("子任务标识无效")?
-            .clone();
+    for parent in tasks.iter().filter(|t| {
+        !crate::object_framework::marked(t)
+            && t["status"] == "waitingChildren"
+            && t["planPaused"] != true
+    }) {
+        // Expanded legacy parents can own large frozen snapshots. Waiting
+        // does not require a copy; expansion and settlement still own writes.
+        let mut parent = if has_children(parent) {
+            Cow::Borrowed(parent)
+        } else {
+            let mut parent = parent.clone();
+            expand(store, files, &mut parent)?;
+            Cow::Owned(parent)
+        };
+        let ids = parent["subtaskIds"].as_array().context("子任务标识无效")?;
         if !ids.is_empty()
             && ids.iter().all(|id| {
                 tasks.iter().any(|t| {
@@ -287,6 +290,7 @@ pub(crate) fn reconcile_snapshot(store: &mut Store, files: &Files, tasks: &[Valu
                 })
             })
         {
+            let parent = parent.to_mut();
             if parent["validationVersion"] == 1 {
                 parent["status"] = json!("queued");
                 parent["integrationValidation"] = json!(true);
@@ -294,19 +298,21 @@ pub(crate) fn reconcile_snapshot(store: &mut Store, files: &Files, tasks: &[Valu
             } else {
                 parent["status"] = json!("completed");
             }
-            let active_count = ids
+            let active_count = parent["subtaskIds"]
+                .as_array()
+                .context("子任务标识无效")?
                 .iter()
                 .filter(|id| {
                     !tasks
                         .iter()
-                        .any(|t| t["id"] == **id && crate::task_supplement::withdrawn(t, &parent))
+                        .any(|t| t["id"] == **id && crate::task_supplement::withdrawn(t, parent))
                 })
                 .count();
             parent["report"] = json!(format!("{}\n\n{} 个子任务已完成合入并通过审批。请检查各子任务的验证报告；这不替代实际试玩。",parent["plan"]["summary"].as_str().unwrap_or(""),active_count));
             let id = parent["id"].as_str().context("任务标识无效")?.to_owned();
             parent["updatedAt"] =
                 json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-            store.put("task", &id, &parent)?;
+            store.put("task", &id, parent)?;
         }
     }
     Ok(())
