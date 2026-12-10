@@ -13,6 +13,8 @@ const CALLBACK: &str = "http://127.0.0.1:8766/v1/naccount/callback";
 const AUTHORITY: &str = "127.0.0.1:8766";
 const NAMESPACE: &str = "desktop-naccount";
 const RECORD: &str = "profile-v1";
+// Public desktop OAuth client registered for this exact callback.
+const DEFAULT_CLIENT_ID: &str = "CEa7be5278117C1557eb0e7512d2E903e2E6cba97B7E56DDE5506368eeE2E968";
 
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
@@ -33,7 +35,6 @@ pub(crate) enum Status {
 struct Attempt {
     state: String,
     verifier: String,
-    nonce: String,
     taken: bool,
     shutdown: Arc<tokio::sync::Notify>,
 }
@@ -63,9 +64,11 @@ fn client_id() -> Option<String> {
     }
     match std::env::var("BEAVER_NACCOUNT_CLIENT_ID") {
         Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) => {
-            option_env!("BEAVER_NACCOUNT_CLIENT_ID").map(str::to_owned)
-        }
+        Err(std::env::VarError::NotPresent) => Some(
+            option_env!("BEAVER_NACCOUNT_CLIENT_ID")
+                .unwrap_or(DEFAULT_CLIENT_ID)
+                .to_owned(),
+        ),
         Err(_) => None,
     }
     .filter(|value| valid_client_id(value))
@@ -142,11 +145,10 @@ impl Account {
         let attempt = Attempt {
             state: oidc::random(),
             verifier: oidc::random(),
-            nonce: oidc::random(),
             taken: false,
             shutdown: Arc::new(tokio::sync::Notify::new()),
         };
-        let url = oidc::authorization(&client, &attempt.state, &attempt.verifier, &attempt.nonce);
+        let url = oidc::authorization(&client, &attempt.state, &attempt.verifier);
         let id = attempt.state.clone();
         let shutdown = attempt.shutdown.clone();
         current.error = None;
@@ -183,17 +185,14 @@ impl Account {
         self.status()
     }
 
-    fn claim(&self, id: &str) -> Option<(String, String)> {
+    fn claim(&self, id: &str) -> Option<String> {
         let mut current = self.current.lock().ok()?;
         let attempt = current
             .attempt
             .as_mut()
             .filter(|a| a.state == id && !a.taken)?;
         attempt.taken = true;
-        Some((
-            std::mem::take(&mut attempt.verifier),
-            std::mem::take(&mut attempt.nonce),
-        ))
+        Some(std::mem::take(&mut attempt.verifier))
     }
 
     fn finish(&self, id: &str, result: Result<oidc::Profile, &'static str>) -> bool {
@@ -249,7 +248,6 @@ mod tests {
             account.current.lock().unwrap().attempt = Some(Attempt {
                 state: id.into(),
                 verifier: "verifier".into(),
-                nonce: "nonce".into(),
                 taken: false,
                 shutdown: Arc::new(tokio::sync::Notify::new()),
             });
@@ -283,7 +281,6 @@ mod tests {
         let account = Account::new(store.clone());
         account.current.lock().unwrap().attempt = Some(Attempt {
             state: "test".into(),
-            nonce: String::new(),
             verifier: String::new(),
             taken: true,
             shutdown: Arc::new(tokio::sync::Notify::new()),

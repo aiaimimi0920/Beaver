@@ -27,7 +27,7 @@ pub(super) fn random() -> String {
     )
 }
 
-pub(super) fn authorization(client_id: &str, state: &str, verifier: &str, nonce: &str) -> Url {
+pub(super) fn authorization(client_id: &str, state: &str, verifier: &str) -> Url {
     let mut url = Url::parse(AUTHORIZE).expect("fixed authorization endpoint");
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     url.query_pairs_mut().extend_pairs([
@@ -36,7 +36,6 @@ pub(super) fn authorization(client_id: &str, state: &str, verifier: &str, nonce:
         ("response_type", "code"),
         ("scope", "openid profile"),
         ("state", state),
-        ("nonce", nonce),
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
     ]);
@@ -83,14 +82,13 @@ struct Token {
 #[derive(Deserialize)]
 struct Claims {
     sub: String,
-    nonce: String,
     exp: u64,
     iat: u64,
     aud: Value,
     azp: Option<String>,
 }
 
-fn verified(jwt: &str, client_id: &str, nonce: &str, keys: &Value) -> Result<Claims> {
+fn verified(jwt: &str, client_id: &str, keys: &Value) -> Result<Claims> {
     let header = decode_header(jwt)?;
     ensure!(header.alg == Algorithm::RS256, "unexpected algorithm");
     let kid = header
@@ -121,8 +119,7 @@ fn verified(jwt: &str, client_id: &str, nonce: &str, keys: &Value) -> Result<Cla
     check.validate_nbf = true;
     let claims = decode::<Claims>(jwt, &decoding_key, &check)?.claims;
     ensure!(
-        claims.nonce == nonce
-            && claims.exp > now()
+        claims.exp > now()
             && claims.iat <= now().saturating_add(60)
             && claims.azp.as_deref().is_none_or(|azp| azp == client_id)
             && !claims
@@ -146,12 +143,7 @@ pub(super) struct Profile {
     pub expires_at: u64,
 }
 
-pub(super) async fn exchange(
-    client_id: &str,
-    code: &str,
-    verifier: &str,
-    nonce: &str,
-) -> Result<Profile> {
+pub(super) async fn exchange(client_id: &str, code: &str, verifier: &str) -> Result<Profile> {
     let http = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .https_only(true)
@@ -202,7 +194,7 @@ pub(super) async fn exchange(
         "invalid token response"
     );
     let keys = read(http.get(keys_url).send().await?).await?;
-    let identity = verified(&token.id_token, client_id, nonce, &keys)?;
+    let identity = verified(&token.id_token, client_id, &keys)?;
     let user: Value = read(
         http.get(profile_url)
             .bearer_auth(&token.access_token)
@@ -262,14 +254,14 @@ mod tests {
         .is_ok());
     }
     #[test]
-    fn browser_url_has_s256_state_and_nonce_but_not_the_verifier() {
-        let url = authorization("beaver", "state", "test_verifier", "nonce");
+    fn browser_url_has_s256_and_state_but_not_the_verifier_or_nonce() {
+        let url = authorization("beaver", "state", "test_verifier");
         let fields = url
             .query_pairs()
             .collect::<std::collections::BTreeMap<_, _>>();
         assert_eq!(fields["redirect_uri"], CALLBACK);
         assert_eq!(fields["state"], "state");
-        assert_eq!(fields["nonce"], "nonce");
+        assert!(!fields.contains_key("nonce"));
         assert_eq!(fields["code_challenge_method"], "S256");
         assert_eq!(
             fields["code_challenge"],
@@ -280,28 +272,20 @@ mod tests {
     }
 
     #[test]
-    fn signed_id_token_requires_beaver_audience_nonce_expiry_and_exact_key() {
+    fn naccount_token_without_nonce_still_requires_beaver_audience_expiry_and_exact_key() {
         let vectors: Value = serde_json::from_str(include_str!("oidc_vectors.json")).unwrap();
         let keys = &vectors["keys"];
         let valid = vectors["valid"].as_str().unwrap();
-        let claims = verified(valid, "beaver-test", "attempt-nonce", keys).unwrap();
+        let claims = verified(valid, "beaver-test", keys).unwrap();
         assert_eq!(claims.sub, "test-subject");
-        assert!(verified(valid, "loom-test", "attempt-nonce", keys).is_err());
-        assert!(verified(valid, "beaver-test", "different-nonce", keys).is_err());
+        assert!(verified(valid, "loom-test", keys).is_err());
         for token in vectors["invalid"].as_array().unwrap() {
-            assert!(verified(
-                token.as_str().unwrap(),
-                "beaver-test",
-                "attempt-nonce",
-                keys
-            )
-            .is_err());
+            assert!(verified(token.as_str().unwrap(), "beaver-test", keys).is_err());
         }
         let key = keys["keys"][0].clone();
         assert!(verified(
             valid,
             "beaver-test",
-            "attempt-nonce",
             &serde_json::json!({"keys":[key, key]})
         )
         .is_err());

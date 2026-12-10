@@ -108,11 +108,11 @@ async fn callback(
         )
             .into_response();
     };
-    let Some((verifier, nonce)) = flow.account.claim(&flow.id) else {
+    let Some(verifier) = flow.account.claim(&flow.id) else {
         return (StatusCode::GONE, "Sign-in callback expired").into_response();
     };
     let result = match code {
-        Ok(code) => oidc::exchange(&flow.client, &code, &verifier, &nonce)
+        Ok(code) => oidc::exchange(&flow.client, &code, &verifier)
             .await
             .map_err(|_| "NAccount 未完成身份验证，请核对网络或客户端注册后重试"),
         Err(message) => Err(message),
@@ -220,7 +220,6 @@ mod tests {
         let stop = Arc::new(Notify::new());
         account.current.lock().unwrap().attempt = Some(super::super::Attempt {
             state: "test-state".into(),
-            nonce: "unused".into(),
             verifier: "unused".into(),
             taken: false,
             shutdown: stop.clone(),
