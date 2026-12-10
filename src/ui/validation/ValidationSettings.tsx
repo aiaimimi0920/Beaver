@@ -1,7 +1,24 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Field } from "../components";
 import type { Mutate, ValidationSettings as Settings } from "./types";
 import { perform } from "./useValidation";
+
+export interface EncoderDraft {
+  value: string;
+  basedOn: string;
+}
+
+export function validationEncoderDraft(
+  draft: EncoderDraft | undefined,
+  saved: string,
+) {
+  const active = draft?.value === saved ? undefined : draft;
+  return {
+    value: active?.value ?? saved,
+    dirty: Boolean(active),
+    conflict: Boolean(active && active.basedOn !== saved),
+  };
+}
 
 export function ValidationSettings({
   settings,
@@ -12,7 +29,23 @@ export function ValidationSettings({
   mutate: Mutate;
   busy: boolean;
 }) {
-  const [ffmpeg, setFfmpeg] = useState(settings.ffmpeg);
+  const [draft, setDraft] = useState<EncoderDraft>();
+  const {
+    value: ffmpeg,
+    dirty,
+    conflict,
+  } = validationEncoderDraft(draft, settings.ffmpeg);
+  useEffect(() => {
+    setDraft((current) =>
+      current?.value === settings.ffmpeg ? undefined : current,
+    );
+  }, [settings.ffmpeg]);
+  const editEncoder = (value: string) =>
+    setDraft((current) =>
+      value === settings.ffmpeg
+        ? undefined
+        : { value, basedOn: current?.basedOn ?? settings.ffmpeg },
+    );
   function save(visualRequired: boolean, encoder = settings.ffmpeg) {
     perform(
       mutate("validation.settings.save", {
@@ -40,13 +73,36 @@ export function ValidationSettings({
         <Field label="FFmpeg 可执行文件（留空使用 PATH）">
           <input
             value={ffmpeg}
-            onChange={(e) => setFfmpeg(e.target.value)}
+            onChange={(e) => editEncoder(e.target.value)}
             placeholder="ffmpeg"
           />
         </Field>
+        {conflict && (
+          <div role="alert">
+            <p>已保存的 FFmpeg 路径已变化。你的输入仍保留，请核对后再保存。</p>
+            <p>
+              最新路径：
+              <code>{settings.ffmpeg || "留空（使用 PATH）"}</code>
+            </p>
+            <button disabled={busy} onClick={() => setDraft(undefined)}>
+              采用已保存路径
+            </button>
+            <button
+              disabled={busy}
+              onClick={() =>
+                setDraft({ value: ffmpeg, basedOn: settings.ffmpeg })
+              }
+            >
+              保留我的输入并复核
+            </button>
+          </div>
+        )}
         <button
-          disabled={busy || ffmpeg === settings.ffmpeg}
-          onClick={() => save(settings.visualRequired, ffmpeg)}
+          disabled={busy || conflict || !dirty}
+          onClick={() => {
+            if (!busy && !conflict && dirty)
+              save(settings.visualRequired, ffmpeg);
+          }}
         >
           保存录像设置
         </button>

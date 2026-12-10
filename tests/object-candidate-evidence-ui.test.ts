@@ -60,6 +60,8 @@ test("blank frozen criteria stay visibly missing without changing receipt or act
   assert.match(html, /Movement[^<]*等待人工接受/);
   assert.match(html, /手测后保留原始条件/);
   assert.match(html, /checkpoint-integrity：通过/);
+  assert.doesNotMatch(html, /aria-label="按审阅意见返工"/);
+  assert.match(html, /aria-label="最终接受与发布"/);
   assert.deepEqual(review.getSnapshot().reports, [frozen]);
   assert.deepEqual(saved, frozen);
 });

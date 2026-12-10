@@ -331,7 +331,7 @@ export function ValidationView({
       {settingsOpen && (
         <Dialog title="测试设置" close={() => setSettingsOpen(false)}>
           <ValidationSettings
-            key={data.settings.revision}
+            key={projectId}
             settings={data.settings}
             mutate={mutate}
             busy={busy}

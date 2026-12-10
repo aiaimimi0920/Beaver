@@ -70,6 +70,25 @@ export function ObjectCandidateReviewPanel({
     return session.cancel;
   }, [session]);
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  // Retain visited editors and pending reads, without fetching frames for closed history.
+  const [reworkHistory, setReworkHistory] = useState<{
+    session: ObjectCandidateReview;
+    execution: ObjectTaskExecution | undefined;
+    ids: ReadonlySet<string>;
+  }>();
+  const rememberedRework =
+    reworkHistory?.session === session && reworkHistory.execution === execution
+      ? reworkHistory.ids
+      : undefined;
+  const inspectRework = (id: string) =>
+    setReworkHistory((previous) => {
+      const existing =
+        previous?.session === session && previous.execution === execution
+          ? previous.ids
+          : undefined;
+      if (existing?.has(id)) return previous;
+      return { session, execution, ids: new Set([...(existing ?? []), id]) };
+    });
   const latest = technical.reports.at(-1);
   return (
     <section aria-label="对象整体候选审阅">
@@ -112,6 +131,7 @@ export function ObjectCandidateReviewPanel({
             if (event.target !== event.currentTarget) return;
             const visible = event.currentTarget.open;
             const id = report.request.requestId;
+            if (visible) inspectRework(id);
             setOpened((current) => {
               if (current.has(id) === visible) return current;
               const next = new Set(current);
@@ -206,14 +226,16 @@ export function ObjectCandidateReviewPanel({
               <li key={index}>{blockers[blocker] ?? blocker}</li>
             ))}
           </ul>
-          {execution && attempt && (
-            <ObjectCandidateReworkPanel
-              key={report.request.requestId}
-              session={execution}
-              attempt={attempt}
-              report={report}
-            />
-          )}
+          {execution &&
+            attempt &&
+            rememberedRework?.has(report.request.requestId) && (
+              <ObjectCandidateReworkPanel
+                key={report.request.requestId}
+                session={execution}
+                attempt={attempt}
+                report={report}
+              />
+            )}
           {execution && (
             <ObjectPublicationPanel
               session={execution.publicationFor(report)}

@@ -103,6 +103,18 @@ if mode in {"plain-font", "only-hidden-font", "only-extruded-font", "font-with-e
             owner.objects.unlink(cube)
         excluded.objects.link(cube)
     bpy.context.view_layer.layer_collection.children[excluded.name].exclude = True
+if mode == "non-square-automatic":
+    scene = bpy.context.scene
+    scene.render.pixel_aspect_x = 1.65
+    scene.render.pixel_aspect_y = 1.0
+    bpy.context.object.scale = (.325, .325, 2.8)
+    for name, height, tint in [("Top red", 2.8, (.82,.03,.04,1)),
+                               ("Bottom blue", -2.8, (.03,.08,.92,1))]:
+        bpy.ops.mesh.primitive_cube_add(size=1,location=(0,0,height))
+        bpy.context.object.scale = (1.2,.9,.5)
+        marker = bpy.data.materials.new(name)
+        marker.diffuse_color = tint
+        bpy.context.object.data.materials.append(marker)
 if mode in {"camera", "picking"}:
     bpy.ops.object.camera_add(location=(0, 0, 8))
     bpy.context.scene.camera = bpy.context.object
@@ -176,6 +188,7 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
     for mode in [
         "camera",
         "automatic",
+        "non-square-automatic",
         "direct-hidden-far",
         "only-hidden-direct",
         "only-excluded-direct",
@@ -262,6 +275,23 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
             green > 1000,
             "Expected visible frozen green geometry: {green}"
         );
+        if mode == "non-square-automatic" {
+            for channel in [0, 2] {
+                let marked = image
+                    .pixels()
+                    .filter(|pixel| {
+                        (0..3).all(|other| {
+                            other == channel
+                                || u16::from(pixel[channel]) > u16::from(pixel[other]) + 30
+                        })
+                    })
+                    .count();
+                assert!(
+                    marked > 1000,
+                    "Missing end marker in channel {channel}: {marked}"
+                );
+            }
+        }
         if matches!(mode, "automatic" | "direct-hidden-far") {
             // Ignore Blender's render-time PNG text: the published pixels and
             // automatic framing must match the same scene without the outlier.
@@ -277,7 +307,11 @@ fn object_blender_preview_real_frozen_render_and_dependency_rejection() -> Resul
         }
         if matches!(
             mode,
-            "automatic" | "collection-instance" | "direct-hidden-far" | "plain-font"
+            "automatic"
+                | "collection-instance"
+                | "direct-hidden-far"
+                | "plain-font"
+                | "non-square-automatic"
         ) {
             for (x, y, pixel) in image.enumerate_pixels() {
                 if x < 10 || y < 10 || x >= image.width() - 10 || y >= image.height() - 10 {

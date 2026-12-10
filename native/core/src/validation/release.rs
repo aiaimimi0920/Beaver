@@ -99,14 +99,15 @@ pub fn start(store: &mut Store, files: &Files, input: &Value) -> Result<Value> {
         let mut run = repository::build_run(
             store,
             project,
-            release.snapshot.clone(),
+            std::mem::take(&mut release.snapshot),
             flow,
             None,
             Some(release.id.clone()),
         )?;
         run.managed = true;
         release.run_ids.push(run.id.clone());
-        records.push(("validationRun", run.id.clone(), serde_json::to_value(run)?));
+        records.push(("validationRun", run.id.clone(), serde_json::to_value(&run)?));
+        release.snapshot = run.snapshot;
     }
     records.push((
         "validationRelease",

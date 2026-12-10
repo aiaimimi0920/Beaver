@@ -301,3 +301,79 @@ fn localized_release_rejects_legacy_startup_evidence_without_invalidating_defaul
     release::authorize(&control.store, &control.files, &export_input(&default))?;
     Ok(())
 }
+
+#[test]
+fn release_start_keeps_each_frozen_snapshot_and_rolls_back_failed_batch() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    let first = fixture.flow()?;
+    let mut definition = first.definition.clone();
+    definition.key = "follow-up-preview".into();
+    definition.name = "Second required visual flow".into();
+    let second = repository::save_flow(&mut fixture.store, "p", definition, 0)?;
+    let frozen = fixture.files.capture(&fixture.project)?;
+    let input = json!({
+        "projectId":"p","requestId":"snapshot-batch","preset":"Windows Desktop"
+    });
+    fixture.store.connection.execute_batch(
+        "CREATE TEMP TRIGGER refuse_visual_release_run BEFORE INSERT ON entities
+         WHEN NEW.kind='validationRun' AND json_extract(NEW.value,'$.kind')='visual'
+         BEGIN SELECT RAISE(ABORT,'fixture release visual row refused'); END;",
+    )?;
+    let error = release::start(&mut fixture.store, &fixture.files, &input).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("fixture release visual row refused"));
+    assert!(fixture.store.list::<Run>("validationRun")?.is_empty());
+    assert!(fixture
+        .store
+        .list::<Release>("validationRelease")?
+        .is_empty());
+    assert!(
+        super::requests::Request::new("validation.release.start", &input)?
+            .replay(&fixture.store)?
+            .is_none()
+    );
+    fixture
+        .store
+        .connection
+        .execute_batch("DROP TRIGGER refuse_visual_release_run")?;
+
+    let receipt = release::start(&mut fixture.store, &fixture.files, &input)?;
+    let candidate: Release = repository::get(
+        &fixture.store,
+        "validationRelease",
+        receipt["id"].as_str().unwrap(),
+    )?;
+    assert_eq!(candidate.snapshot, frozen);
+    assert_eq!(candidate.snapshot_id, repository::digest(&frozen)?);
+    assert_eq!(candidate.scope_id, release::scope(&candidate)?);
+    assert_eq!(candidate.run_ids.len(), 3);
+    let mut flow_ids = vec![];
+    for id in &candidate.run_ids {
+        let run: Run = repository::get(&fixture.store, "validationRun", id)?;
+        assert!(run.managed);
+        assert_eq!(run.release_id.as_deref(), Some(candidate.id.as_str()));
+        assert_eq!(run.snapshot, frozen);
+        assert_eq!(run.snapshot_id, candidate.snapshot_id);
+        flow_ids.push(run.flow.map(|flow| (flow.id, flow.revision)));
+    }
+    assert_eq!(
+        flow_ids,
+        [
+            None,
+            Some((second.id, second.revision)),
+            Some((first.id, first.revision))
+        ]
+    );
+
+    fs::write(
+        fixture.project.join("game.gd"),
+        "extends Node\nvar value = 8\n",
+    )?;
+    assert_eq!(
+        release::start(&mut fixture.store, &fixture.files, &input)?,
+        receipt
+    );
+    assert_eq!(fixture.store.list::<Run>("validationRun")?.len(), 3);
+    Ok(())
+}

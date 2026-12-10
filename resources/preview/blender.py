@@ -138,8 +138,15 @@ def prepare(source, root, width, height):
         scene.collection.objects.link(camera)
         data.sensor_fit = "HORIZONTAL"
         half_x = math.atan(data.sensor_width / (2 * data.lens))
-        half_y = math.atan(math.tan(half_x) * int(height) / int(width))
-        distance = radius / math.sin(min(half_x, half_y)) * 1.1
+        vertical = math.tan(half_x) * int(height) / int(width)
+        distance = radius / math.sin(min(half_x, math.atan(vertical))) * 1.1
+        pixel_x, pixel_y = scene.render.pixel_aspect_x, scene.render.pixel_aspect_y
+        if pixel_x != pixel_y:
+            half_y = math.atan(vertical * pixel_y / pixel_x)
+            corrected = radius / math.sin(min(half_x, half_y)) * 1.1
+            # Keep automatic framing inside the existing live orbit range.
+            if corrected <= radius * 10:
+                distance = corrected
         camera.location = center + Vector((1, -1, 0.75)).normalized() * distance
         camera.rotation_euler = (center - camera.location).to_track_quat("-Z", "Y").to_euler()
         data.clip_start, data.clip_end = max(radius / 1000, 0.001), radius * 20
