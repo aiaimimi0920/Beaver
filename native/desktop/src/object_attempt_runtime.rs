@@ -1,7 +1,11 @@
 //! Async execution controls use the selected project's runtime and typed scheduler API.
 use anyhow::{anyhow, Result};
-use beaver_core::{project_storage_router::ProjectStorageRouter, scheduler::Scheduler};
-use serde::Deserialize;
+use beaver_core::{
+    object_attempt_view,
+    project_storage_router::ProjectStorageRouter,
+    scheduler::{ObjectAvailability, ObjectExecution, Scheduler},
+};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Native picker transport only; the existing public full/exact methods are unchanged.
@@ -27,6 +31,47 @@ pub(crate) async fn publication_frame_choices(
         )?)
     })
     .await?
+}
+
+fn attempt_definitions(executions: &[ObjectExecution]) -> Result<Value> {
+    #[derive(Serialize)]
+    struct DefinitionOnly<'a> {
+        attempt: &'a object_attempt_view::View,
+        availability: &'a ObjectAvailability,
+        definition: &'a object_attempt_view::Definition,
+    }
+
+    let mut projected = Vec::with_capacity(executions.len());
+    for row in executions {
+        // Keep the full client's checkpoint checks when those maps don't cross
+        // the bridge. This validates the response shape, not file contents.
+        anyhow::ensure!(
+            row.attempt.output_captured == row.checkpoints.output.is_some(),
+            "OBJECT_ATTEMPT_CHECKPOINT_STATUS_MISMATCH"
+        );
+        anyhow::ensure!(
+            row.checkpoints
+                .input
+                .values()
+                .chain(
+                    row.checkpoints
+                        .output
+                        .iter()
+                        .flat_map(|files| files.values())
+                )
+                .all(|hash| hash.len() == 64
+                    && hash
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))),
+            "OBJECT_ATTEMPT_CHECKPOINT_DIGEST_INVALID"
+        );
+        projected.push(DefinitionOnly {
+            attempt: &row.attempt,
+            availability: &row.availability,
+            definition: &row.definition,
+        });
+    }
+    Ok(serde_json::to_value(projected)?)
 }
 
 pub(crate) async fn call(
@@ -261,12 +306,15 @@ pub(crate) async fn call(
             let run_id = input["runId"]
                 .as_str()
                 .ok_or_else(|| anyhow!("Missing runId"))?;
-            Ok(serde_json::to_value(
-                scheduler
-                    .object_attempts(runtime, run_id.into())
-                    .await
-                    .map_err(anyhow::Error::msg)?,
-            )?)
+            let executions = scheduler
+                .object_attempts(runtime, run_id.into())
+                .await
+                .map_err(anyhow::Error::msg)?;
+            if input["definitionOnly"] == true {
+                attempt_definitions(&executions)
+            } else {
+                Ok(serde_json::to_value(executions)?)
+            }
         }
         "objectTask.interrupt" => {
             let request = serde_json::from_value(input)?;

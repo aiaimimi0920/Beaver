@@ -3,11 +3,17 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type RefObject,
 } from "react";
 import { decodeBase64Bytes } from "../../shared/base64-bytes";
 import type { DeliveryCandidate } from "../../shared/asset-delivery";
 import { call, type Run } from "../api";
+import { errorMessage } from "../notification-state";
+import {
+  deliveryExportsFor,
+  verifiedExportPath,
+} from "./delivery-file-exports";
 import {
   deliveryDownloadLimit,
   DeliveryFileReads,
@@ -72,6 +78,7 @@ function previewFormat(path: string): PreviewFormat {
 
 type Props = {
   candidate: DeliveryCandidate;
+  projectId: string;
   run: Run;
 };
 
@@ -118,21 +125,32 @@ function DeliveryAudio({
   );
 }
 
-export function DeliveryFiles({ candidate, run }: Props) {
+export function DeliveryFiles({ candidate, projectId, run }: Props) {
   return (
     <CandidateFiles
-      key={JSON.stringify([candidate.taskId, candidate.id])}
+      key={JSON.stringify([projectId, candidate.taskId, candidate.id])}
       candidate={candidate}
+      projectId={projectId}
       run={run}
     />
   );
 }
 
-function CandidateFiles({ candidate, run }: Props) {
+function CandidateFiles({ candidate, projectId, run }: Props) {
   const [preview, setPreview] = useState<FilePreview | null>(null);
   const audioPlayer = useRef<HTMLAudioElement>(null);
   const audioReadId = useRef(0);
-  const [exported, setExported] = useState("");
+  const exporter = deliveryExportsFor(run);
+  const exportScope = {
+    projectId,
+    taskId: candidate.taskId,
+    candidateId: candidate.id,
+  };
+  const exporting = useSyncExternalStore(
+    exporter.subscribe,
+    () => exporter.snapshot(exportScope),
+    () => undefined,
+  );
   const [reads] = useState(() => new DeliveryFileReads());
   const [pendingPaths, setPendingPaths] = useState<string[]>([]);
   const visiblePreview =
@@ -278,25 +296,48 @@ function CandidateFiles({ candidate, run }: Props) {
       }
     });
   };
+  const exportAll = () => {
+    const ticket = exporter.begin(exportScope);
+    if (!ticket) return;
+    void run(async () => {
+      try {
+        const raw = await call<unknown>("assetTask.deliveryExport", {
+          id: exportScope.taskId,
+          candidateId: exportScope.candidateId,
+        });
+        ticket.success(verifiedExportPath(raw));
+      } catch (error) {
+        ticket.failure(errorMessage(error));
+        throw error;
+      }
+    })
+      .catch((error: unknown) => ticket.failure(errorMessage(error)))
+      .finally(() => ticket.failure("未收到导出回执"));
+  };
   return (
     <section className="delivery-files">
       <p>以下内容来自提交时的文件副本。左侧观察窗口显示实时场景。</p>
       <button
-        onClick={() =>
-          void run(async () => {
-            const result = await call<{ path: string }>(
-              "assetTask.deliveryExport",
-              { id: candidate.taskId, candidateId: candidate.id },
-            );
-            if (reads.active) setExported(result.path);
-          })
-        }
+        type="button"
+        disabled={!projectId || exporting?.phase === "pending"}
+        onClick={exportAll}
       >
-        导出全部候选文件
+        {exporting?.phase === "pending"
+          ? "正在导出候选文件…"
+          : "导出全部候选文件"}
       </button>
-      {exported && (
+      {exporting?.phase === "pending" && (
+        <p role="status">正在核验并复制此候选的文件，切换页面不会取消。</p>
+      )}
+      {exporting?.phase === "done" && (
         <p role="status">
-          已导出：<code>{exported}</code>
+          已导出：<code>{exporting.path}</code>
+        </p>
+      )}
+      {exporting?.phase === "error" && (
+        <p role="alert">
+          未确认此候选的导出结果：{exporting.detail}
+          。请检查输出目录后再手动重试。
         </p>
       )}
       {pendingPaths.length > 0 && (

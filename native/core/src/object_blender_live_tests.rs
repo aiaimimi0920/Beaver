@@ -296,11 +296,46 @@ fn exercise(mode: &str) -> Result<()> {
         let reopened = service.preview("validation.preview.open", &other)?;
         let second = json!({"projectId":target.project_id,"sessionId":reopened["sessionId"]});
         wait(&service, &second, 0)?;
-        std::thread::sleep(Duration::from_secs(18));
-        assert_eq!(
-            service.preview("validation.preview.read", &second)?["status"],
-            "closed"
+        let lease_started = Instant::now();
+        let ready = service.preview("validation.preview.read", &second)?;
+        assert_eq!(ready["status"], "ready");
+        let mut idle_probe = second.clone();
+        idle_probe["revision"] = json!(0);
+        idle_probe["camera"] = json!({"yaw":0.0,"pitch":0.0,"panX":0.0,"panY":0.0,"zoom":0.0});
+        idle_probe["width"] = ready["frame"]["width"].clone();
+        idle_probe["height"] = ready["frame"]["height"].clone();
+        idle_probe["frozen"] = json!(false);
+        loop {
+            // An identical view leaves the lease untouched. Reading before
+            // cancellation would renew it and change what this test measures.
+            match service.preview("validation.preview.view", &idle_probe) {
+                Ok(result) => assert_eq!(result["revision"], 0),
+                Err(error) if error.to_string() == "PREVIEW_SESSION_CLOSED" => break,
+                Err(error) => return Err(error),
+            }
+            ensure!(
+                lease_started.elapsed() < Duration::from_secs(30),
+                "Idle preview lease never expired"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert!(
+            lease_started.elapsed() >= Duration::from_secs(15),
+            "Preview stopped before the idle lease elapsed"
         );
+        let settling = Instant::now();
+        loop {
+            let result = service.preview("validation.preview.read", &second)?;
+            if result["status"] == "closed" {
+                assert!(result["error"].is_null(), "{result}");
+                break;
+            }
+            ensure!(
+                settling.elapsed() < Duration::from_secs(12),
+                "Idle preview process did not close cleanly"
+            );
+            std::thread::sleep(Duration::from_millis(125));
+        }
         service.shutdown()?;
         let reader = Service::start(
             f.runtime.store(),

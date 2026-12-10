@@ -1,4 +1,4 @@
-use super::call;
+use super::{attempt_definitions, call};
 use crate::object_task_test_fixture::{commit_input, draft_input, Fixture};
 use anyhow::Result;
 use beaver_core::{object_tasks, scheduler::Scheduler, scheduler_runtime::TaskRuntime};
@@ -318,5 +318,67 @@ async fn query_and_late_interrupt_preserve_the_real_result_and_project_ownership
     ] {
         assert!(f.host.lock().unwrap().list::<Value>(kind)?.is_empty());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn definitions_only_preserves_default_query_and_frozen_identity() -> Result<()> {
+    let f = Fixture::new()?;
+    let runtime = f.router.runtime_for_project("p")?;
+    let mut draft = draft_input();
+    draft["plan"]["tasks"][1]["baseline"] = json!({"basePolicy":"empty"});
+    object_tasks::save_draft(&runtime, &serde_json::from_value(draft)?)?;
+    object_tasks::commit(&runtime, &serde_json::from_value(commit_input())?)?;
+    let run_id = object_tasks::snapshot(&runtime, "p")?.runs[0].id.clone();
+    object_tasks::enqueue(&runtime, "p", &["medium".into()])?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let scheduler = scheduler(&f, calls.clone())?;
+    let base = json!({"projectId":"p","runId":run_id});
+    let full = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let views = call(&scheduler, &f.router, "objectTask.attempts", base.clone()).await?;
+            if views[0]["availability"] == "finished" {
+                break Ok::<Value, anyhow::Error>(views);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    assert!(full[0]["checkpoints"].is_object());
+
+    let mut input = base.clone();
+    input["definitionOnly"] = false.into();
+    assert_eq!(
+        call(&scheduler, &f.router, "objectTask.attempts", input.clone()).await?,
+        full
+    );
+    input["definitionOnly"] = true.into();
+    let compact = call(&scheduler, &f.router, "objectTask.attempts", input.clone()).await?;
+    let mut expected = full.clone();
+    for row in expected.as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("checkpoints");
+    }
+    assert_eq!(compact, expected);
+    input["definitionOnly"] = json!("true");
+    assert!(call(&scheduler, &f.router, "objectTask.attempts", input)
+        .await
+        .is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let mut invalid = full;
+    invalid[0]["checkpoints"]["input"]["invalid.png"] = json!("a".repeat(63) + "A");
+    let mut invalid: Vec<beaver_core::scheduler::ObjectExecution> =
+        serde_json::from_value(invalid)?;
+    assert_eq!(
+        attempt_definitions(&invalid).unwrap_err().to_string(),
+        "OBJECT_ATTEMPT_CHECKPOINT_DIGEST_INVALID"
+    );
+    invalid[0].checkpoints.input.clear();
+    invalid[0].checkpoints.output = None;
+    assert_eq!(
+        attempt_definitions(&invalid).unwrap_err().to_string(),
+        "OBJECT_ATTEMPT_CHECKPOINT_STATUS_MISMATCH"
+    );
+    scheduler.shutdown().await.map_err(anyhow::Error::msg)?;
     Ok(())
 }

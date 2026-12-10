@@ -42,7 +42,8 @@ function fixture() {
     mediumTaskId: "old-medium",
     status: "cancelled",
   });
-  const entry = execution("interrupted");
+  const { attempt, availability, definition } = execution("interrupted");
+  const entry = { attempt, availability, definition };
   Object.assign(entry.attempt.target, {
     taskId: "old-medium",
     fineTaskId: "old-fine",
@@ -70,7 +71,11 @@ test("historical prompts load locally, preserve target identity and persist only
   const session = make(async (method, input) => {
     calls.push(method);
     if (method === "objectTask.attempts") {
-      assert.deepEqual(input, { projectId: "p", runId: "old-run" });
+      assert.deepEqual(input, {
+        projectId: "p",
+        runId: "old-run",
+        definitionOnly: true,
+      });
       return [entry];
     }
     if (method === "objectTask.revisions") return [saved];
@@ -135,6 +140,8 @@ test("wrong-project, object, run, fine and duplicate responses cannot populate h
     "object",
     "run",
     "fine",
+    "availability",
+    "checkpoints",
     "duplicate",
   ] as const) {
     const { make, entry } = fixture();
@@ -142,9 +149,13 @@ test("wrong-project, object, run, fine and duplicate responses cannot populate h
     if (kind === "object") entry.attempt.target.objectId = "other";
     if (kind === "run") entry.attempt.target.runId = "other";
     if (kind === "fine") entry.attempt.target.fineTaskId = "fine";
-    const session = make(async () =>
-      kind === "duplicate" ? [entry, entry] : [entry],
-    );
+    if (kind === "availability") entry.availability = "active";
+    const session = make(async () => {
+      if (kind === "duplicate") return [entry, entry];
+      if (kind === "checkpoints")
+        return [{ ...entry, checkpoints: { input: {}, output: {} } }];
+      return [entry];
+    });
     const original = structuredClone(session.getSnapshot().definition);
     assert.equal(await session.promptHistory.load("old-medium"), false, kind);
     assert.equal(session.loadHistoricalPrompt("attempt-1"), false, kind);

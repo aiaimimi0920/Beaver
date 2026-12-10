@@ -111,8 +111,8 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         (
             "objectTask.attempts",
-            "Read compact execution records for a project-local run. Availability distinguishes live execution, frozen output, and orphaned running records that require recovery. Does not restart work.",
-            query(Some("runId")),
+            "Read execution records for a project-local run. Availability distinguishes live execution, frozen output, and orphaned running records that require recovery. Set definitionOnly to omit the checkpoint maps. Does not restart work.",
+            schema(json!({"projectId":id(),"runId":id(),"definitionOnly":{"type":"boolean"}}), &["projectId","runId"]),
             true,
         ),
         (

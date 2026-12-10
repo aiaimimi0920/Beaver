@@ -14,6 +14,61 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FrameRequest {
+    width: u32,
+    height: u32,
+    revision: u64,
+    frozen: bool,
+}
+
+impl From<&View> for FrameRequest {
+    fn from(view: &View) -> Self {
+        Self {
+            width: view.width,
+            height: view.height,
+            revision: view.revision,
+            frozen: view.frozen,
+        }
+    }
+}
+
+fn observe_frame<'a>(
+    view: &'a Mutex<View>,
+    state: std::sync::MutexGuard<'a, View>,
+    sequence: &mut u64,
+    read: impl FnOnce(FrameRequest) -> Result<Value>,
+) -> Result<std::sync::MutexGuard<'a, View>> {
+    let request = FrameRequest::from(&*state);
+    let (mut state, result) = if request.frozen {
+        // A frozen view and its pick receipts keep their original lock boundary.
+        (state, read(request))
+    } else {
+        drop(state);
+        let result = read(request);
+        let state = view
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Preview view unavailable"))?;
+        (state, result)
+    };
+    if let Ok(frame) = result {
+        if let Some(error) = frame["error"].as_str() {
+            anyhow::bail!("{error}");
+        }
+        // A newer camera, size or freeze command can arrive during PNG decoding.
+        // Only a frame already verified for the still-current view can advance.
+        if request == FrameRequest::from(&*state) {
+            ensure!(frame["frozen"] == state.frozen, "PREVIEW_FREEZE_MISMATCH");
+            *sequence = frame["sequence"]
+                .as_u64()
+                .context("PREVIEW_FRAME_SEQUENCE")?;
+            state.frame = frame;
+            state.status = "ready".into();
+        }
+    }
+    Ok(state)
+}
+
 pub(super) fn execute(
     output: &Path,
     session: &str,
@@ -29,7 +84,7 @@ pub(super) fn execute(
         let mut failure = None;
         while !process.is_finished() {
             let update = (|| -> Result<()> {
-                let mut state = view
+                let state = view
                     .lock()
                     .map_err(|_| anyhow::anyhow!("Preview view unavailable"))?;
                 if state.touched.elapsed() > Duration::from_secs(15) {
@@ -58,24 +113,17 @@ pub(super) fn execute(
                     fs::rename(temporary, output.join("command.json"))?;
                     command = next;
                 }
-                if let Ok(frame) = read_frame(
-                    &output,
-                    session,
-                    sequence,
-                    state.width,
-                    state.height,
-                    state.revision,
-                ) {
-                    if let Some(error) = frame["error"].as_str() {
-                        anyhow::bail!("{error}");
-                    }
-                    ensure!(frame["frozen"] == state.frozen, "PREVIEW_FREEZE_MISMATCH");
-                    sequence = frame["sequence"]
-                        .as_u64()
-                        .context("PREVIEW_FRAME_SEQUENCE")?;
-                    state.frame = frame;
-                    state.status = "ready".into();
-                }
+                let previous = sequence;
+                let mut state = observe_frame(view, state, &mut sequence, |expected| {
+                    read_frame(
+                        output,
+                        session,
+                        previous,
+                        expected.width,
+                        expected.height,
+                        expected.revision,
+                    )
+                })?;
                 super::live_preview_pick::receive(&output, &mut state, exact_pick_project)?;
                 Ok(())
             })();
@@ -246,3 +294,7 @@ fn validate_preview_rows(bytes: &[u8], size: (u32, u32)) -> Result<bool> {
 #[cfg(test)]
 #[path = "live_preview_frame_wire_tests.rs"]
 mod frame_wire_tests;
+
+#[cfg(test)]
+#[path = "live_preview_monitor_lock_tests.rs"]
+mod lock_tests;

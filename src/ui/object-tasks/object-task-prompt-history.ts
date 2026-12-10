@@ -1,13 +1,13 @@
 import {
-  objectExecutionSchema,
-  type ObjectExecution,
+  objectAttemptDefinitionHistorySchema,
+  type ObjectAttemptDefinitionHistory,
 } from "../../shared/object-attempts";
 import { revisionTarget } from "../../shared/object-task-revision-plan";
 import type { ObjectTaskSnapshot } from "../../shared/object-tasks";
 
 interface State {
   sourceTaskId: string;
-  entries: ObjectExecution[];
+  entries: ObjectAttemptDefinitionHistory[];
   loading: boolean;
   loaded: boolean;
   error: string;
@@ -74,9 +74,12 @@ export class ObjectTaskPromptHistory {
       const response = await this.api("objectTask.attempts", {
         projectId: this.projectId,
         runId: source.runId,
+        definitionOnly: true,
       });
       if (generation !== this.generation) return false;
-      const entries = objectExecutionSchema.array().parse(response);
+      const entries = objectAttemptDefinitionHistorySchema
+        .array()
+        .parse(response);
       const ids = new Set<string>();
       for (const { attempt } of entries) {
         const target = attempt.target;

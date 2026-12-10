@@ -23,8 +23,15 @@ func freeze(root: Node, camera: Camera3D) -> Dictionary:
 
 func collect(node: Node, mask: int, world: World3D) -> void:
 	# A visible node in a separate SubViewport world is not in this camera's image.
+	# A shadow-only mesh affects shadows, not visible selectable surfaces.
 	var in_world: bool = (
-		node is GeometryInstance3D and node.is_visible_in_tree() and node.get_world_3d() == world
+		node is GeometryInstance3D
+		and node.is_visible_in_tree()
+		and node.get_world_3d() == world
+		and not (
+			node is MeshInstance3D
+			and node.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+		)
 	)
 	if in_world and node is MeshInstance3D and node.layers & mask:
 		var mesh: Mesh = node.mesh

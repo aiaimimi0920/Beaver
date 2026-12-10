@@ -24,12 +24,13 @@ function renderFile(path: string) {
   const markup = renderToStaticMarkup(
     createElement(DeliveryFiles, {
       candidate,
+      projectId: "fixture-project",
       run: async () => assert.fail("rendering a file list must not read bytes"),
     }),
   );
   assert.ok(markup.includes(`<small>SHA-256：${hash}</small>`));
   assert.match(markup, /<button>下载<\/button>/);
-  assert.match(markup, /<button>导出全部候选文件<\/button>/);
+  assert.match(markup, /<button type="button">导出全部候选文件<\/button>/);
   assert.doesNotMatch(markup, /<figure/);
   return markup;
 }

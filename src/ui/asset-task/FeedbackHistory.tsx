@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { AssetTaskState } from "../../shared/asset-task";
 import { call, type Run } from "../api";
 import { ReferenceEditor } from "./ReferenceEditor";
@@ -18,7 +18,10 @@ const feedbackNames: Record<string, string> = {
   pendingVerification: "待核验，禁止直接重放",
 };
 
-export function FeedbackHistory({
+// Live viewport frames update the window independently of history state.
+export const FeedbackHistory = memo(FeedbackHistoryList);
+
+function FeedbackHistoryList({
   id,
   asset,
   run,

@@ -243,7 +243,12 @@ export function DeliveryPanel({
             </p>
             <p>Blender 会话：{candidate.sessionId || "未记录"}</p>
           </details>
-          <DeliveryFiles key={candidate.id} candidate={candidate} run={run} />
+          <DeliveryFiles
+            key={candidate.id}
+            projectId={projectId}
+            candidate={candidate}
+            run={run}
+          />
           {target && (
             <>
               <label>
