@@ -6,6 +6,7 @@ import {
   type SceneTarget,
 } from "../object-preview/object-scene-preview";
 import { FrozenMedia } from "../FrozenMedia";
+import { FrozenVersionText } from "../object-preview/FrozenVersionText";
 import type { ObjectAttemptFile } from "./object-attempt-file";
 
 export function ObjectAttemptFilePreview({
@@ -25,6 +26,7 @@ export function ObjectAttemptFilePreview({
     session.getSnapshot,
   );
   if (!state.request) return null;
+  const scope = JSON.stringify(state.request);
   const content = state.response?.content;
   const preview =
     hideStaticModel && scenePreviewKind(state.request.path) === "static-model"
@@ -44,7 +46,7 @@ export function ObjectAttemptFilePreview({
       </button>
       {preview && (
         <AttemptScene
-          key={JSON.stringify(state.request)}
+          key={scope}
           target={state.request}
           label={preview}
           visible={visible}
@@ -55,7 +57,7 @@ export function ObjectAttemptFilePreview({
       {state.response && <p>{state.response.byteCount} 字节</p>}
       {(content?.kind === "image" || content?.kind === "audio") && (
         <FrozenMedia
-          key={JSON.stringify(state.request)}
+          key={scope}
           content={content}
           name={state.request.path}
           visible={visible}
@@ -68,16 +70,7 @@ export function ObjectAttemptFilePreview({
         <p>超过 1 MiB 正文预览上限；本次预览未校验文件完整性。</p>
       )}
       {content?.kind === "text" && (
-        <pre
-          style={{
-            whiteSpace: "pre-wrap",
-            overflowWrap: "anywhere",
-            maxHeight: "32rem",
-            overflow: "auto",
-          }}
-        >
-          {content.text}
-        </pre>
+        <FrozenVersionText key={scope} text={content.text} />
       )}
     </section>
   );

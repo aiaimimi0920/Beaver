@@ -53,12 +53,17 @@ pub fn import_manifest(
     }
     let bytes = read_manifest_bytes(&files.blob(hash)?)?;
     check_manifest_size(&bytes)?;
-    let manifest: Value = serde_json::from_slice(&bytes)?;
+    let mut manifest: Value = serde_json::from_slice(&bytes)?;
     if manifest["schemaVersion"] != 1 {
         bail!("Unsupported beaver.validation.json schemaVersion");
     }
-    let mut definitions: Vec<Definition> =
-        serde_json::from_value(manifest["flows"].clone()).context("Invalid validation flows")?;
+    let mut definitions: Vec<Definition> = serde_json::from_value(
+        manifest
+            .get_mut("flows")
+            .map(std::mem::take)
+            .unwrap_or_default(),
+    )
+    .context("Invalid validation flows")?;
     if definitions.len() > 200 {
         bail!("At most 200 flows are supported per manifest");
     }
@@ -151,3 +156,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "manifest_import_tests.rs"]
+mod import_tests;

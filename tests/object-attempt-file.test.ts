@@ -127,3 +127,43 @@ test("text is escaped and binary or oversized content is explicit", async () => 
     assert.doesNotMatch(html, /<script>/);
   }
 });
+
+test("large checkpoint text mounts one page without discarding the complete frozen receipt", async () => {
+  const text = "row\r\n".repeat(14_000) + "完整冻结正文末尾";
+  const calls: [string, unknown][] = [];
+  const viewer = new ObjectAttemptFile(identity, async (method, request) => {
+    calls.push([method, request]);
+    return {
+      request,
+      byteCount: Buffer.byteLength(text),
+      content: { kind: "text", text },
+    };
+  });
+  await viewer.open("output", "space details.gd", hash);
+  assert.equal(
+    viewer.getSnapshot().response?.byteCount,
+    Buffer.byteLength(text),
+  );
+  assert.deepEqual(viewer.getSnapshot().response?.content, {
+    kind: "text",
+    text,
+  });
+  const html = renderToStaticMarkup(
+    createElement(ObjectAttemptFilePreview, { session: viewer }),
+  );
+  assert.match(html, /输出：space details\.gd/);
+  assert.match(html, /搜索全文|跳到页码/);
+  assert.match(html, /row\r\n/);
+  assert.doesNotMatch(html, /完整冻结正文末尾/);
+  assert.deepEqual(calls, [
+    [
+      "objectTask.attemptFile",
+      {
+        ...identity,
+        checkpoint: "output",
+        path: "space details.gd",
+        sha256: hash,
+      },
+    ],
+  ]);
+});

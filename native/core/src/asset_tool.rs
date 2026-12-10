@@ -66,8 +66,11 @@ pub(crate) fn empty_feedback_poll(state: &State) -> Value {
 
 pub fn text_result(value: Value) -> Value {
     let mut reply = json!({"success":true,"contentItems":[{"type":"inputText"}]});
+    // Use the compact JSON serializer directly instead of routing each chunk
+    // through Display. Keep the previous formatter as the error fallback.
+    let text = serde_json::to_string(&value).unwrap_or_else(|_| value.to_string());
     // The encoded text is already owned; do not serialize it into another String.
-    reply["contentItems"][0]["text"] = Value::String(value.to_string());
+    reply["contentItems"][0]["text"] = Value::String(text);
     reply
 }
 
@@ -141,6 +144,22 @@ mod text_tests {
         ] {
             assert_exact(value)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn text_reply_direct_serializer_preserves_display_bytes_for_numeric_edges() -> Result<()> {
+        let value = json!({
+            "文本🦝":"\u{0}\u{1}\t\r\n\\\"",
+            "z":[i64::MIN,u64::MAX,-0.0,1e-40,1e88,f64::MAX,f64::MIN_POSITIVE,f64::from_bits(1)],
+            "a":{"prefix":null,"引号":"\"素材\""}
+        });
+        let expected =
+            json!({"success":true,"contentItems":[{"type":"inputText","text":value.to_string()}]});
+        assert_eq!(
+            serde_json::to_vec(&text_result(value))?,
+            serde_json::to_vec(&expected)?
+        );
         Ok(())
     }
 }

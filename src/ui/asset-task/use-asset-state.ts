@@ -3,6 +3,18 @@ import type { AssetWindowState } from "../../shared/asset-task";
 import { call, type Run } from "../api";
 import { useNotify } from "../Notifications";
 import { errorMessage } from "../notification-state";
+import { sameObjectTaskContent } from "../object-tasks/object-task-content";
+
+export function reconcileAssetWindowState(
+  current: AssetWindowState | null,
+  incoming: AssetWindowState,
+): AssetWindowState {
+  // The native bridge returns a new JSON object on every read. Revision alone
+  // cannot identify changing work, dialogue, stage evidence or project fields.
+  return current && sameObjectTaskContent(current, incoming)
+    ? current
+    : incoming;
+}
 
 export function useAssetState(id: string) {
   const [state, setState] = useState<AssetWindowState | null>(null);
@@ -24,7 +36,7 @@ export function useAssetState(id: string) {
           pending = false;
           const next = await call<AssetWindowState>("assetTask.state", { id });
           if (!disposed) {
-            setState(next);
+            setState((current) => reconcileAssetWindowState(current, next));
             setError("");
           }
         } while (pending && !disposed);
