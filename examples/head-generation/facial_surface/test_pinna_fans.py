@@ -84,6 +84,35 @@ class PinnaFanTests(unittest.TestCase):
         self.assertEqual(len(mesh.polygons), 8)
 
 
+    def test_finish_resamples_only_ear_interior_and_keeps_normals(self):
+        mesh = self.fixture()
+        for polygon in mesh.polygons:
+            polygon.use_smooth = True
+        points = [v.co.copy() for v in mesh.vertices]
+        fields = {}
+        result, remap = simplify_pinna_fans(
+            mesh, [[0], [6]], [], finish_patch=True, prior_normals=fields,
+        )
+        self.assertEqual(result["removed_per_ear"], [1, 1])
+        self.assertTrue(all(mesh.vertices[j].co == points[i] for i, j in remap.items()))
+        rim = set(range(1, 5)) | set(range(7, 11))
+        self.assertEqual(set(fields), {(remap[i], tag) for i in rim for tag in (None, 47)})
+        self.assertTrue(all(abs(n.length - 1.) < 1e-6 for n in fields.values()))
+        self.assertTrue(all(p.use_smooth for p in mesh.polygons))
+        self.assertTrue(all(row.value == 47 for row in mesh.attributes["NormalRegion"].data))
+        for loop in mesh.loops:
+            co = mesh.vertices[loop.vertex_index].co
+            self.assertEqual(tuple(mesh.uv_layers["UVMap"].uv[loop.index].vector), (co.x, co.z))
+
+    def test_finish_does_not_remove_expression_support_or_pinned_vertices(self):
+        mesh = self.fixture()
+        mesh.attributes["MouthOpenDelta"].data[5].vector = (0, .003, 0)
+        result, remap = simplify_pinna_fans(
+            mesh, [[0], [6]], [11], finish_patch=True,
+        )
+        self.assertEqual(result["triangles_removed"], 0)
+        self.assertFalse(remap)
+
 if __name__ == "__main__":
     result = unittest.main(argv=[__file__], exit=False).result
     if not result.wasSuccessful():

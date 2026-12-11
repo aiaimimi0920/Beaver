@@ -52,7 +52,7 @@ def ear_transition_offset(lateral, depth, height):
             .003 * lobe)
 
 
-def fit_posterior_ear_return(data, reports):
+def fit_posterior_ear_return(data, reports, prior_normals):
     """Fair the existing welded transition without adding an edge."""
     from mathutils import Vector
     from mathutils.kdtree import KDTree
@@ -152,10 +152,19 @@ def fit_posterior_ear_return(data, reports):
         data, [[remap_crown(i) for i in ids] for ids in roots],
         [remap_crown(i) for i in [*bridge, *bridge_triangles]],
     )
+    def remap_panel(i):
+        mapped = remap_crown(i)
+        return panel_remap[mapped] if panel_remap else mapped
+
+    finish, finish_remap = simplify_pinna_fans(
+        data, [[remap_panel(i) for i in ids] for ids in roots],
+        [remap_panel(i) for i in [*bridge, *bridge_triangles]],
+        finish_patch=True, prior_normals=prior_normals,
+    )
     for entry in reports:
         if "lower_bridge_vertex_ids" in entry:
-            ids = [remap_crown(i) for i in entry["lower_bridge_vertex_ids"]]
-            entry["lower_bridge_vertex_ids"] = [panel_remap[i] for i in ids] if panel_remap else ids
+            ids = [remap_panel(i) for i in entry["lower_bridge_vertex_ids"]]
+            entry["lower_bridge_vertex_ids"] = [finish_remap[i] for i in ids] if finish_remap else ids
     counts = [sum(before[i].x * sign > 0 for i in offsets) for sign in (-1, 1)]
     if not all(counts) or not all(i in offsets for i in bridge):
         raise ValueError("Expected both lower ear returns")
@@ -164,8 +173,8 @@ def fit_posterior_ear_return(data, reports):
             "lower_root_depth_offsets_m": [offsets[i].y * scale for i in bridge],
             "maximum_lobe_lift_m": max(d.z * scale for d in offsets.values()),
             "maximum_lobe_tuck_m": max(abs(d.x) * scale for d in offsets.values()),
-            "topology_unchanged": not (retopology["flipped_diagonals"] or fans["triangles_removed"] or cheek["triangles_removed"] or crown["triangles_removed"] or panel["triangles_removed"]), "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
-            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek, "lower_lobe_fairing": fair_lobe, "upper_ear_bowl": bowl, "upper_crown_topology": crown, "side_panel_topology": panel}
+            "topology_unchanged": not (retopology["flipped_diagonals"] or fans["triangles_removed"] or cheek["triangles_removed"] or crown["triangles_removed"] or panel["triangles_removed"] or finish["triangles_removed"]), "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
+            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek, "lower_lobe_fairing": fair_lobe, "upper_ear_bowl": bowl, "upper_crown_topology": crown, "side_panel_topology": panel, "pinna_finish_topology": finish}
 
 
 def adapt_posterior_ear(pipeline, ear_source):
@@ -175,14 +184,20 @@ def adapt_posterior_ear(pipeline, ear_source):
     pipeline = pipeline.replace(
         marker,
         '        from ear_silhouette import fit_posterior_ear_return\n'
-        '        report["ear_posterior_return"] = fit_posterior_ear_return(data, report["ear_root_fit"])\n'
+        '        pinna_prior_normals = {}\n'
+        '        report["ear_posterior_return"] = fit_posterior_ear_return(data, report["ear_root_fit"], pinna_prior_normals)\n'
         '        for loop in data.loops:\n'
         '            v = data.vertices[loop.vertex_index].co\n'
         '            data.uv_layers["UV2"].data[loop.index].uv = faceuv(v.x, v.z + 0.021)\n'
         + marker,
     )
     old = '        report["main_lash_crease_normal_blend_profile"] = STYLE["accent_main_normal_blend_profile"]'
-    normals = """        panel_normals = tuple(data.attributes.get(name) for name in (
+    normals = """        for (i, region), normal in pinna_prior_normals.items():
+            if region is None:
+                normals[i] = normal
+            else:
+                region_normals[(i, region, 0)] = normal
+        panel_normals = tuple(data.attributes.get(name) for name in (
             "EarSidePriorAll", "EarSidePriorSkin", "EarSidePriorSeam",
         ))
         if panel_normals[0] is not None:
