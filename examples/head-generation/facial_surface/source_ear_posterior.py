@@ -8,6 +8,7 @@ from source_lobe_fairing import solve_rim_fairing, smooth_lobe_turn
 from source_pinna_retopology import ear_triangle_quality, retopo_lower_pinna
 from source_pinna_fans import simplify_pinna_fans
 from source_pinna_silhouette import round_pinna_silhouette
+from source_pinna_crown_rail import rebuild_crown_rail
 from source_ear_side_panel import rebuild_ear_side_panel
 
 
@@ -174,6 +175,16 @@ def fit_posterior_ear_return(data, reports, prior_normals):
         data, [[remap_finish(i) for i in ids] for ids in roots],
         [remap_finish(i) for i in [*bridge, *bridge_triangles]], prior_normals,
     )
+    crown_rail, rail_remap = rebuild_crown_rail(
+        data, [[remap_finish(i) for i in ids] for ids in roots],
+        [remap_finish(i) for i in [*bridge, *bridge_triangles]], prior_normals,
+    )
+    if rail_remap:
+        for entry in reports:
+            if "lower_bridge_vertex_ids" in entry:
+                entry["lower_bridge_vertex_ids"] = [
+                    rail_remap[i] for i in entry["lower_bridge_vertex_ids"]
+                ]
     counts = [sum(before[i].x * sign > 0 for i in offsets) for sign in (-1, 1)]
     if not all(counts) or not all(i in offsets for i in bridge):
         raise ValueError("Expected both lower ear returns")
@@ -182,8 +193,8 @@ def fit_posterior_ear_return(data, reports, prior_normals):
             "lower_root_depth_offsets_m": [offsets[i].y * scale for i in bridge],
             "maximum_lobe_lift_m": max(d.z * scale for d in offsets.values()),
             "maximum_lobe_tuck_m": max(abs(d.x) * scale for d in offsets.values()),
-            "topology_unchanged": not (retopology["flipped_diagonals"] or fans["triangles_removed"] or cheek["triangles_removed"] or crown["triangles_removed"] or panel["triangles_removed"] or finish["triangles_removed"]), "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
-            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek, "lower_lobe_fairing": fair_lobe, "upper_ear_bowl": bowl, "upper_crown_topology": crown, "side_panel_topology": panel, "pinna_finish_topology": finish, "pinna_silhouette": rounded}
+            "topology_unchanged": not (retopology["flipped_diagonals"] or fans["triangles_removed"] or cheek["triangles_removed"] or crown["triangles_removed"] or panel["triangles_removed"] or finish["triangles_removed"] or crown_rail["triangles_removed"]), "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
+            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek, "lower_lobe_fairing": fair_lobe, "upper_ear_bowl": bowl, "upper_crown_topology": crown, "side_panel_topology": panel, "pinna_finish_topology": finish, "pinna_silhouette": rounded, "crown_rail": crown_rail}
 
 
 def adapt_posterior_ear(pipeline, ear_source):
@@ -232,7 +243,7 @@ def adapt_posterior_ear(pipeline, ear_source):
         _smooth_fade, lower_return_weight, ear_transition_offset, lower_outline_offset,
         fair_lower_outline, lower_pinna_weight, fair_lower_pinna,
         lower_lobe_fullness, shape_lower_lobes, solve_rim_fairing, smooth_lobe_turn,
-        ear_triangle_quality, retopo_lower_pinna, simplify_pinna_fans, rebuild_ear_side_panel, round_pinna_silhouette, fit_posterior_ear_return,
+        ear_triangle_quality, retopo_lower_pinna, simplify_pinna_fans, rebuild_ear_side_panel, round_pinna_silhouette, rebuild_crown_rail, fit_posterior_ear_return,
     ))
     compile(pipeline, "<posterior ear pipeline>", "exec")
     compile(ear_source, "<posterior ear source>", "exec")
