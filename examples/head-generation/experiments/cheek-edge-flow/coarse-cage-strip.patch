@@ -1,0 +1,92 @@
+--- a/examples/head-generation/facial_surface/source_lower_topology.py
++++ b/examples/head-generation/facial_surface/source_lower_topology.py
+@@ -33,6 +33,26 @@
+     return result
+
+
++def cheek_flow_band(row, cols):
++    """Coarsen uninterrupted cheek columns, preserving feature and perimeter seams."""
++    a, b = row * cols, (row + 1) * cols
++    result = []
++    for k, i in enumerate((7, 9)):
++        if row == 4:
++            if k == 0:
++                result.extend(((a+i, a+i+1, b+i), (a+i+1, a+i+2, b+i+2, b+i)))
++            else:
++                result.extend(((a+i, a+i+1, b+i+2, b+i), (a+i+1, a+i+2, b+i+2)))
++        elif row == 8:
++            if k == 0:
++                result.extend(((a+i, a+i+2, b+i+1, b+i), (a+i+2, b+i+2, b+i+1)))
++            else:
++                result.extend(((a+i, a+i+2, b+i+2, b+i+1), (a+i, b+i+1, b+i)))
++        else:
++            result.append((a+i, a+i+2, b+i+2, b+i))
++    return result
++
++
+ def build_chin_sweep(verts, rows, outer):
+     """Continue the sparse chin rows directly into the cheek rail."""
+     assert len(rows) == len(outer) >= 3 and rows[0][-1] == outer[0]
+@@ -123,6 +143,8 @@
+     anchor = "def build_face():"
+     chin_functions = (build_chin_sweep, orient_chin_transition) if sweep_enabled else (underside_bands,)
+     functions = (lower_columns, lower_front_band, *chin_functions, compact_cage)
++    if sweep_enabled:
++        functions += (cheek_flow_band,)
+     source = replace_once(
+         source, anchor, "\n\n".join(inspect.getsource(f) for f in functions) + "\n\n" + anchor,
+     )
+@@ -160,6 +182,16 @@
+         + ("" if sweep_enabled else "    shell_faces.extend(underside_bands(bottom_rows))\n")
+         + "    underside_count = len(shell_faces) - front_count",
+     )
++    if sweep_enabled:
++        source = replace_once(
++            source,
++            "            if mj0 <= j < mj1 and i < mi1:\n",
++            "            if cols == 13 and 4 <= j <= 8 and 7 <= i <= 10:\n"
++            "                if i == 7:\n"
++            "                    shell_faces.extend(cheek_flow_band(j, cols))\n"
++            "                continue\n"
++            "            if mj0 <= j < mj1 and i < mi1:\n",
++        )
+     if sweep_enabled:
+         source = replace_once(
+             source,
+--- a/examples/head-generation/facial_surface/test_lower_topology.py
++++ b/examples/head-generation/facial_surface/test_lower_topology.py
+@@ -3,7 +3,7 @@
+ from pathlib import Path
+
+ from source_lower_topology import (
+-    adapt_lower_topology, build_chin_sweep, compact_cage, lower_columns, lower_front_band,
++    adapt_lower_topology, build_chin_sweep, cheek_flow_band, compact_cage, lower_columns, lower_front_band,
+     orient_chin_transition,
+ )
+
+@@ -25,6 +25,25 @@
+                 self.assertEqual(counts[(cols + i, cols + j)], 2)
+             self.assertLessEqual(max(counts.values()), 2)
+             self.assertEqual(len(coarse), len(columns) - 1)
++
++    def test_cheek_strip_reduces_interior_rails_without_cutting_the_seams(self):
++        cols = 13
++        faces = [f for row in range(4, 9) for f in cheek_flow_band(row, cols)]
++        self.assertEqual(len(faces), 14)
++        counts = edges(faces)
++        boundary = set()
++        for row in (4, 9):
++            boundary.update((row*cols+i, row*cols+i+1) for i in range(7, 11))
++        for col in (7, 11):
++            boundary.update((row*cols+col, (row+1)*cols+col) for row in range(4, 9))
++        self.assertEqual({e for e,n in counts.items() if n==1}, boundary)
++        self.assertEqual(max(counts.values()), 2)
++        directed = {(a,b) for f in faces for a,b in zip(f,f[1:]+f[:1])}
++        self.assertTrue(all((a,b) in directed and (b,a) in directed
++                            for (a,b),n in counts.items() if n==2))
++        used = {v for f in faces for v in f}
++        self.assertTrue(all(row*cols+i not in used for row in range(5,9) for i in (8,10)))
++        self.assertTrue(all((row*cols+9,(row+1)*cols+9) in counts for row in range(4,9)))
+
+     def test_chin_sweep_removes_the_side_strip_without_cutting_the_boundary(self):
+         rows = [list(range(5*i, 5*i+5)) for i in range(5)]
