@@ -230,6 +230,8 @@ def fit_posterior_ear_return(data, reports, prior_normals):
 
 
 def adapt_posterior_ear(pipeline, ear_source):
+    from source_face_perimeter import fair_face_perimeter
+    from source_face_reflow import reflow_face_cheek
     marker = '        report["ear_shared_seams"] = verify_ear_seams(data, report["ear_root_fit"])'
     if pipeline.count(marker) != 1 or 'report["ear_posterior_return"]' in pipeline:
         raise ValueError("Posterior ear pipeline contract changed")
@@ -238,6 +240,9 @@ def adapt_posterior_ear(pipeline, ear_source):
         '        from ear_silhouette import fit_posterior_ear_return\n'
         '        pinna_prior_normals = {}\n'
         '        report["ear_posterior_return"] = fit_posterior_ear_return(data, report["ear_root_fit"], pinna_prior_normals)\n'
+        '        from ear_silhouette import fair_face_perimeter, reflow_face_cheek\n'
+        '        report["face_perimeter"] = fair_face_perimeter(data, C)\n'
+        '        report["face_cheek_reflow"] = reflow_face_cheek(data, C)\n'
         '        for loop in data.loops:\n'
         '            v = data.vertices[loop.vertex_index].co\n'
         '            data.uv_layers["UV2"].data[loop.index].uv = faceuv(v.x, v.z + 0.021)\n'
@@ -275,7 +280,7 @@ def adapt_posterior_ear(pipeline, ear_source):
         _smooth_fade, lower_return_weight, ear_transition_offset, lower_outline_offset,
         fair_lower_outline, lower_pinna_weight, fair_lower_pinna,
         lower_lobe_fullness, shape_lower_lobes, solve_rim_fairing, smooth_lobe_turn,
-        ear_triangle_quality, retopo_lower_pinna, simplify_pinna_fans, rebuild_ear_side_panel, round_pinna_silhouette, rebuild_crown_rail, shape_lobe_sections, soften_ear_insertion, fit_posterior_ear_return,
+        ear_triangle_quality, retopo_lower_pinna, simplify_pinna_fans, rebuild_ear_side_panel, round_pinna_silhouette, rebuild_crown_rail, shape_lobe_sections, soften_ear_insertion, fit_posterior_ear_return, fair_face_perimeter, reflow_face_cheek,
     ))
     compile(pipeline, "<posterior ear pipeline>", "exec")
     compile(ear_source, "<posterior ear source>", "exec")

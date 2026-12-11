@@ -49,8 +49,14 @@ class PosteriorEarTests(unittest.TestCase):
                         pipeline.index('report["ear_shared_seams"]'))
         self.assertLess(pipeline.index('report["ear_posterior_return"]'),
                         pipeline.index("data.normals_split_custom_set"))
+        perimeter = pipeline.index('report["face_perimeter"]')
+        reflow = pipeline.index('report["face_cheek_reflow"]')
+        seam = pipeline.index('report["ear_shared_seams"]')
+        self.assertLess(pipeline.index('report["ear_posterior_return"]'), perimeter)
+        self.assertLess(perimeter, reflow)
+        self.assertLess(reflow, seam)
         self.assertIn("def fit_ear_silhouette(data,reports):", source)
-        self.assertIn("def fit_posterior_ear_return(data, reports):", source)
+        self.assertIn("def fit_posterior_ear_return(data, reports, prior_normals):", source)
         with self.assertRaisesRegex(ValueError, "pipeline contract"):
             adapt_posterior_ear(pipeline, source)
 
