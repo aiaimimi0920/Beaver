@@ -7,6 +7,7 @@ from source_lobe_fullness import lower_lobe_fullness, shape_lower_lobes
 from source_lobe_fairing import solve_rim_fairing, smooth_lobe_turn
 from source_pinna_retopology import ear_triangle_quality, retopo_lower_pinna
 from source_pinna_fans import simplify_pinna_fans
+from source_ear_side_panel import rebuild_ear_side_panel
 
 
 def _smooth_fade(value):
@@ -143,10 +144,18 @@ def fit_posterior_ear_return(data, reports):
         data, [[remap_final(i) for i in ids] for ids in roots],
         [remap_final(i) for i in [*bridge, *bridge_triangles]], crown_patch=True,
     )
+    def remap_crown(i):
+        mapped = remap_final(i)
+        return crown_remap[mapped] if crown_remap else mapped
+
+    panel, panel_remap = rebuild_ear_side_panel(
+        data, [[remap_crown(i) for i in ids] for ids in roots],
+        [remap_crown(i) for i in [*bridge, *bridge_triangles]],
+    )
     for entry in reports:
         if "lower_bridge_vertex_ids" in entry:
-            ids = [remap_final(i) for i in entry["lower_bridge_vertex_ids"]]
-            entry["lower_bridge_vertex_ids"] = [crown_remap[i] for i in ids] if crown_remap else ids
+            ids = [remap_crown(i) for i in entry["lower_bridge_vertex_ids"]]
+            entry["lower_bridge_vertex_ids"] = [panel_remap[i] for i in ids] if panel_remap else ids
     counts = [sum(before[i].x * sign > 0 for i in offsets) for sign in (-1, 1)]
     if not all(counts) or not all(i in offsets for i in bridge):
         raise ValueError("Expected both lower ear returns")
@@ -155,8 +164,8 @@ def fit_posterior_ear_return(data, reports):
             "lower_root_depth_offsets_m": [offsets[i].y * scale for i in bridge],
             "maximum_lobe_lift_m": max(d.z * scale for d in offsets.values()),
             "maximum_lobe_tuck_m": max(abs(d.x) * scale for d in offsets.values()),
-            "topology_unchanged": not (retopology["flipped_diagonals"] or fans["triangles_removed"] or cheek["triangles_removed"] or crown["triangles_removed"]), "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
-            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek, "lower_lobe_fairing": fair_lobe, "upper_ear_bowl": bowl, "upper_crown_topology": crown}
+            "topology_unchanged": not (retopology["flipped_diagonals"] or fans["triangles_removed"] or cheek["triangles_removed"] or crown["triangles_removed"] or panel["triangles_removed"]), "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
+            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek, "lower_lobe_fairing": fair_lobe, "upper_ear_bowl": bowl, "upper_crown_topology": crown, "side_panel_topology": panel}
 
 
 def adapt_posterior_ear(pipeline, ear_source):
@@ -172,11 +181,34 @@ def adapt_posterior_ear(pipeline, ear_source):
         '            data.uv_layers["UV2"].data[loop.index].uv = faceuv(v.x, v.z + 0.021)\n'
         + marker,
     )
+    old = '        report["main_lash_crease_normal_blend_profile"] = STYLE["accent_main_normal_blend_profile"]'
+    normals = """        panel_normals = tuple(data.attributes.get(name) for name in (
+            "EarSidePriorAll", "EarSidePriorSkin", "EarSidePriorSeam",
+        ))
+        if panel_normals[0] is not None:
+            for i, (all_n, skin_n) in enumerate(zip(panel_normals[0].data, panel_normals[1].data)):
+                if all_n.vector.length > 1e-8:
+                    normals[i] = all_n.vector.copy()
+                if skin_n.vector.length > 1e-8:
+                    region_normals[(i, 1, 0)] = skin_n.vector.copy()
+"""
+    seam = '        assert set(ear_skin_normals)==ear_root_ids, "Missing geometric skin seam normal"'
+    seam_normals = """        if panel_normals[0] is not None:
+            for i in ear_root_ids:
+                old_n = panel_normals[2].data[i].vector
+                if old_n.length > 1e-8:
+                    ear_skin_normals[i] = old_n.copy()
+            for name in ("EarSidePriorAll", "EarSidePriorSkin", "EarSidePriorSeam"):
+                data.attributes.remove(data.attributes[name])
+"""
+    if pipeline.count(old) != 1 or pipeline.count(seam) != 1:
+        raise ValueError("Ear side lighting contract changed")
+    pipeline = pipeline.replace(old, normals + old).replace(seam, seam_normals + seam)
     ear_source += "\n\n" + "\n".join(inspect.getsource(helper) for helper in (
         _smooth_fade, lower_return_weight, ear_transition_offset, lower_outline_offset,
         fair_lower_outline, lower_pinna_weight, fair_lower_pinna,
         lower_lobe_fullness, shape_lower_lobes, solve_rim_fairing, smooth_lobe_turn,
-        ear_triangle_quality, retopo_lower_pinna, simplify_pinna_fans, fit_posterior_ear_return,
+        ear_triangle_quality, retopo_lower_pinna, simplify_pinna_fans, rebuild_ear_side_panel, fit_posterior_ear_return,
     ))
     compile(pipeline, "<posterior ear pipeline>", "exec")
     compile(ear_source, "<posterior ear source>", "exec")
