@@ -42,7 +42,7 @@ class FacePerimeterTest(unittest.TestCase):
         self.assertGreater(info["boundary_vertices"],0)
         self.assertLess(info["max_turn_after_deg"],info["max_turn_before_deg"])
         self.assertLessEqual(info["max_motion_m"],.00321)
-        self.assertEqual(mesh.vertices[0].co.x,0)
+        self.assertEqual(mesh.vertices[0].co,before[0])
         self.assertEqual([mesh.vertices[i].co for i in (7,8,32)], [before[i] for i in (7,8,32)])
         self.assertEqual([tuple(f.vertices) for f in mesh.polygons],triangles)
 

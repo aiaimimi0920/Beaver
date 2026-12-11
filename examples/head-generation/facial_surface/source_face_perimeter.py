@@ -76,6 +76,26 @@ def fair_face_perimeter(data, calibration):
                 delta *= cap/delta.length
             result[i] = base[i]+delta
         pos = result
+    # Sculpt a low-order jaw arc in the geometry, not in projection. Hold
+    # the center tip in XYZ and decay the correction before the ear weld.
+    jaw = {seed}
+    for side in rim[seed]:
+        prev, at = seed, side
+        while at in windows and abs(base[at].x) < height*.334 and base[at].z-origin < height*.32:
+            if at in jaw:
+                break
+            jaw.add(at)
+            prev, at = at, next(iter(rim[at] - {prev}))
+    anchor = base[seed] - pos[seed]
+    for i in jaw:
+        x = abs(pos[i].x)
+        t = max(0., 1.-(x/(.115*height))**2)**2
+        u = min(1., x/(.334*height))
+        g = 16*u*u*(1.-u)**2
+        # The neutral chin is fixed; the middle span is eased downward.
+        pos[i].y += t*anchor.y - .0085*height*g*(u-.5)
+        pos[i].z += t*anchor.z - .0165*height*g
+    pos[seed] = base[seed].copy()
     shifts = {i:pos[i]-base[i] for i in windows if (pos[i]-base[i]).length > .00008}
     # Carry the correction into the adjacent skin, fading across one band
     # to avoid leaving a thin ridge immediately inside the corrected outline.
