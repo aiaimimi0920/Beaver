@@ -3,7 +3,7 @@
 from source_pinna_retopology import ear_triangle_quality
 
 
-def rebuild_crown_rail(data, roots, protected, prior_normals):
+def rebuild_crown_rail(data, roots, protected, prior_normals, *, lower_bridge=False):
     from collections import Counter
     from functools import lru_cache
     from itertools import combinations
@@ -34,17 +34,35 @@ def rebuild_crown_rail(data, roots, protected, prior_normals):
             return not e.is_manifold or not e.smooth or e.seam or (
                 crease is not None and e[crease] > 0)
 
+        def is_seed(f, tag):
+            if not lower_bridge:
+                return ear_triangle_quality(*(v.co for v in f.verts)) < .115
+            return any(len(e.link_faces)==2 and all(g[region]==tag for g in e.link_faces)
+                       and e.link_faces[0].normal.dot(e.link_faces[1].normal)<.59 for e in f.edges)
+
         def plan(side, root, tag):
             anchor = old[root[0]].co
             def scope(v):
+                if lower_bridge:
+                    return (.002 < side*(v.co.x-anchor.x) < .047 and
+                            -.013 < v.co.z-anchor.z < .026 and
+                            abs(v.co.y-anchor.y) < .028)
                 return (.010 < side*(v.co.x-anchor.x) < .044 and
                         .037 < v.co.z-anchor.z < .067 and
                         abs(v.co.y-anchor.y) < .021)
             seeds = [f for f in bm.faces if f[region] == tag and len(f.verts) == 3 and
                      all(scope(v) for v in f.verts) and
-                     ear_triangle_quality(*(v.co for v in f.verts)) < .115]
+                     is_seed(f, tag)]
             options = set()
             for seed in seeds:
+                if lower_bridge:
+                    frontier={frozenset((seed,))}
+                    for _ in range(4):
+                        frontier={p|frozenset((g,)) for p in frontier for f in p
+                                  for e in f.edges if not marked(e) for g in e.link_faces
+                                  if g not in p and g[region]==tag and len(g.verts)==3
+                                  and all(scope(v) for v in g.verts)}
+                        options.update(frontier)
                 near = {v for a in seed.verts for f in a.link_faces if f[region] == tag for v in f.verts}
                 carriers = sorted((v for v in near if v not in pinned and scope(v) and
                                    all(not marked(e) for e in v.link_edges) and
@@ -84,7 +102,7 @@ def rebuild_crown_rail(data, roots, protected, prior_normals):
                 if len(ring) != len(border) or links[ring[-1]] != ring[0]:
                     continue
                 interior = {v for t in old_tris for v in t} - set(ring)
-                if not interior or interior & pinned or any(
+                if (not interior and not lower_bridge) or interior & pinned or any(
                     f not in patch for v in interior for f in v.link_faces):
                     continue
                 uv = {}
@@ -166,21 +184,34 @@ def rebuild_crown_rail(data, roots, protected, prior_normals):
                                  for t in [(ring[a],ring[k],ring[b])] if triangle(t) is not None
                                  for left in paths(a,k) for right in paths(k,b))
 
-                def hard_count(ts, pos):
+                def edge_normal_dots(ts, pos):
                     normals = {e:[u] for e,u in [(e,unit(t,pos)) for e,t in outside.items()]}
                     for t in ts:
                         n = unit(t,pos)
                         for e in edges(t):
                             normals.setdefault(e,[]).append(n)
-                    return sum(len(ns)==2 and ns[0].dot(ns[1]) < .087 for ns in normals.values())
+                    return [ns[0].dot(ns[1]) for ns in normals.values() if len(ns)==2]
 
                 for new in paths(0,len(ring)-1):
                     errors, gains, minq = [], [], []
                     for k,(pos,q0,_,_,_) in enumerate(existing):
                         q1 = [triangle(t)[k] for t in new]
-                        gain = sum(q<.2 for q in q0)-sum(q<.2 for q in q1)
-                        if gain <= 0 or hard_count(new,pos) >= hard_count(old_tris,pos):
+                        d0,d1=edge_normal_dots(old_tris,pos),edge_normal_dots(new,pos)
+                        if not d0 or not d1:
                             break
+                        severe = sum(d<.087 for d in d0)-sum(d<.087 for d in d1)
+                        if lower_bridge:
+                            folds = sum(d<.5 for d in d0)-sum(d<.5 for d in d1)
+                            peak = min(d1)-min(d0)
+                            gain = folds+peak
+                            if (folds<0 or peak<-.002 or (folds==0 and peak<.085)
+                                or severe<0 or sum(q<.20 for q in q1)>sum(q<.20 for q in q0)
+                                or sum(q<.35 for q in q1)>sum(q<.35 for q in q0)):
+                                break
+                        else:
+                            gain = sum(q<.2 for q in q0)-sum(q<.2 for q in q1)
+                            if gain <= 0 or severe <= 0:
+                                break
                         error = max(min(distance(p,t,pos) for t in new)
                                     for a in old_tris for p in samples(a,pos,True))
                         if error > .00065:
@@ -232,7 +263,7 @@ def rebuild_crown_rail(data, roots, protected, prior_normals):
         bm.to_mesh(data)
         data.update()
         return {"triangles_removed":sum(p[0][1] for p in plans),
-                "slivers_removed":sum(p[0][0] for p in plans)}, remap
+                "bridge_fold_score" if lower_bridge else "slivers_removed":sum(p[0][0] for p in plans)}, remap
     finally:
         bm.free()
 
