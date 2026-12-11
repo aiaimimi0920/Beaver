@@ -51,6 +51,20 @@ class PinnaSilhouetteTests(unittest.TestCase):
         self.assertEqual([tuple(d.vector) for d in mesh.attributes["MouthOpenDelta"].data], delta)
         self.assertEqual(set(normals), {(0,None)})
 
+    def test_front_arc_lowers_flared_tips_and_preserves_depth_bounds(self):
+        mesh = self.mesh()
+        before = [v.co.copy() for v in mesh.vertices]
+        old_faces = [tuple(f.vertices) for f in mesh.polygons]
+        result = round_pinna_silhouette(mesh, [[2],[6]], [3,7], {}, front_arc=True)
+        self.assertGreater(result["vertices"], 0)
+        for i in (0,1,2,3,6,7):
+            self.assertEqual(mesh.vertices[i].co, before[i])
+        for i in (4,8):
+            self.assertLess(abs(mesh.vertices[i].co.x), abs(before[i].x))
+            self.assertLess(mesh.vertices[i].co.z, before[i].z)
+        self.assertLessEqual(max(v.co.y for v in mesh.vertices), max(p.y for p in before))
+        self.assertEqual([tuple(f.vertices) for f in mesh.polygons], old_faces)
+
     def test_leaves_non_bilateral_input_unchanged(self):
         mesh = self.mesh(unilateral=True)
         before = [v.co.copy() for v in mesh.vertices]

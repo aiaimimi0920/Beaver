@@ -1,7 +1,7 @@
 """Round the upper pinna by tapering lateral reach independently of ear height."""
 
 
-def round_pinna_silhouette(data, roots, protected, prior_normals):
+def round_pinna_silhouette(data, roots, protected, prior_normals, *, front_arc=False):
     import numpy as np
     from mathutils import Vector
     from mathutils.kdtree import KDTree
@@ -41,8 +41,21 @@ def round_pinna_silhouette(data, roots, protected, prior_normals):
     strength = taper((z - .419) / .123) * taper((x - .444) / .048)
     dx = -.87 * h * lateral * strength
     dy = -.017 * h * strength * taper((z - .452) / .085)
+    dz = np.zeros_like(dx)
+    if front_arc:
+        # Keep the visible low bridge stationary while tapering the width of
+        # the upper shell along height-resolved control stations.
+        levels = (.417, .443, .463, .483, .503, .523, .546)
+        reach = np.interp(z, levels, (0., .006, .012, .019, .027, .039, .048))
+        lateral = taper((x-.384)/.078)
+        dx = -h * reach * lateral
+        dz = -.012 * h * lateral * taper((z-.469)/.078)
+        center_y = (points[:,1].max()+points[:,1].min())*.5
+        cup_depth = (points[ids,1]-center_y)/h
+        dy = np.minimum(-dx*.07*(1.-.35*taper((cup_depth-.245)/.055)),
+                        points[:,1].max()-points[ids,1])
     moved = abs(dx) > 2e-6
-    ids, dx, dy = ids[moved], dx[moved], dy[moved]
+    ids, dx, dy, dz = ids[moved], dx[moved], dy[moved], dz[moved]
     if not len(ids) or set(np.sign(points[ids, 0])) != {-1, 1}:
         return {"vertices": 0}
     moving = set(ids)
@@ -57,6 +70,7 @@ def round_pinna_silhouette(data, roots, protected, prior_normals):
     offsets = np.zeros_like(points)
     offsets[ids, 0] = dx * np.sign(points[ids, 0])
     offsets[ids, 1] = dy
+    offsets[ids, 2] = dz
     anim = np.array([tuple(a.vector) for a in data.attributes["MouthOpenDelta"].data])
     poses = (points, points + anim)
 

@@ -204,6 +204,14 @@ def fit_posterior_ear_return(data, reports, prior_normals):
                 entry["lower_bridge_vertex_ids"] = [
                     bridge_remap[i] for i in entry["lower_bridge_vertex_ids"]
                 ]
+    def remap_bridge(i):
+        j = remap_rail(i)
+        return bridge_remap[j] if bridge_remap else j
+
+    front_arc = round_pinna_silhouette(
+        data, [[remap_bridge(i) for i in ids] for ids in roots],
+        [remap_bridge(i) for i in [*bridge, *bridge_triangles]], prior_normals, front_arc=True,
+    )
     counts = [sum(before[i].x * sign > 0 for i in offsets) for sign in (-1, 1)]
     if not all(counts) or not all(i in offsets for i in bridge):
         raise ValueError("Expected both lower ear returns")
@@ -213,7 +221,7 @@ def fit_posterior_ear_return(data, reports, prior_normals):
             "maximum_lobe_lift_m": max(d.z * scale for d in offsets.values()),
             "maximum_lobe_tuck_m": max(abs(d.x) * scale for d in offsets.values()),
             "topology_unchanged": not (retopology["flipped_diagonals"] or fans["triangles_removed"] or cheek["triangles_removed"] or crown["triangles_removed"] or panel["triangles_removed"] or finish["triangles_removed"] or crown_rail["triangles_removed"] or bridge_remap), "lower_outline": outline, "lower_pinna": pinna, "lower_lobe_fullness": lobe,
-            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek, "lower_lobe_fairing": fair_lobe, "upper_ear_bowl": bowl, "upper_crown_topology": crown, "side_panel_topology": panel, "pinna_finish_topology": finish, "pinna_silhouette": rounded, "crown_rail": crown_rail, "lobe_cross_sections": cup, "lobe_bridge_topology": lower_bridge}
+            "lower_pinna_retopology": retopology, "pinna_fan_simplification": fans, "ear_side_simplification": cheek, "lower_lobe_fairing": fair_lobe, "upper_ear_bowl": bowl, "upper_crown_topology": crown, "side_panel_topology": panel, "pinna_finish_topology": finish, "pinna_silhouette": rounded, "crown_rail": crown_rail, "lobe_cross_sections": cup, "lobe_bridge_topology": lower_bridge, "pinna_front_arc": front_arc}
 
 
 def adapt_posterior_ear(pipeline, ear_source):
