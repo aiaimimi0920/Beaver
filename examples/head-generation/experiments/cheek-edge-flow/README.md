@@ -1,0 +1,39 @@
+# Jaw-stage transfer trace (02eb567 support-band experiment)
+
+Run the read-only paired trace with Blender 5.3:
+
+    blender -b --python-exit-code 1 --python probes/trace_jaw_stages.py -- BASE_ASSETS BASE_SOURCE_PLAN BAND_ASSETS BAND_SOURCE_PLAN OUTPUT_JSON
+
+Supply two **trusted** native generation directories and their matching emitted plans.
+The trace replays editable assets and requires exact equality with the saved runtime
+mesh geometry (ordered coordinates, polygon vertex indices and region tags) for each
+input. It does not validate morphs, UVs or normals, or save either scene. Leave JSON
+local: it includes sampled positions. The reference asset is not required.
+
+Baseline was the jaw-landmark hand-test export from bac207d; candidate was the
+second authored support-band export from 02eb567. Both replayed exactly to the saved
+6,277-vertex, 11,322-triangle geometry. For this A/B, sample protected non-skin
+regions and the baseline skin collar at Z >= 1.567 m; compare baseline vertices and
+triangle centers to the candidate surface in the same region. The distance is
+one-sided and sampled, not an exact Hausdorff bound. Rail stations are at absolute
+X = 0, 4, ..., 64 mm from the center seam per side. These are comparable stations,
+not the corner locations used by the earlier raw-turn check.
+
+| Checkpoint | Largest protected sample (mm) | Peak fixed-station jaw turn (base / band, degrees) |
+| --- | ---: | ---: |
+| Join, weld and dissolve | 0.066 | 7.78 / 8.56 |
+| After first jaw fairing, before posterior ear return | 0.135 | 3.69 / 3.60 |
+| Posterior ear pass: lower-outline fairing | 0.131 | 15.53 / 15.24 |
+| Immediately before lower-lobe smoothing | 0.455 | 15.53 / 15.24 |
+| Immediately after lower-lobe smoothing | 1.151 | 15.53 / 15.24 |
+| Saved runtime | 1.615 | 11.22 / 11.09 |
+
+The lower-outline fairing sharply bends **both** meshes again. It is not evidence
+that the candidate has a worse peak at these fixed stations; the candidate's
+earlier raw-corner and final out-of-scope gates remain failed. The first sampled
+post-join violation of the 0.6 mm collar limit is in lower-lobe smoothing, before
+the later ear remeshing choices diverge. These are two different mechanisms. The
+semantic-eye adapter emits no legacy restore; join, weld, dissolve and final export
+are not the principal amplifiers in this pair. Next test an ear-local constraint and
+avoid applying a second unconstrained curve to the jaw rail. No defaults or bench
+assets changed.
