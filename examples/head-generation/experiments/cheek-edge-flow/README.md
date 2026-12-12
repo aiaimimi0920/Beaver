@@ -37,3 +37,34 @@ semantic-eye adapter emits no legacy restore; join, weld, dissolve and final exp
 are not the principal amplifiers in this pair. Next test an ear-local constraint and
 avoid applying a second unconstrained curve to the jaw rail. No defaults or bench
 assets changed.
+
+## Jaw-only ownership experiments
+
+Both candidates ran on the accepted editable BLEND with the original ear pipeline
+unchanged. The control reproduced the native neutral mesh exactly. The first
+candidate transferred the pre-outline sagittal guide with a compact taper; the
+second fit a regularized 3D rail to the real, nonuniform stations and restricted
+changes to skin-only support vertices. The center landmark stayed exact in all
+axes. No connectivity, eye/lip/ear, or skin-collar coordinates changed.
+
+| Case | 4–8 mm arc turn P90 | Worst arc turn | Max neutral move |
+| --- | ---: | ---: | ---: |
+| Accepted baseline | 6.18° | 14.26° | — |
+| Tapered sagittal guide | 21.20° | 30.08° | 5.603 mm |
+| Pinned 3D fit, first station fixed | 6.08° | 14.26° | 0.044 mm |
+| Pinned 3D fit, first off-center station freed | 5.92° | 14.51° | 0.096 mm |
+
+The last replay was valid in the full continuous MouthOpen interval on all 144
+touched triangles (minimum projected area ratio 0.982 relative to old neutral),
+but redistributes the turn instead of improving the peak. The worst arc-span
+is centered near |X| = 9.6 mm, with ends at about 2.0 and 16.4 mm. The strongest
+single vertex turn is at |X| = 3.9 mm, and another distinct turn at 62.4 mm lies
+in the protected collar. The peak and a single-vertex turn are different tests.
+A further pass should target the 8 mm arc-scale turn explicitly across the
+chin-to-jaw transition, rather than assume a local least-squares proxy is adequate.
+No native candidate, image acceptance, default change or hand-test replacement.
+The replay patch is opt-in and not used by the normal generator entry point.
+
+To reproduce the last row, from this experiment's folder:
+
+    blender -b --python-exit-code 1 --python probes/replay_jaw_only_ownership.py -- BASE_ASSETS BASE_SOURCE_PLAN LOCAL_REPORT_JSON
