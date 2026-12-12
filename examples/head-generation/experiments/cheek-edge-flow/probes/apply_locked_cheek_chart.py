@@ -1,10 +1,14 @@
 """Apply a late, opt-in fixed-rim cheek chart to the generated mesh."""
-def apply_locked_cheek_chart(mesh, ears, pinna_prior_normals):
+def apply_locked_cheek_chart(mesh, ears, pinna_prior_normals, calibration=None):
     import bmesh
     from collections import Counter
     if mesh.shape_keys:
         raise ValueError("Expected unshaped runtime mesh")
-    report = evaluate_snapshot(capture_chart(mesh, ears, pinna_prior_normals))
+    report = evaluate_snapshot(
+        capture_chart(mesh, ears, pinna_prior_normals, calibration),
+        triangle_mix_floor if calibration is not None else None,
+    )
+    report["blink_and_mixed_guard"] = calibration is not None
     patches = report.pop("patches")
     if not patches:
         return {**report, "applied":False}

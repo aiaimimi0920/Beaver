@@ -18,7 +18,7 @@ def snapshot(path):
 
     return capture_chart(m, ears)
 
-def capture_chart(m, ears, prior=None):
+def capture_chart(m, ears, prior=None, calibration=None):
     pts=[v.co.copy() for v in m.vertices]
     faces=[tuple(f.vertices) for f in m.polygons]
     regs=[a.value for a in m.attributes["NormalRegion"].data]
@@ -66,12 +66,25 @@ def capture_chart(m, ears, prior=None):
     else:
         delta=m.attributes["MouthOpenDelta"]
         deltas={"MouthOpen":[v.vector.copy() for v in delta.data]}
+        if calibration is not None:
+            from semantic_eye_runtime import closure_delta
+            skin_only = {i for i, ids in incident.items() if all(regs[j] == 1 for j in ids)}
+            # Like build_blink_shapes, start from binary32 mesh coordinates and
+            # round the new shape position once before recovering its delta.
+            for s,name in ((-1,"blink.L"),(1,"blink.R")):
+                motion=[]
+                for i,p in enumerate(pts):
+                    v=p.copy()
+                    if i in skin_only and s*p.x>0:
+                        v.z+=closure_delta(p.x,p.z+.021,"skin",calibration)
+                    motion.append(v-p)
+                deltas[name]=motion
     return pts,faces,incident,uses,fixed,uv,deltas,metadata,uv_splits
 
 def evaluate(path):
     return evaluate_snapshot(snapshot(path))
 
-def evaluate_snapshot(snapshot_data):
+def evaluate_snapshot(snapshot_data, mixed_floor=None):
     pts,faces,incident,uses,fixed,uv,deltas,metadata,uv_splits=snapshot_data
     stats=Counter()
     # Canonical directed outline of the removed vertex star.
@@ -167,6 +180,8 @@ def evaluate_snapshot(snapshot_data):
             return entries
         old_quality=min(quality(f,pts) for f in old)
         old_floor=min(fold_floor(f,normal,key) for key in deltas.values() for f in old)
+        field_tuple=tuple(deltas.values())
+        old_mixed=min(mixed_floor(pts,f,field_tuple) for f in old) if mixed_floor else None
         if old_floor<=0:
             continue
         for new in sorted(triangulate(0,len(boundary)-1),key=lambda x:-min(quality(t,pts) for t in x)):
@@ -182,6 +197,11 @@ def evaluate_snapshot(snapshot_data):
             if floor<old_floor-1e-7:
                 stats["pose_reject"]+=1
                 continue
+            if mixed_floor:
+                new_mixed=min(mixed_floor(pts,f,field_tuple) for f in new)
+                if old_mixed<=0 or new_mixed<old_mixed-1e-7:
+                    stats["mixed_pose_reject"]+=1
+                    continue
             distances=[fit(old,new,pts)]
             if distances[0]>.0006:
                 stats["distance_reject"]+=1

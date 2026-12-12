@@ -13,6 +13,7 @@ def main():
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--prefix", required=True)
     parser.add_argument("--windows-compat",action="store_true")
+    parser.add_argument("--guard-blink",action="store_true")
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     head = args.source_root
@@ -32,9 +33,11 @@ def main():
     live = (here/"probes/apply_locked_cheek_chart.py").read_text(encoding="utf-8")
     if not boundary or source.count(insert_field)!=1 or source.count(late)!=1 or req["code"].count(source)!=1:
         raise ValueError("Generator insertion contract changed")
-    modified = source.replace(insert_field, helper+"\n"+live+"\n"+insert_field)
+    policy = (here/"probes/cheek_pose_floor.py").read_text(encoding="utf-8") if args.guard_blink else ""
+    modified = source.replace(insert_field, helper+"\n"+policy+"\n"+live+"\n"+insert_field)
+    guard = ", C" if args.guard_blink else ""
     modified = modified.replace(late,late+
-        '\n        report["experimental_cheek_remesh"] = apply_locked_cheek_chart(data, report["ear_root_fit"], pinna_prior_normals)')
+        '\n        report["experimental_cheek_remesh"] = apply_locked_cheek_chart(data, report["ear_root_fit"], pinna_prior_normals'+guard+')')
     code = req["code"].replace(write,f"Path(beaver_output({key!r})).write_text({modified!r})",1)
     if code.count(source)!=1:
         raise ValueError("Unexpected generated pipeline duplication")
