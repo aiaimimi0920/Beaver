@@ -9,7 +9,7 @@ from locked_cheek_remesh import snapshot
 def describe(p):
     return describe_snapshot(snapshot(p))
 
-def describe_snapshot(data):
+def describe_snapshot(data, *, include_faces=False):
     xyz,faces,_,uses,fixed,uv,_,meta,splits=data
     boundary_vertices=fixed|splits
     results={}
@@ -88,8 +88,11 @@ def describe_snapshot(data):
             simple_uv2 = disk and len({tuple(flat[i]) for i in degree})==len(degree) and not any(
                 hit(e,f) for j,e in enumerate(hull) for f in hull[j+1:] if not set(e).intersection(f))
             span=[round(1000*(max(xyz[v][axis] for v in verts)-min(xyz[v][axis] for v in verts)),3) for axis in range(3)]
-            comps.append(dict(triangles=len(tris),inner_vertices=len(verts)-len(degree),
-                              rim_vertices=len(degree),span_xyz_mm=span,one_disk=disk,simple_uv2_boundary=simple_uv2))
+            item=dict(triangles=len(tris),inner_vertices=len(verts)-len(degree),
+                      rim_vertices=len(degree),span_xyz_mm=span,one_disk=disk,simple_uv2_boundary=simple_uv2)
+            if include_faces:
+                item["face_ids"]=sorted(ids)
+            comps.append(item)
         results[side]=dict(component_count=len(comps),ambiguous_uv_triangles=geom["ambiguous_uv_triangles"],
                            largest=sorted(comps,key=lambda c:-c["triangles"])[:3],
                            largest_disks=sorted((c for c in comps if c["one_disk"]),key=lambda c:-c["triangles"])[:3])

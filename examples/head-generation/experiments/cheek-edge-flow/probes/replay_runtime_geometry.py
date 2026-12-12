@@ -12,7 +12,7 @@ import bmesh
 import bpy
 
 
-def main():
+def main(*, adapt=None):
     directory, plan_path = map(Path, sys.argv[sys.argv.index("--")+1:])
     bpy.ops.wm.open_mainfile(filepath=str(directory/"aster_head_editable.blend"),
                              load_ui=False,use_scripts=False)
@@ -93,7 +93,10 @@ def main():
     start=0
     end=geometry.index("from main_curve import is_collinear_refinement",start)
     exec(compile(geometry[start:end],"<emitted jaw geometry>","exec"),scope)
-    exec(compile("".join(lines),"<emitted geometry replay>","exec"),scope)
+    runtime="".join(lines)
+    if adapt is not None:
+        runtime=adapt(directory,runtime,scope)
+    exec(compile(runtime,"<emitted geometry replay>","exec"),scope)
 
 if __name__=="__main__":
     main()
