@@ -68,3 +68,24 @@ The replay patch is opt-in and not used by the normal generator entry point.
 To reproduce the last row, from this experiment's folder:
 
     blender -b --python-exit-code 1 --python probes/replay_jaw_only_ownership.py -- BASE_ASSETS BASE_SOURCE_PLAN LOCAL_REPORT_JSON
+
+## Direct 4–8 mm arc objective
+
+The opt-in direct solve varied only depth and height at five rail stations per
+side within |X| ≤ 20 mm. It kept the chin and all exterior stations fixed, used
+the actual 4/8 mm arc windows as its objective, and rejected neighboring-edge
+shortening >7% and new vertex turns >1° over their baseline. The same
+Blender replay confirmed exact control geometry against the saved native file.
+
+Directional peak dropped from 14.26° to 12.96°; however, arc turn P90 rose
+from 6.18° to 6.97°, and the single-vertex peak increased from 11.18° to 12.18°.
+Maximum movement was 0.135 mm at 36 vertices. The projected-area ratio over
+the continuous MouthOpen pose interval was at least 0.99449 across 98 affected
+triangles, and center XYZ, topology and protected neutral coordinates stayed
+exact. These results show redistribution of the kink, not better overall
+fairness. This is not a full mixed-expression, UV, visual or native-export
+acceptance. Keep the existing default and hand-test version. Do not retry
+this bounded position-only solve by scanning weights.
+
+Replay: use the same command as above with
+`probes/replay_jaw_direct_arc.py`.
