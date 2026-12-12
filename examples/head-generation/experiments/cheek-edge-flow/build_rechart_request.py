@@ -12,6 +12,8 @@ def main():
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-root", type=Path)
+    parser.add_argument("--after-fit", action="store_true",
+                        help="Apply the same chart after fitting the eyes and ears")
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     head = args.source_root or here.parents[1]
@@ -26,6 +28,8 @@ def main():
     probe = (here / "probes" / "rechart_fold_transition.py").read_text(encoding="utf-8")
     helper, boundary, _ = probe.partition('if __name__=="__main__":')
     marker = 'sub = shell.modifiers.new("Semantic quad surface refinement", "SUBSURF")'
+    if args.after_fit:
+        marker = "# Assemble the complete head 12 mm lower onto the frozen original neck."
     if not boundary or source.count(marker) != 1 or request["code"].count(source) != 1:
         raise ValueError("Generator insertion contract changed")
     modified = source.replace(marker, helper + '\nreport["experimental_cheek_chart"] = '
