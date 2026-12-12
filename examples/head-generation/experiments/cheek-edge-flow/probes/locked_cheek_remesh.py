@@ -15,6 +15,10 @@ def snapshot(path):
                              load_ui=False,use_scripts=False)
     m=bpy.data.objects["Face"].data
     ears=json.loads((path/"generation_report.json").read_text(encoding="utf-8"))["ear_root_fit"]
+
+    return capture_chart(m, ears)
+
+def capture_chart(m, ears, prior=None):
     pts=[v.co.copy() for v in m.vertices]
     faces=[tuple(f.vertices) for f in m.polygons]
     regs=[a.value for a in m.attributes["NormalRegion"].data]
@@ -34,6 +38,12 @@ def snapshot(path):
             _,i,d=tree.find(Vector((x,y,z-.021)))
             assert d<.000002
             fixed.add(i)
+    if prior is not None:
+        fixed.update(i for i,_ in prior)
+        for name in ("EarSidePriorAll","EarSidePriorSkin","EarSidePriorSeam"):
+            attr=m.attributes.get(name)
+            if attr:
+                fixed.update(i for i,v in enumerate(attr.data) if v.vector.length>1e-8)
     for _ in range(2):
         fixed|={i for f in faces if fixed.intersection(f) for i in f}
     crease=m.attributes["crease_edge"]
@@ -50,12 +60,19 @@ def snapshot(path):
                 fixed.add(i); uv_splits.add(i)
             seen.setdefault(i,value.uv.copy())
         uv[layer.name]=seen
-    keys=list(m.shape_keys.key_blocks)[1:]
-    deltas={k.name:[v.co-p for v,p in zip(k.data,pts)] for k in keys}
+    if m.shape_keys:
+        keys=list(m.shape_keys.key_blocks)[1:]
+        deltas={k.name:[v.co-p for v,p in zip(k.data,pts)] for k in keys}
+    else:
+        delta=m.attributes["MouthOpenDelta"]
+        deltas={"MouthOpen":[v.vector.copy() for v in delta.data]}
     return pts,faces,incident,uses,fixed,uv,deltas,metadata,uv_splits
 
 def evaluate(path):
-    pts,faces,incident,uses,fixed,uv,deltas,metadata,uv_splits=snapshot(path)
+    return evaluate_snapshot(snapshot(path))
+
+def evaluate_snapshot(snapshot_data):
+    pts,faces,incident,uses,fixed,uv,deltas,metadata,uv_splits=snapshot_data
     stats=Counter()
     # Canonical directed outline of the removed vertex star.
     def ring(center, old):
