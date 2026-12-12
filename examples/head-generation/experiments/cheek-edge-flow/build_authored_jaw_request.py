@@ -16,6 +16,7 @@ def main():
         parser.add_argument("--"+name,type=Path,required=True)
     parser.add_argument("--prefix",required=True)
     parser.add_argument("--windows-compat",action="store_true")
+    parser.add_argument("--support-band",action="store_true")
     args=parser.parse_args()
     head=args.source_root
     sys.path[:0]=[str(head/"face_components"),str(head)]
@@ -28,14 +29,22 @@ def main():
     writes=literal_writes(req["code"])
     source,write=writes[key]
     pipe,pipe_write=writes[pipe_key]
-    helper=Path(__file__).with_name("authored_jaw_junction.py").read_text(encoding="utf-8")
+    after_layout="    shell_faces.extend(cheek)"
+    report='        "jaw_boundary_fairing": jaw_fairing,'
     marker="def build_face():"
     junction="    underside, cheek = build_chin_sweep(verts, bottom_rows, outer)"
-    report='        "jaw_boundary_fairing": jaw_fairing,'
-    if any(source.count(m)!=1 for m in (marker,junction,report)) or req["code"].count(write)!=1:
+    if args.support_band:
+        module="authored_jaw_band.py"
+        anchor=after_layout
+        add="    jaw_junction = retime_authored_jaw_band(verts, shell_faces, bottom_rows[-1][0], len(side_path)*cols+cols-1)"
+    else:
+        module="authored_jaw_junction.py"
+        anchor=junction
+        add="    underside, cheek, jaw_junction = rebuild_authored_jaw_junction(verts, underside, cheek, bottom_rows, outer+[len(side_path)*cols+cols-1])"
+    helper=Path(__file__).with_name(module).read_text(encoding="utf-8")
+    if any(source.count(m)!=1 for m in (marker,anchor,report)) or req["code"].count(write)!=1:
         raise ValueError("Authored shell insertion contract changed")
-    modified=source.replace(marker,helper+"\n\n"+marker).replace(junction,junction+
-        "\n    underside, cheek, jaw_junction = rebuild_authored_jaw_junction(verts, underside, cheek, bottom_rows, outer+[len(side_path)*cols+cols-1])")
+    modified=source.replace(marker,helper+"\n\n"+marker).replace(anchor,anchor+"\n"+add)
     modified=modified.replace(report,report+'\n        "experimental_authored_jaw_junction": jaw_junction,')
     # The bundle carries both an executable module and its retained source.
     # Decode once and feed the same text to both, then require a runtime receipt.
