@@ -1,0 +1,15 @@
+--- a/examples/head-generation/experiments/cheek-edge-flow/oral_aperture.py
++++ b/examples/head-generation/experiments/cheek-edge-flow/oral_aperture.py
+@@ -65,8 +65,10 @@
+     # centred tangent is vertical, even though the two rails differ in size.
+     station = np.minimum.reduce([i, abs(i - 32), 60 - i])
+     half = np.where(i <= 32, 16, 14)
+-    angle = np.interp(station, np.arange(7), [0, 0.08, 0.22, 0.39, 0.56, 0.71, 0.84])
+-    angle += np.maximum(station - 6, 0) * (np.pi / 2 - 0.84) / (half - 6)
++    angle = np.interp(
++        station, np.arange(7), [0, 0.08, 0.185, 0.302, 0.428, 0.558, 0.69]
++    )
++    angle += np.maximum(station - 6, 0) * (np.pi / 2 - 0.69) / (half - 6)
+     t = np.cos(angle) * np.where(station == half, 0, np.sign(x))
+     arc = np.sin(angle) * np.where(i <= 32, 1, -1)
+     center = poses[0, ring[[16, 46]], 2].mean() + 0.24
