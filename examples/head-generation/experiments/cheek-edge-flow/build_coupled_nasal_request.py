@@ -22,6 +22,12 @@ INSERT = (
     'data, corner_normals, report["nose_arc_fairing"]["apex_blender_z"])\n'
 )
 MODULE_NAME = "nasal_profile_coupled.py"
+LIP_MODULE_NAME = "lower_lip_rail_profile.py"
+LIP_CONTROL_SHA = "90e1a979d474bc644e923a2c167b653ecfb05c44bf491464c6481ec4cbeeefe8"
+LIP_INSERT = (
+    '        report["lower_profile_rail"] = _lower_lip_module.apply_lower_lip_rail('
+    "data, corner_normals)\n"
+)
 
 
 def sha(data):
@@ -57,7 +63,9 @@ def _verified_stage(source):
     raise ValueError("Cannot locate a supported full head runtime stage")
 
 
-def build_profile_request(request, source_plan, module_source):
+def build_profile_request(
+    request, source_plan, module_source, *, lower_lip_source=None
+):
     result = copy.deepcopy(request)
     code = result["code"]
     base_sha = sha(code.encode())
@@ -81,14 +89,28 @@ def build_profile_request(request, source_plan, module_source):
     companion = prefix + MODULE_NAME
     if any(x.get("path") == companion for x in result["outputs"]):
         raise ValueError("Request already contains the coupled profile")
+    lower_lip = ""
+    insert = INSERT
+    if lower_lip_source is not None:
+        if base_sha != LIP_CONTROL_SHA:
+            raise ValueError("Lower lip rail requires the verified bands160 control")
+        if any(x.get("path") == prefix + LIP_MODULE_NAME for x in result["outputs"]):
+            raise ValueError("Request already contains the lower lip rail")
+        lower_lip = (
+            "_lower_lip_module = types.ModuleType('beaver_lower_lip_rail')\n"
+            f"_lower_lip_source = {lower_lip_source!r}\n"
+            f"exec(compile(_lower_lip_source, {LIP_MODULE_NAME!r}, 'exec'), _lower_lip_module.__dict__)\n"
+        )
+        insert += LIP_INSERT
     script = (
         "_profile_module = types.ModuleType('beaver_coupled_nasal_profile')\n"
         f"_profile_source = {module_source!r}\n"
         f"exec(compile(_profile_source, {MODULE_NAME!r}, 'exec'), _profile_module.__dict__)\n"
+        f"{lower_lip}"
         "def _build_nasal_stage(name, source):\n"
         "    if name == 'pipeline_runtime.py':\n"
         f"        assert source.count({HOOK!r}) == 1\n"
-        f"        return source.replace({HOOK!r}, {INSERT!r} + {HOOK!r})\n"
+        f"        return source.replace({HOOK!r}, {insert!r} + {HOOK!r})\n"
         "    return source\n"
     )
     anchor = "for _pipeline_stage_name, _pipeline_stage_source in "
@@ -101,6 +123,8 @@ def build_profile_request(request, source_plan, module_source):
         1,
     )
     code += f'\nPath(beaver_output({companion!r})).write_text(_profile_source, encoding="utf-8", newline="")\n'
+    if lower_lip_source is not None:
+        code += f'Path(beaver_output({prefix + LIP_MODULE_NAME!r})).write_text(_lower_lip_source, encoding="utf-8", newline="")\n'
     ast.parse(code)
     result["code"] = code
     module_sha = sha(module_source.encode())
@@ -112,6 +136,16 @@ def build_profile_request(request, source_plan, module_source):
         "profile_source_sha256": module_sha,
         "stage": "after aperture, before native split-normal and pose assembly",
     }
+    if lower_lip_source is not None:
+        lip_sha = sha(lower_lip_source.encode())
+        result["outputs"].append(
+            {"path": prefix + LIP_MODULE_NAME, "expectedSha256": lip_sha}
+        )
+        receipt["lower_lip_rail_profile"] = {
+            "base_recipe_sha256": base_sha,
+            "profile_source_sha256": lip_sha,
+            "stage": "after coupled nose, before native split-normal and pose assembly",
+        }
     return result, receipt
 
 
@@ -120,15 +154,26 @@ def main():
     parser.add_argument("--request", type=Path, required=True)
     parser.add_argument("--source-plan", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--lower-lip-rail",
+        action="store_true",
+        help="Also use the verified bands160 lower lip and chin transition (lip162).",
+    )
     args = parser.parse_args()
     plan_path = args.output.with_suffix(".source-plan.json")
     if args.output.exists() or plan_path.exists():
         parser.error("Output request or receipt exists")
     module = Path(__file__).with_name(MODULE_NAME).read_text(encoding="utf-8")
+    lip = (
+        Path(__file__).with_name(LIP_MODULE_NAME).read_text(encoding="utf-8")
+        if args.lower_lip_rail
+        else None
+    )
     result, receipt = build_profile_request(
         json.loads(args.request.read_bytes()),
         json.loads(args.source_plan.read_bytes()),
         module,
+        lower_lip_source=lip,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
