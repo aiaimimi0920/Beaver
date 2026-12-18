@@ -3,58 +3,102 @@
 from contour_warp import upper_shape, lower_shape
 
 
+def adaptive_blink_lower_share(c):
+    a = (c["eye_upper_arch"] + c["eye_lower_arch"]) / (2.0 * c["eye_half_width"])
+    return 0.14 + 0.14 * max(0.0, min(1.0, (a - 0.42) / 0.18))
+
+
+def blink_lower_share(c):
+    if "blink_lower_share" not in c:
+        return None
+    v = c["blink_lower_share"]
+    return adaptive_blink_lower_share(c) if (v is None or v == 0) else float(v)
+
+
+def _q(u):
+    u = max(0.0, min(1.0, u))
+    return 1.0 - u * u * u * (10.0 + u * (-15.0 + 6.0 * u))
+
+
+def _ap(t, c):
+    h = c["height_m"]
+    ce = c["origin_y_m"] + h * (
+        c["eye_corner_y"] + c["eye_corner_slope"] * max(-1.0, min(1.0, t))
+    )
+    if abs(t) >= 1.0:
+        return ce, ce, ce
+    up = ce + h * c["eye_upper_arch"] * (
+        upper_shape(t, c)
+        if c.get("eye_upper_asymmetry", 0) or c.get("eye_upper_angularity", 0)
+        else max(0, 1 - abs(t) ** c["eye_horizontal_power"]) ** c["eye_upper_power"]
+    )
+    lo = ce - h * c["eye_lower_arch"] * (
+        lower_shape(t, c)
+        if c.get("eye_lower_shoulder", 0)
+        else max(0, 1 - abs(t) ** c["eye_lower_horizontal_power"])
+        ** c["eye_lower_power"]
+    )
+    return ce, up, lo
+
+
 def closure_delta(x, y, kind, c):
     if kind == "lateral":
-        # Side sheets follow the surrounding skin with a softer closure field.
-        # Full skin compression can fold the narrow closed return.
         return c.get("lateral_blink_follow", 0.85) * closure_delta(x, y, "skin", c)
     h = c["height_m"]
     t = (abs(x) / h - c["eye_center_x"]) / c["eye_half_width"]
-    if abs(t) >= 1.0:
-        return 0.0
-    center = c["origin_y_m"] + h * (c["eye_corner_y"] + c["eye_corner_slope"] * t)
-    upper = (
-        center
-        + h
-        * c["eye_upper_arch"]
-        * max(0, 1 - abs(t) ** c["eye_horizontal_power"]) ** c["eye_upper_power"]
-    )
-    if c.get("eye_upper_asymmetry", 0) or c.get("eye_upper_angularity", 0):
-        upper = center + h * c["eye_upper_arch"] * upper_shape(t, c)
-    lower = (
-        center
-        - h
-        * c["eye_lower_arch"]
-        * max(0, 1 - abs(t) ** c["eye_lower_horizontal_power"]) ** c["eye_lower_power"]
-    )
-    if c.get("eye_lower_shoulder", 0):
-        lower = center - h * c["eye_lower_arch"] * lower_shape(t, c)
-    seam = center - 0.0015 * (1 - t * t)
+    sh = blink_lower_share(c)
+    if sh is None:
+        if abs(t) >= 1.0:
+            return 0.0
+        ce, up, lo = _ap(t, c)
+        se = ce - 0.0015 * (1 - t * t)
+    else:
+        c0, u0, l0 = _ap(0.0, c)
+        d0 = c0 - (l0 + sh * (u0 - l0))
+        cd = min(0.0065, 0.80 * max(0.0, d0 - 0.0018)) if d0 > 0 else 0.0
+        if abs(t) >= 1.0:
+            if cd <= 0.0:
+                return 0.0
+            rt = (
+                min(0.70, max(0.0, (c["eye_center_x"] / c["eye_half_width"] - 1.0) * 0.5))
+                if t < 0
+                else 0.80
+            )
+            if rt <= 0.0 or abs(t) >= 1.0 + rt:
+                return 0.0
+            hw = _q((abs(t) - 1.0) / rt)
+            ce, _, _ = _ap(t, c)
+            if kind in ("upper", "lower"):
+                return -cd * hw
+            if kind == "upper_ink":
+                return (ce - y - cd) * hw
+            if kind != "skin":
+                return 0.0
+            return -cd * hw * 0.98 * _q(abs(y - ce) / (0.024 if y >= ce else 0.018))
+        ce, up, lo = _ap(t, c)
+        if d0 > 0:
+            se = ce - cd - (d0 - cd) * (1 - t * t)
+        else:
+            b = ce - min(0.0015 * (1 - t * t), 0.25 * (ce - lo))
+            se = b + (lo + sh * (up - lo) - b) * (1 - t * t)
     if kind == "upper_ink":
-        # y is the final generated column floor, not the analytic aperture.
-        return seam - y
+        return se - y
     if kind == "upper":
-        return seam - upper
+        return se - up
     if kind == "lower":
-        return seam - lower
+        return se - lo
     if kind != "skin":
         return 0.0
-    if lower < y < upper:
-        return (seam - y) * 0.98
-    if y >= center:
-        distance = max(0, y - upper)
-        delta = (seam - upper) * 0.98
-        reach = 0.024
-    else:
-        distance = max(0, lower - y)
-        delta = (seam - lower) * 0.98
-        reach = 0.018
-    u = min(1.0, distance / reach)
-    weight = 1 - u * u * u * (10 + u * (-15 + 6 * u))
-    return delta * weight
+    if lo < y < up:
+        return (se - y) * 0.98
+    if y >= up:
+        return (se - up) * 0.98 * _q(max(0, y - up) / 0.024)
+    return (se - lo) * 0.98 * _q(max(0, lo - y) / 0.018)
 
 
-def build_blink_shapes(obj, ordinals, calibration, ink_floor_closure=False):
+def build_blink_shapes(
+    obj, ordinals, calibration, ink_floor_closure=False, *, skin_offsets=None
+):
     data = obj.data
     regions = data.attributes["NormalRegion"]
     tags = {}
@@ -91,6 +135,10 @@ def build_blink_shapes(obj, ordinals, calibration, ink_floor_closure=False):
             for i in polygon.vertices:
                 memberships[i].add(kind)
     ink_floors = {}
+    if skin_offsets is not None:
+        for i in skin_offsets:
+            if memberships[i] != {"skin"} or not data.vertices[i].co.x:
+                raise ValueError("Blink offsets must stay on independent skin")
     for vertex in data.vertices:
         if "upper_ink" in memberships[vertex.index]:
             station = round(vertex.co.x, 8)
@@ -115,7 +163,9 @@ def build_blink_shapes(obj, ordinals, calibration, ink_floor_closure=False):
                     else (
                         "lower"
                         if "lower" in kinds
-                        else "lateral" if "lateral" in kinds else "skin"
+                        else "lateral"
+                        if "lateral" in kinds
+                        else "skin"
                     )
                 )
             )
@@ -124,10 +174,17 @@ def build_blink_shapes(obj, ordinals, calibration, ink_floor_closure=False):
                 if kind == "upper_ink"
                 else vertex.co.z + 0.021
             )
-            dy = closure_delta(vertex.co.x, height, kind, calibration)
-            if abs(dy) > 1e-10:
-                key.data[vertex.index].co.z += dy
-                changed.append(abs(dy))
+            dz = closure_delta(vertex.co.x, height, kind, calibration)
+            distance = abs(dz)
+            if skin_offsets is not None and vertex.index in skin_offsets:
+                dx, dy, lift = skin_offsets[vertex.index]
+                key.data[vertex.index].co.x += dx
+                key.data[vertex.index].co.y += dy
+                dz += lift
+                distance = float((dx * dx + dy * dy + dz * dz) ** 0.5)
+            if distance > 1e-10:
+                key.data[vertex.index].co.z += dz
+                changed.append(distance)
         key.value = 0.0
         assert changed, "Blink did not affect any eyelid vertices"
         report[name] = {
@@ -136,6 +193,13 @@ def build_blink_shapes(obj, ordinals, calibration, ink_floor_closure=False):
             "neutral_weight": 0.0,
         }
     report["continuous_orientation"] = verify_pose_orientation(obj)
+    share = blink_lower_share(calibration)
+    report["lower_share"] = share
+    report["closure_mode"] = (
+        "legacy"
+        if share is None
+        else ("adaptive" if calibration.get("blink_lower_share") == 0 else "explicit")
+    )
     report["scope"] = (
         "Experimental independent eyelid shapes; native posed visual acceptance pending"
     )

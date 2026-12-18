@@ -50,6 +50,7 @@ LIMITS = {
     "lid_fold": (1.0, 0.0, 1.0),
     "lateral_aperture_follow": (0.0, 0.0, 1.0),
     "lateral_blink_follow": (0.85, 0.65, 0.85),
+    "blink_lower_share": (0.0, -1.0, 0.45),
     "lateral_guide_inward_power": (0.0, 0.0, 4.0),
     "lateral_guide_regularization": (1.0, 0.0, 1.0),
 }
@@ -83,6 +84,10 @@ def validate(request):
         ):
             raise ValueError("Layer control must be numeric zero or one: " + key)
         result[key] = float(value)
+    if -1.0 < result["blink_lower_share"] < 0.0 or 0.0 < result["blink_lower_share"] < 0.12:
+        raise ValueError(
+            "blink_lower_share must be 0 (legacy), -1 (adaptive), or in [0.12, 0.45]"
+        )
     if (
         result["lateral_guide_regularization"] != 1
         and result["lateral_aperture_follow"] != 1
@@ -162,6 +167,10 @@ def adapt_style(original, request):
     c, old = style["calibration"], original["calibration"]
     if p["lateral_blink_follow"] != 0.85:
         c["lateral_blink_follow"] = p["lateral_blink_follow"]
+    if p["blink_lower_share"] < 0:
+        c["blink_lower_share"] = 0.0
+    elif p["blink_lower_share"] > 0:
+        c["blink_lower_share"] = p["blink_lower_share"]
     if p["lateral_aperture_follow"]:
         # New presets retain the face-derived depth instead of an endpoint chord.
         style["accent_lateral_depth_blend"] = 0.0

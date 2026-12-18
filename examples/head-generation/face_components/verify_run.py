@@ -202,6 +202,7 @@ def verify_run(spec):
         "wing_lift_scale": 1.0,
         "lateral_aperture_follow": 0.0,
         "lateral_blink_follow": 0.85,
+        "blink_lower_share": 0.0,
         "lateral_guide_regularization": 1.0,
         "lateral_guide_inward_power": 0.0,
     }

@@ -27,13 +27,21 @@ def build_raw_request(
     mouth_overrides=None,
     face_overrides=None,
     ear_overrides=None,
+    eye_overrides=None,
 ):
     if not re.fullmatch(r"assets/aster/general_face_eyes_combo[a-z0-9_]+/", prefix):
         raise ValueError("Use a fresh general_face_eyes_combo prefix")
     if (Path(workspace) / prefix).exists():
         raise ValueError("Composition must use a fresh directory")
     snapshot = resolve(
-        selection, fit_policy, brow_overrides, nose_overrides, mouth_overrides, face_overrides, ear_overrides
+        selection,
+        fit_policy,
+        brow_overrides,
+        nose_overrides,
+        mouth_overrides,
+        face_overrides,
+        ear_overrides,
+        eye_overrides,
     )
     old_path = sys.path[:]
     sys.path.insert(0, str(SURFACE))
@@ -101,6 +109,12 @@ if __name__ == "__main__":
     )
     parser.add_argument("--face-controls", type=Path, help="Bounded researched-face overrides JSON")
     parser.add_argument("--ear-controls", type=Path, help="Bounded researched-ear overrides JSON")
+    parser.add_argument(
+        "--blink-lower-share",
+        type=float,
+        default=None,
+        help="Override eyelid closure lower-lid share: -1 for eye-shape adaptive (0.14..0.28), or explicit [0.12, 0.45]",
+    )
     args = parser.parse_args()
     target = args.output.resolve()
     if HERE.parent.resolve() in target.parents:
@@ -115,6 +129,11 @@ if __name__ == "__main__":
         (json.loads(args.mouth_controls.read_text()) if args.mouth_controls else None),
         (json.loads(args.face_controls.read_text()) if args.face_controls else None),
         (json.loads(args.ear_controls.read_text()) if args.ear_controls else None),
+        (
+            {"blink_lower_share": args.blink_lower_share}
+            if args.blink_lower_share is not None
+            else None
+        ),
     )
     args.output.write_text(json.dumps(plan["generation"]))
     args.output.with_suffix(".source-plan.json").write_text(

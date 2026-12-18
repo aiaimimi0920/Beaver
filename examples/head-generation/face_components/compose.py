@@ -63,6 +63,7 @@ def resolve(
     mouth_overrides=None,
     face_overrides=None,
     ear_overrides=None,
+    eye_overrides=None,
 ):
     if fit_policy not in ("legacy", "skin-seated-075"):
         raise ValueError("Unknown explicit fit policy")
@@ -109,6 +110,10 @@ def resolve(
     parameters.update({k: v for k, v in brow.items() if k != "design"})
     if fit_policy == "skin-seated-075":
         parameters["lateral_guide_regularization"] = 0.75
+    if eye_overrides is not None:
+        if not isinstance(eye_overrides, dict) or set(eye_overrides) - {"blink_lower_share"}:
+            raise ValueError("Eye overrides may only specify bounded blink controls")
+        parameters.update(eye_overrides)
     owned_keys = {
         "mouth": {
             "design",

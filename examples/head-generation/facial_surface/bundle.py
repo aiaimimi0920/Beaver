@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 from preflight import prepare
-from source_speed import skip_zero_weight_sections
+from source_speed import install_reviewed_depth, skip_zero_weight_sections
 from source_optional_bridges import adapt_bridge_pair_source, adapt_ear_boundary_source
 
 HERE = Path(__file__).resolve().parent
@@ -224,33 +224,7 @@ def build_request(
                 f"Conservative support bound {bound:.9g}m exceeds explicitly reviewed {reviewed_support_bound_m:.9g}m"
             )
         face = skip_zero_weight_sections(face)
-        face = once(face, "def base_depth(x, y):", "def inherited_base_depth(x, y):")
-        face = once(face, "def rim_depth(x, y):", "def inherited_rim_depth(x, y):")
-        wrappers = """def base_depth(x, y):
-    return inherited_base_depth(x, y) + base_delta(x, y, C, curve, DATA)
-
-
-def rim_depth(x, y, check_support=True):
-    old = inherited_rim_depth(x, y)
-    move = base_delta(x, y, C, curve, DATA)
-    move += DATA['parameters']['orbit_shallowing'] * (inherited_base_depth(x, y) - old)
-    move += rim_slope_delta(x, C, DATA)
-    if check_support and abs(move) > REVIEWED_BOUND:
-        raise ValueError('Actual rim/support call exceeds reviewed displacement bound')
-    return old + move
-
-
-def depth(x, y):"""
-        face = once(face, "def depth(x, y):", wrappers)
-        face = once(
-            face,
-            "    return raw + (rim_depth(x, y) - raw) * weight",
-            "    result = raw + (rim_depth(x, y, False) - raw) * weight\n"
-            "    original = inherited_base_depth(x, y) + (inherited_rim_depth(x, y) - inherited_base_depth(x, y)) * weight\n"
-            "    if abs(result - original) > REVIEWED_BOUND:\n"
-            "        raise ValueError('Actual depth call exceeds reviewed displacement bound')\n"
-            "    return result",
-        )
+        face = install_reviewed_depth(face, once)
         face = (
             "from facial_surface_runtime import base_delta, ocular_delta, DATA, REVIEWED_BOUND, blend_medial_normal, rim_slope_delta\n"
             + face

@@ -76,7 +76,9 @@ def main(*, adapt=None):
         if not isinstance(node,(ast.Assign,ast.Expr)) or node.col_offset!=8:
             continue
         line=lines[node.lineno-1]
-        if 'report[' in line or 'bm.to_mesh' in line:
+        # A helper may read report[...] at the same indentation. Only
+        # instrument stage writes, not local lookups inside such helpers.
+        if line.lstrip().startswith(('report[', 'bm.to_mesh(')):
             label=line.strip().split('=')[0].strip()
             lines.insert(node.end_lineno, "        trace("+repr(label)+",members[0].data)\n")
 

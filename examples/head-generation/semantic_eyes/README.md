@@ -270,6 +270,19 @@ corner triangles found in the rejected full-translation prototype. Eyebrows,
 iris, ears and rear shell remain fixed by the explicit semantic membership.
 The neutral shape and existing mouth shape are not edited.
 
+`blink_lower_share` defaults to `0`, preserving the legacy corner-line seam
+(`center - 0.0015*(1 - t^2)`) byte-for-byte. Passing `-1` enables eye-shape
+adaptive upper-lid-dominant closure: the lower-lid share maps eye aperture
+aspect ratio `(eye_upper_arch + eye_lower_arch) / (2 * eye_half_width)` across
+`[0.42, 0.60]` to `[0.14, 0.28]` (from ~85/15 on narrow slender eyes to ~72/28
+on tall round-open eyes), while an explicit value in `[0.12, 0.45]` sets the
+exact center share directly. When high-seated eye corners would otherwise force
+a deep U-shaped closed sag, a smooth C² horizontal/vertical orbital corner
+settle (capped at 6.5 mm and strictly isolated from the sagittal midline) keeps
+the closed seam a gentle parabolic arc anchored to `eye_corner_slope`. Both
+`face_components/bundle.py` and `experiments/cheek-edge-flow/build_authored_jaw_request.py`
+accept `--blink-lower-share`.
+
 For the opt-in illustrated profile without an independent upper tuft, final
 main-lash columns use their generated lower edge as the closure anchor. This
 avoids carrying an authored below-aperture offset underneath the closed seam.

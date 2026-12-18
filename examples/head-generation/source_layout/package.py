@@ -4,11 +4,12 @@ import ast
 import copy
 import hashlib
 import json
-from pathlib import Path
-from .layout import digest, pipeline_layout, parameter_layout
-from .evidence import HELPERS, native_job, resource
-from .transport_sources import share_source_literals, validate_native_frame
 import re
+from pathlib import Path
+
+from .evidence import HELPERS, native_job, resource
+from .layout import digest, parameter_layout, pipeline_layout
+from .transport_sources import share_source_literals, validate_native_frame
 
 
 def literal_writes(code):
@@ -52,7 +53,7 @@ def literal_writes(code):
     return found
 
 
-def modular_plan(request, prefix):
+def modular_plan(request, prefix, *, transport_stages=None):
     if not re.fullmatch(r"assets/aster/general_face_eyes_combo[a-z0-9_]+/", prefix):
         raise ValueError("Invalid composition prefix")
     request = copy.deepcopy(request)
@@ -84,6 +85,10 @@ def modular_plan(request, prefix):
         raise ValueError("Expected one executable pipeline body")
     runner = f"for _pipeline_stage_name, _pipeline_stage_source in {stages!r}:\n"
     runner += '    exec(compile(_pipeline_stage_source, _pipeline_stage_name, "exec"), globals())\n'
+    if transport_stages is not None:
+        # Only the in-frame copy is eligible. Keep the retained modules and
+        # manifest verbatim; freeze and bound the final runner below.
+        runner = transport_stages(runner, stages)
     request["code"] = request["code"].replace(original_pipeline, runner, 1)
     for old, new in replacements.items():
         if request["code"].count(old) != 1:
@@ -98,7 +103,7 @@ def modular_plan(request, prefix):
     )
     request["code"] = request["code"].replace(
         expression,
-        f'Path(beaver_output({prefix + "input-manifest.json"!r})).write_text({json.dumps(manifest,indent=2)!r})',
+        f"Path(beaver_output({prefix + 'input-manifest.json'!r})).write_text({json.dumps(manifest, indent=2)!r})",
         1,
     )
     layout = {
@@ -108,9 +113,9 @@ def modular_plan(request, prefix):
         "scope": "Ordinary Python source modules, all declared across generation and source-packaging jobs; original recipes unchanged.",
     }
     request["code"] += f'report["source_layout"] = {layout!r}\n'
-    request[
-        "code"
-    ] += f'Path(beaver_output({prefix + "generation_report.json"!r})).write_text(json.dumps(report, indent=2))\n'
+    request["code"] += (
+        f"Path(beaver_output({prefix + 'generation_report.json'!r})).write_text(json.dumps(report, indent=2))\n"
+    )
     request["code"] = share_source_literals(request["code"])
     compile(request["code"], "<modular generation>", "exec")
     if (

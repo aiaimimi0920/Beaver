@@ -1,5 +1,7 @@
 # Jaw-stage transfer trace (02eb567 support-band experiment)
 
+See [the continuous field and oral collar study](FIELD.zh-CN.md) for the later opt-in experiments.
+
 Run the read-only paired trace with Blender 5.3:
 
     blender -b --python-exit-code 1 --python probes/trace_jaw_stages.py -- BASE_ASSETS BASE_SOURCE_PLAN BAND_ASSETS BAND_SOURCE_PLAN OUTPUT_JSON
@@ -89,3 +91,9 @@ this bounded position-only solve by scanning weights.
 
 Replay: use the same command as above with
 `probes/replay_jaw_direct_arc.py`.
+
+## 双排四边面带（拒绝，默认关闭）
+
+后续 `--quad-ribbon` 改了细分前的实际连接，不是上面的位移求解。
+[六条表面路线、重跑方法及拒绝证据](README.zh-CN.md#双排四边面带)：
+第 5、6 条尾段试接后，耳根偏移、邻段弯折和移动光下的斜折均未过关。
