@@ -2,6 +2,13 @@ use crate::files::{checked_asset_metadata, excluded_snapshot_name, linked};
 use anyhow::{bail, Result};
 use std::{fs, io::ErrorKind, path::Path};
 
+pub(super) fn require_import_support(code: i32, help: &str) -> Result<()> {
+    if code != 0 || !help.contains("--import") {
+        bail!("当前 Godot 不支持可靠的无界面导入（--import）。请在工具设置中选择支持 --import 的 Godot 4 编辑器（建议 4.4.1 或更新版本），然后重试操作；未通过验证。");
+    }
+    Ok(())
+}
+
 pub(super) fn check_stage(
     stage: &str,
     code: i32,

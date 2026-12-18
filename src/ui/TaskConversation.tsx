@@ -318,6 +318,7 @@ export function TaskConversation({
         ) : tab === "文件" ? (
           <TaskConversationFiles
             task={task}
+            paneVisible={paneVisible}
             keep={keep}
             setKeep={setKeep}
             currentFilePage={currentFilePage}

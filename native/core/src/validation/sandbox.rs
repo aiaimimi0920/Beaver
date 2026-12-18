@@ -192,6 +192,7 @@ impl Sandbox {
     }
 
     pub fn import(&self, engine: &Path, cancelled: &AtomicBool) -> Result<String> {
+        crate::music_runtime::prepare_host(&self.project)?;
         let output = self.execute_logged(
             engine,
             &["--headless", "--path", ".", "--import"],

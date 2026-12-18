@@ -54,6 +54,9 @@ pub(crate) async fn run(
             ))
         }
     };
+    if let Err(error) = crate::music_runtime::prepare_host(cwd) {
+        return Ok(not_started("OBJECT_ATTEMPT_MUSIC_SETUP_FAILED", error));
+    }
     let mut command = Command::new(executable);
     command
         .args(["--headless", "--editor", "--import", "--quit", "--path"])

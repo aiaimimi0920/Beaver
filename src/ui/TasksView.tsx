@@ -50,6 +50,12 @@ const presets: readonly (TaskCreationPreset & {
     direction: "release",
     text: "准备当前桌面系统的可运行导出预设，检查 Godot 及匹配导出模板，不覆盖已有设置，验证交付资源并如实报告。",
   },
+  {
+    label: "创作程序化配乐",
+    direction: "audio",
+    nativeMusic: true,
+    text: "创作八小节原创 .bmus v2 乐谱，使用 beaver_music_score 创建并校验，保留已有作品。只用数学合成，不调用外部音乐服务，不生成音频文件。设计主题、乐器与 performance 乐段、探索和紧张编曲及交互音效。用 performance.bindings 定义进入危险、返回安全的换段规则和独立的连续强度控制。用 beaver_music_check 检查并复核告警，交付可在 Beaver 实演的乐谱。风格与要求：",
+  },
 ];
 
 export function TasksView({
@@ -176,6 +182,7 @@ export function TasksView({
                   setPrompt(next.prompt);
                   setDirection(preset.direction);
                   setMode(next.mode);
+                  if (preset.nativeMusic) setDecompose(false);
                 }
               }}
             >
@@ -183,7 +190,11 @@ export function TasksView({
                 选择提示词
               </option>
               {presets.map((preset, i) => (
-                <option key={preset.label} value={i}>
+                <option
+                  key={preset.label}
+                  value={i}
+                  disabled={preset.nativeMusic && !window.beaver.music}
+                >
                   {preset.label}
                 </option>
               ))}

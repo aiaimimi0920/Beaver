@@ -13,6 +13,8 @@ import {
 } from "../src/shared/task-plan";
 import { buildBrandAssets } from "./lib/branding";
 import { readProductVersion } from "./product-version";
+import { musicRuntime, runtimeDir } from "./lib/music-runtime";
+import { nightbarMusic } from "./lib/nightbar-music";
 import { windowsToolHintsScript } from "../src/core/tool-discovery";
 import {
   genres,
@@ -69,6 +71,13 @@ async function encodeTree(directory: string): Promise<Record<string, string>> {
 
 async function main() {
   const version = await readProductVersion();
+  await fs.mkdir(runtimeDir, { recursive: true });
+  const music = await musicRuntime();
+  await writeIfChanged(path.join(runtimeDir, "embedded.bin"), music.bytes);
+  await writeIfChanged(
+    path.join(runtimeDir, "embedded-notices.txt"),
+    music.notices,
+  );
   const brand = await fs.readFile("resources/branding/beaver.svg");
   for (const [name, data] of buildBrandAssets(brand))
     await writeIfChanged(path.join("resources/branding", name), data);
@@ -152,6 +161,10 @@ async function main() {
   for (const name of ["blank", "nightbar"]) {
     templates[name] = await encodeTree(path.join("resources/templates", name));
   }
+  const nightbar = templates.nightbar!;
+  const score = "music/nightbar.bmus";
+  if (Object.hasOwn(nightbar, score)) throw new Error("调饮室乐谱路径冲突");
+  nightbar[score] = Buffer.from(await nightbarMusic()).toString("base64");
   await writeIfChanged("dist-native/templates.json", JSON.stringify(templates));
   await writeIfChanged(
     "dist-native/npr-package.json",

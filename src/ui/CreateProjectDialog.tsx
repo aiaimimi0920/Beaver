@@ -110,6 +110,12 @@ export function CreateProjectDialog({
               创建本地工程与规划草案；启用的 NPR 插件会实际安装，不会自动开始 AI
               创作。
             </p>
+            {template === "nightbar" && window.beaver.music && (
+              <p className="muted">
+                附带《雨亭》互动版，默认不安装音乐插件。创建后在「资料」打开
+                music/nightbar.bmus，点「接入游戏」即可让配乐响应调饮。
+              </p>
+            )}
           </>
         ) : step === 1 ? (
           <BlueprintFields value={blueprint} change={setBlueprint} />

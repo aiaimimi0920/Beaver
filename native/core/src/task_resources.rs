@@ -146,7 +146,11 @@ pub fn decode_text(bytes: &[u8]) -> Result<String> {
 }
 
 pub fn text(files: &Files, task: &Value, relative: &str) -> Result<String> {
-    decode_text(&bytes(files, task, relative)?)
+    let bytes = bytes(files, task, relative)?;
+    if relative.ends_with(".bmus") {
+        return Ok(crate::music_score::source(&bytes)?.to_owned());
+    }
+    decode_text(&bytes)
 }
 
 pub fn raw(files: &Files, task: &Value, relative: &str) -> Result<Value> {
@@ -157,9 +161,105 @@ pub fn raw(files: &Files, task: &Value, relative: &str) -> Result<Value> {
     )
 }
 
+/// Unlike resourceText, this is a comparison of journaled changes. Neither
+/// the workspace nor the current project is evidence of either revision.
+pub fn music_comparison(files: &Files, task: &Value, relative: &str) -> Result<Value> {
+    use crate::{documents::document_path, files::Change, music_score::frozen_source};
+    use anyhow::ensure;
+    ensure!(
+        matches!(
+            task["status"].as_str(),
+            Some("completed" | "rolledBack" | "conflict")
+        ),
+        "需要已合入、已回退或合入冲突的任务"
+    );
+    document_path(relative)?;
+    ensure!(
+        relative.len() <= 512
+            && relative.ends_with(".bmus")
+            && !relative.contains(['\\', ':', '\0'])
+            && !relative.split('/').any(str::is_empty),
+        "需要项目内的 .bmus 乐谱路径"
+    );
+    let mut matches = task["changes"]
+        .as_array()
+        .context("任务变更记录无效")?
+        .iter()
+        .filter(|item| item["path"] == relative);
+    let change = Change::deserialize(matches.next().context("该文件不在任务变更中")?)?;
+    ensure!(matches.next().is_none(), "任务乐谱变更重复");
+    let before = change.before.context("新增乐谱没有任务前版本")?;
+    let after = change.after.context("删除乐谱没有任务后版本")?;
+    ensure!(
+        task["baseline"][relative] == before && before != after,
+        "任务基线与乐谱变更不符"
+    );
+    let read = |hash: &str, label: &str| {
+        frozen_source(files, hash).map_err(|e| anyhow::anyhow!("{label}乐谱无法核对：{e:#}"))
+    };
+    let original = read(&before, "任务前")?;
+    let edited = read(&after, "任务后")?;
+    Ok(json!({
+        "id":task["id"], "projectId":task["projectId"], "path":relative,
+        "before":{"revision":before, "text":original},
+        "after":{"revision":after, "text":edited}
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn music_comparison_requires_a_single_recorded_change_and_two_valid_scores() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let files = Files::new(tmp.path().join("data"));
+        let root = tmp.path().join("project");
+        fs::create_dir(&root)?;
+        let path = "song.bmus";
+        fs::write(
+            root.join(path),
+            include_bytes!("../../../resources/music/rain.bmus"),
+        )?;
+        let first = files.capture(&root)?;
+        fs::write(
+            root.join(path),
+            include_bytes!("../../../resources/music/harbor.bmus"),
+        )?;
+        let after = files.capture(&root)?;
+        let task = json!({
+            "id":"a","projectId":"p","status":"conflict","baseline":first,
+            "changes":Files::changes(&first, &after)
+        });
+        let read = |value: &Value| music_comparison(&files, value, path);
+        assert_eq!(read(&task)?["before"]["revision"], first[path]);
+        for field in ["before", "after"] {
+            let mut bad = task.clone();
+            bad["changes"][0][field] = Value::Null;
+            assert!(read(&bad).is_err());
+        }
+        let mut bad = task.clone();
+        bad["changes"]
+            .as_array_mut()
+            .unwrap()
+            .push(task["changes"][0].clone());
+        assert!(read(&bad).unwrap_err().to_string().contains("重复"));
+        bad = task.clone();
+        bad["baseline"][path] = json!(after[path]);
+        assert!(read(&bad).unwrap_err().to_string().contains("基线"));
+        bad = task.clone();
+        bad["status"] = json!("running");
+        assert!(read(&bad).is_err());
+        for invalid in [b"OggS".as_slice(), b"{}", &[255], &vec![b' '; 32769]] {
+            fs::write(root.join(path), invalid)?;
+            let snapshot = files.capture(&root)?;
+            let mut bad = task.clone();
+            bad["changes"] = json!(Files::changes(&first, &snapshot));
+            assert!(read(&bad).unwrap_err().to_string().contains("任务后"));
+        }
+        Ok(())
+    }
+
     #[test]
     fn known_encodings_are_lossless_and_unknown_bytes_remain_available() -> Result<()> {
         let expected = "日志：完成\n";

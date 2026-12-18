@@ -1,0 +1,82 @@
+.after-rain {
+  width: min(100%, 860px);
+  margin: 0 auto;
+  display: grid;
+  gap: 14px;
+}
+.rain-cover,
+.rain-controls {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  padding: clamp(16px, 2.4vw, 28px);
+}
+.rain-cover {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background:
+    radial-gradient(ellipse at 82% 50%, #184145, transparent 54%),
+    linear-gradient(110deg, #10191e, #0a171d);
+}
+.rain-cover svg {
+  position: absolute;
+  height: 100%;
+  width: 38%;
+  top: 0;
+  right: 1%;
+  z-index: -1;
+  fill: none;
+  stroke: #97e7d2;
+}
+.rain-cover ellipse {
+  transition: rx 140ms ease-out;
+}
+.rain-cover circle {
+  fill: var(--yellow);
+}
+.rain-cover span {
+  color: #97e7d2;
+  letter-spacing: 0.12em;
+}
+.rain-cover h1 {
+  margin: 12px 0;
+  font-size: clamp(28px, 3vw, 40px);
+  letter-spacing: 0.12em;
+}
+.after-rain p,
+.rain-controls h2 {
+  margin: 0;
+  line-height: 1.65;
+}
+.rain-controls h2 {
+  font-size: 16px;
+}
+.rain-controls {
+  display: grid;
+  gap: 14px;
+}
+.rain-controls .music-line {
+  gap: 10px;
+}
+.rain-controls button {
+  min-width: 82px;
+  min-height: 36px;
+}
+.rain-time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.rain-controls [role="alert"] {
+  color: var(--red);
+}
+@media (max-width: 870px) {
+  .rain-cover svg {
+    opacity: 0.27;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rain-cover svg {
+    display: none;
+  }
+}

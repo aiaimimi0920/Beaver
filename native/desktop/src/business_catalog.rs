@@ -82,11 +82,13 @@ pub fn tools() -> Vec<Value> {
         ("task.resources", "List task references and changes.", "id:s", "", true),
         ("task.resourceText", "Read a task resource by its returned path.", "id:s,path:s", "", true),
         ("task.resourceBytes", "Read original resource bytes as base64, up to 500 KB; preserves unknown encodings.", "id:s,path:s", "", true),
+        ("task.musicComparison", "Read verified before and after score snapshots for a recorded .bmus change. Never reads the mutable workspace.", "id:s,path:s", "", true),
         ("assets", "List assets in a registered project or task workspace.", "id:s", "", true),
         ("asset.text", "Read a text asset using a project-relative path.", "id:s,path:s", "", true),
         ("asset.import", "Import local files without a file picker. Absolute paths required.", "id:s,paths:a", "", false),
-        ("document.read", "Read a Markdown document and its revision for subsequent saving.", "id:s,path:s", "", true),
-        ("document.save", "Save Markdown with revision conflict protection; null revision creates a new document.", "id:s,path:s,text:s,revision:n", "", false),
+        ("document.read", "Read Markdown, a .bmus score or a .btake rehearsal and its revision for subsequent saving.", "id:s,path:s", "", true),
+        ("document.save", "Save Markdown or a validated .bmus score or .btake rehearsal with revision conflict protection; null revision creates a new document.", "id:s,path:s,text:s,revision:n", "", false),
+        ("music.attach", "Install the local Windows x64 Godot music extension. Default score mode follows a saved .bmus. Only with explicit publication consent use mode=take to pin and export this .btake revision for one startup replay without live controls. upgrade=true explicitly replaces a verified older runtime only. Returns a rollback task, not a playback test.", "id:s,path:s,revision:s", "mode:s,upgrade:b", false),
         ("feature.add", "Queue integration of a real bundled feature package.", "projectId:s,featureId:s", "", false),
         ("settings.save", "Save settings and supplied credential slots. Credentials are sensitive input.", "settings:o,keys:o", "", false),
         ("settings.importLocalCodex", "Explicitly import local Codex provider configuration.", "settings:o,keys:o", "", false),
@@ -132,6 +134,7 @@ pub fn tools() -> Vec<Value> {
                 "capability" => schema["enum"] = json!(["code", "review"]),
                 "timing" => schema["enum"] = json!(["now", "afterRound"]),
                 "purpose" => schema["enum"] = json!(["internal", "formal"]),
+                "mode" if name == "music.attach" => schema["enum"] = json!(["score", "take"]),
                 "name" if name == "tools.install" => schema["enum"] = json!(["codex", "godot", "blender", "node"]),
                 "keep" | "paths" | "automatic" => schema["items"] = json!({"type":"string"}),
                 "answers" | "keys" => schema["additionalProperties"] = json!({"type":"string"}),
@@ -301,6 +304,28 @@ mod tests {
         wrong["force"] = json!(true);
         assert!(validate("assetTask.deliveryDecide", &wrong).is_err());
     }
+    #[test]
+    fn music_attach_requires_an_existing_revision_and_no_overrides() {
+        let input = json!({"id":"p","path":"music/harbor.bmus","revision":"a".repeat(64)});
+        assert!(validate("music.attach", &input).is_ok());
+        let mut take = input.clone();
+        take["path"] = json!("music/opening.btake");
+        take["mode"] = json!("take");
+        assert!(validate("music.attach", &take).is_ok());
+        for invalid in [Value::Null, json!("auto"), json!(true)] {
+            take["mode"] = invalid;
+            assert!(validate("music.attach", &take).is_err());
+        }
+        for field in ["id", "path", "revision"] {
+            let mut bad = input.clone();
+            bad[field] = Value::Null;
+            assert!(validate("music.attach", &bad).is_err());
+        }
+        let mut bad = input;
+        bad["library"] = json!("foreign.dll");
+        assert!(validate("music.attach", &bad).is_err());
+    }
+
     #[test]
     fn external_imports_cannot_fall_back_to_dialogs() {
         assert!(validate("asset.import", &json!({"id":"x"})).is_err());

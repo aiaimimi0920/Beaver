@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { readProductVersion } from "./product-version";
+import { additionalNotice, archiveUrl } from "./lib/music-notices";
 import { nativeExecutable } from "./native-paths";
 import { verifyWindowsVersion } from "./windows-version";
 import {
@@ -144,6 +145,21 @@ async function main() {
       await save(path.basename(source), await fs.readFile(source));
     }
     let source = pkg.repository ?? pkg.source ?? "npm";
+    if (!files.length && ecosystem === "rust") {
+      const extra = await additionalNotice(
+        pkg,
+        pkg.manifest_path,
+        metadata.packages.map((p) => p.manifest_path),
+      );
+      if (extra) {
+        source = archiveUrl(pkg);
+        await save(extra.name, extra.bytes);
+        await save(
+          "SOURCE.txt",
+          Buffer.from("Unmodified source archive: " + source + "\n"),
+        );
+      }
+    }
     if (!files.length && ecosystem === "rust") {
       const vcs = JSON.parse(
         await fs.readFile(path.join(directory, ".cargo_vcs_info.json"), "utf8"),

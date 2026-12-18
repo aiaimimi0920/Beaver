@@ -5,6 +5,7 @@ import { NotificationProvider } from "./Notifications";
 import { AssetTaskWindow } from "./asset-task/AssetTaskWindow";
 import { ObjectFrameworkPreview } from "./object-preview/ObjectFrameworkPreview";
 import "./style.css";
+import "./music/music-preview.css";
 const root = document.getElementById("root");
 const assetTask = new URLSearchParams(window.location.search).get("assetTask");
 if (root)

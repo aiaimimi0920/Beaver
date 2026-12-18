@@ -69,6 +69,7 @@ pub(crate) fn data_effects(method: &str) -> DataEffects {
     let normally_wakes = matches!(
         method,
         "document.save"
+            | "music.attach"
             | "project.import"
             | "project.reassociate"
             | "project.unregister"

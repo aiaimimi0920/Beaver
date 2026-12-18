@@ -35,6 +35,9 @@ var recipe_label: Label
 var mixture_label: Label
 var status_label: Label
 var served := false
+var radio := preload("res://radio.gd").new()
+var missed := false
+var closed := false
 
 
 func _ready() -> void:
@@ -54,10 +57,7 @@ func _ready() -> void:
 	title.add_theme_color_override("font_color", Color("d9ff38"))
 	title.add_theme_font_size_override("font_size", 32)
 	column.add_child(title)
-	var subtitle := Label.new()
-	subtitle.text = "原创对话调饮模板 · 让每一次倾听，都有回声"
-	subtitle.modulate = Color("929a9f")
-	column.add_child(subtitle)
+	column.add_child(radio)
 	column.add_child(HSeparator.new())
 	speaker = Label.new()
 	speaker.add_theme_color_override("font_color", Color("22c55e"))
@@ -85,6 +85,10 @@ func _ready() -> void:
 	make_button("下一位客人", actions).pressed.connect(next_guest)
 	make_button("保存进度", actions).pressed.connect(save_progress)
 	make_button("读取进度", actions).pressed.connect(load_progress)
+	if radio.active():
+		var save_button := make_button("保存演奏", actions)
+		save_button.tooltip_text = "保存开场至今已合成的乐谱与操作，不录音。最多 10 分钟。"
+		save_button.pressed.connect(save_music)
 	status_label = Label.new()
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(status_label)
@@ -105,6 +109,9 @@ func show_guest() -> void:
 	dialogue.text = guest["line"]
 	recipe_label.text = guest["hint"]
 	served = false
+	missed = false
+	closed = false
+	radio.send(&"customer", float(guest_index) / (GUESTS.size() - 1))
 	clear_mix()
 	status_label.text = "满意的客人：%d / 3" % score
 
@@ -112,6 +119,7 @@ func show_guest() -> void:
 func add_ingredient(index: int) -> void:
 	if not served and mixture[index] < 5:
 		mixture[index] += 1
+		radio.send(&"pour")
 	update_mix()
 
 
@@ -131,9 +139,15 @@ func serve() -> void:
 	if mixture == guest["recipe"]:
 		served = true
 		score += 1
+		radio.send(&"satisfied", float(guest_index + 1) / GUESTS.size())
+		radio.send(&"cheers")
 		dialogue.text = guest["reply"]
 		status_label.text = "客人很满意。听完这段话，再迎接下一位。"
 	else:
+		if not missed:
+			missed = true
+			radio.send(&"mistake")
+		radio.send(&"clink")
 		status_label.text = "味道似乎不太对，再看看配方提示吧。"
 
 
@@ -144,8 +158,16 @@ func next_guest() -> void:
 		guest_index += 1
 		show_guest()
 	else:
+		if not closed:
+			closed = true
+			radio.send(&"dawn")
+			radio.send(&"last_call")
 		dialogue.text = "天快亮了。你关掉吧台的灯，城市里还有三个人记得今晚。"
 		status_label.text = "第一夜结束 · 本轮满意度 %d / 3。可让 Codex 继续扩展角色、配方和剧情。" % score
+
+
+func save_music() -> void:
+	status_label.text = radio.save_take()
 
 
 func save_progress() -> void:

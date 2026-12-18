@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod after_rain;
 mod asset_delivery_runtime;
 mod asset_protocol;
 mod asset_runtime;
@@ -8,6 +9,7 @@ mod asset_task_preview;
 mod asset_task_runtime;
 mod asset_task_windows;
 mod backend;
+mod battle;
 mod business_api;
 mod business_catalog;
 mod business_effects;
@@ -18,6 +20,8 @@ mod game_runtime;
 mod game_storage;
 mod instance;
 mod migration_runtime;
+mod music_preview;
+mod music_session;
 mod naccount;
 mod object_attempt_runtime;
 mod object_task_catalog;

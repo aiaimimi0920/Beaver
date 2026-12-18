@@ -313,6 +313,19 @@ pub(super) fn task_resource_operation(
     let task: Value = store
         .get("task", task_id)?
         .ok_or_else(|| anyhow::anyhow!("任务不存在"))?;
+    if method == "task.musicComparison" {
+        drop(store);
+        crate::business_catalog::validate(method, &input)
+            .map_err(|(_, message)| anyhow::Error::msg(message))?;
+        anyhow::ensure!(task["id"] == task_id, "乐谱任务标识不符");
+        return beaver_core::task_resources::music_comparison(
+            handles.files.as_ref(),
+            &task,
+            input["path"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("乐谱路径无效"))?,
+        );
+    }
     if method == "task.resources" {
         return Ok(beaver_core::task_resources::resources(
             handles.files.as_ref(),

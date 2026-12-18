@@ -3,6 +3,7 @@ export type TaskCreationMode = "code" | "review" | "asset";
 export interface TaskCreationPreset {
   text: string;
   readOnly?: true;
+  nativeMusic?: true;
 }
 
 export function applyTaskCreationPreset(
@@ -12,7 +13,10 @@ export function applyTaskCreationPreset(
   standardPresets: readonly TaskCreationPreset[],
 ): { mode: TaskCreationMode; prompt: string } {
   if (!preset.readOnly)
-    return { mode: mode === "asset" ? "asset" : "code", prompt: preset.text };
+    return {
+      mode: mode === "asset" && !preset.nativeMusic ? "asset" : "code",
+      prompt: preset.text,
+    };
   // Choosing read-only is explicit, but it need not discard a handwritten
   // goal. Only replace an empty goal or an unmodified standard template.
   const keepPrompt =

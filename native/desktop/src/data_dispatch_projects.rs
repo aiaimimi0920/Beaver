@@ -7,6 +7,57 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub(super) fn music_attach_operation(
+    router: &ProjectStorageRouter,
+    host_store: Arc<Mutex<Store>>,
+    host_root: &Path,
+    input: Option<Value>,
+) -> anyhow::Result<Value> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Attach {
+        id: String,
+        path: String,
+        revision: String,
+        #[serde(default)]
+        mode: beaver_core::music_runtime::StartupMode,
+        #[serde(default)]
+        upgrade: bool,
+    }
+    let input = input
+        .filter(Value::is_object)
+        .ok_or_else(|| anyhow::anyhow!("缺少接入参数"))?;
+    let Attach {
+        id,
+        path,
+        revision,
+        mode,
+        upgrade,
+    } = serde_json::from_value(input)?;
+    let handles =
+        crate::business_routing::project_runtime_handles(router, host_store, host_root, &id)
+            .map_err(anyhow::Error::msg)?;
+    let task = {
+        let mut store = handles
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("数据库锁不可用"))?;
+        beaver_core::music_runtime::attach_startup(
+            &mut store,
+            &handles.files,
+            &id,
+            &path,
+            &revision,
+            mode,
+            upgrade,
+        )?
+    };
+    if handles.project_routed {
+        router.index_task(&task)?;
+    }
+    Ok(task)
+}
+
 pub(super) fn project_document_operation(
     router: &ProjectStorageRouter,
     host_store: Arc<Mutex<Store>>,

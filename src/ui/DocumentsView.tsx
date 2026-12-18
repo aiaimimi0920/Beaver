@@ -1,66 +1,43 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import type { Asset, Reference } from "../shared/types";
 import { call, type Run } from "./api";
 import { Dialog, Field } from "./components";
+import { MusicWorkbench } from "./music/MusicWorkbench";
+import { MusicAttach } from "./music/MusicAttach";
+import { TakeImport } from "./music/TakeImport";
+import { addMusicDraft, type DraftKind } from "./music/take-import";
+import { openedTakes } from "./music/take-comparison";
 import {
   beginDocumentRead,
   editSelectedDocument,
   finishDocumentRead,
   selectCachedDocument,
   type DocumentContents,
-  type DocumentEditorState,
   type DocumentReadIntent,
 } from "./document-read-intent";
 import { saveExactDocument } from "./document-save-receipt";
 import { errorMessage } from "./notification-state";
-import { z } from "zod";
-
-const savedDrafts = z.record(
-  z.string(),
-  z.object({
-    base: z.object({
-      path: z.string(),
-      text: z.string().max(512000),
-      revision: z.string().nullable(),
-    }),
-    text: z.string().max(512000),
-  }),
-);
-function loadDrafts(key: string) {
-  try {
-    return savedDrafts.parse(JSON.parse(localStorage.getItem(key) ?? "{}"));
-  } catch {
-    return {};
-  }
-}
+import { draftKey, restoreEditor } from "./document-drafts";
 
 export function DocumentsView({
   projectId,
+  initialDraft,
   run,
   addReference,
 }: {
   projectId: string;
+  initialDraft?: string;
   run: Run;
   addReference: (ref: Reference) => void;
 }) {
   const [files, setFiles] = useState<string[]>([]);
-  const storageKey = `beaver.document-drafts.v1.${projectId}`;
-  const [editor, setEditor] = useState<DocumentEditorState>(() => {
-    const entries = Object.entries(loadDrafts(storageKey));
-    return {
-      selected: "",
-      documents: Object.fromEntries(
-        entries.map(([key, value]) => [key, value.base]),
-      ),
-      drafts: Object.fromEntries(
-        entries.map(([key, value]) => [key, value.text]),
-      ),
-      read: null,
-    };
-  });
+  const storageKey = draftKey(projectId);
+  const [restored] = useState(() => restoreEditor(storageKey, initialDraft));
+  const [editor, setEditor] = useState(restored.editor);
   const { selected, documents, drafts, read } = editor;
   const [storageError, setStorageError] = useState(false);
   useEffect(() => {
+    if (restored.unreadable) return;
     try {
       localStorage.setItem(
         storageKey,
@@ -83,10 +60,35 @@ export function DocumentsView({
     } catch {
       setStorageError(true);
     }
-  }, [documents, drafts, storageKey]);
+  }, [documents, drafts, storageKey, restored.unreadable]);
   const [query, setQuery] = useState("");
   const [newPath, setNewPath] = useState("docs/world/世界观.md");
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<"score" | "document">();
+  const [example, setExample] = useState<string>();
+  const [template, setTemplate] = useState<"harbor" | "rain">("rain");
+  const [exampleError, setExampleError] = useState("");
+  const music = window.beaver.music;
+  const score = music && selected.endsWith(".bmus");
+  const replay = !!music && selected.endsWith(".btake");
+  const newScore = creating === "score";
+  const existing = files.includes(newPath) || Object.hasOwn(documents, newPath);
+  useEffect(() => {
+    if (!newScore || !music) return;
+    let active = true;
+    void music
+      .example(template)
+      .then((sample) => {
+        if (typeof sample !== "string" || !sample)
+          throw new Error("内置乐谱读取失败");
+        if (active) setExample(sample);
+      })
+      .catch((error: unknown) => {
+        if (active) setExampleError(errorMessage(error));
+      });
+    return () => {
+      active = false;
+    };
+  }, [newScore, music, template]);
   const [reload, setReload] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const doc = documents[selected];
@@ -94,7 +96,14 @@ export function DocumentsView({
   const dirty = !!doc && text !== doc.text;
   async function refresh() {
     const assets = await call<Asset[]>("assets", { id: projectId });
-    setFiles(assets.filter((a) => a.path.endsWith(".md")).map((a) => a.path));
+    setFiles(
+      assets
+        .filter(
+          (a) =>
+            a.path.endsWith(".md") || (music && /\.(bmus|btake)$/.test(a.path)),
+        )
+        .map((a) => a.path),
+    );
   }
   useEffect(() => {
     void run(refresh);
@@ -122,6 +131,12 @@ export function DocumentsView({
         setEditor((state) => finishDocumentRead(state, intent, { message }));
       }
     })();
+  }
+  function createMusicDraft(record: string, type: DraftKind = "btake") {
+    const id = crypto.randomUUID();
+    setQuery("");
+    setReload(null);
+    setEditor((state) => addMusicDraft(state, record, type, id));
   }
   function save() {
     if (
@@ -159,6 +174,11 @@ export function DocumentsView({
   }
   return (
     <div className="real-documents">
+      {restored.unreadable && (
+        <div role="alert">
+          无法读取旧草稿，已暂停草稿缓存。请保存资料后再离开。
+        </div>
+      )}
       {storageError && (
         <div role="alert">草稿缓存失败，请保存资料后再离开。</div>
       )}
@@ -170,11 +190,38 @@ export function DocumentsView({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-          <button onClick={() => setCreating(true)}>＋</button>
+          <button
+            aria-label="新建资料"
+            onClick={() => {
+              setNewPath("docs/world/世界观.md");
+              setCreating("document");
+            }}
+          >
+            ＋
+          </button>
           <button aria-label="刷新资料" onClick={() => void run(refresh)}>
             ↻
           </button>
         </header>
+        {music && (
+          <button
+            onClick={() => {
+              setExample(undefined);
+              setExampleError("");
+              setNewPath("music/" + template + ".bmus");
+              setCreating("score");
+            }}
+          >
+            ＋ 新建乐谱
+          </button>
+        )}
+        {music?.session && (
+          <TakeImport
+            session={music.session}
+            busy={busy || read?.status === "reading"}
+            create={createMusicDraft}
+          />
+        )}
         {[...new Set([...files, ...Object.keys(documents)])]
           .filter((file) => file.toLowerCase().includes(query.toLowerCase()))
           .sort()
@@ -206,7 +253,7 @@ export function DocumentsView({
           </p>
         )}
         {doc ? (
-          <>
+          <Fragment key={selected}>
             <header>
               <strong>
                 {selected}
@@ -234,7 +281,9 @@ export function DocumentsView({
                 onClick={() =>
                   addReference({
                     path: selected,
-                    note: "请先读取这份资料，依据我的目标修改或补充。",
+                    note: score
+                      ? "读取这份 .bmus 乐谱，只修改指定部分，使用 beaver_music_score 校验。"
+                      : "请先读取这份资料，依据我的目标修改或补充。",
                   })
                 }
                 disabled={
@@ -243,11 +292,50 @@ export function DocumentsView({
               >
                 交给 AI
               </button>
+              {replay && music?.session && (
+                <TakeImport
+                  session={music.session}
+                  busy={busy || read?.status === "reading"}
+                  current={text}
+                  create={createMusicDraft}
+                />
+              )}
+              {(score || replay) && (
+                <MusicAttach
+                  key={JSON.stringify([
+                    projectId,
+                    selected,
+                    doc.revision,
+                    dirty,
+                  ])}
+                  id={projectId}
+                  path={selected}
+                  revision={dirty ? null : doc.revision}
+                  busy={busy || read?.status === "reading"}
+                  setBusy={setBusy}
+                  run={run}
+                />
+              )}
             </header>
+            {(score || replay) && (
+              <MusicWorkbench
+                text={text}
+                takes={openedTakes(editor)}
+                replay={replay}
+                capture={createMusicDraft}
+                captureVariant={(take) => createMusicDraft(take, "rescore")}
+                captureReview={(take) => createMusicDraft(take, "review")}
+                baseline={doc.revision === null ? undefined : doc.text}
+                change={(next) =>
+                  setEditor((state) =>
+                    editSelectedDocument(state, selected, next),
+                  )
+                }
+              />
+            )}
             <textarea
-              key={selected}
               className="document-source"
-              aria-label="资料正文"
+              aria-label={score ? "乐谱源码" : replay ? "演奏记录" : "资料正文"}
               spellCheck={false}
               value={text}
               onChange={(e) => {
@@ -263,32 +351,87 @@ export function DocumentsView({
                 }
               }}
             />
-          </>
+          </Fragment>
         ) : !selected ? (
           <div className="muted">选择资料</div>
         ) : null}
       </section>
       <aside className="document-outline">
-        {text
-          .split("\n")
-          .filter((line) => /^#{1,6} /.test(line))
-          .map((line, i) => (
-            <div key={i}>{line.replace(/^#+ /, "")}</div>
-          ))}
+        {score ? (
+          <div>
+            4/4 拍 · 每小节 16 格<br />
+            旋律：[起始格，音级，格数]
+            <br />
+            源码从第 0 格起算，界面从第 1 格起算
+            <br />
+            展开「旋律与和弦」改音符，勾选「循环本小节」反复试听。
+            <br />
+            紧张鼓组：
+            <br />k 底鼓 · s 军鼓
+            <br />h 镲 · . 休止
+            <br />
+            点鼓格循环切换
+          </div>
+        ) : (
+          text
+            .split("\n")
+            .filter((line) => /^#{1,6} /.test(line))
+            .map((line, i) => <div key={i}>{line.replace(/^#+ /, "")}</div>)
+        )}
       </aside>
       {creating && (
-        <Dialog title="新建资料" close={() => setCreating(false)}>
+        <Dialog
+          title={newScore ? "新建乐谱" : "新建资料"}
+          close={() => setCreating(undefined)}
+        >
+          {newScore && (
+            <Field label="创作起点">
+              <select
+                value={template}
+                onChange={(e) => {
+                  const next = e.target.value === "rain" ? "rain" : "harbor";
+                  if (newPath === "music/" + template + ".bmus")
+                    setNewPath("music/" + next + ".bmus");
+                  setExample(undefined);
+                  setExampleError("");
+                  setTemplate(next);
+                }}
+              >
+                <option value="rain">雨亭 · 拨弦、钟鸣与风雨（v2）</option>
+                <option value="harbor">星港 · 经典双编曲（v1）</option>
+              </select>
+            </Field>
+          )}
           <Field label="文件路径">
             <input
               value={newPath}
               onChange={(e) => setNewPath(e.target.value)}
             />
           </Field>
+          {existing ? (
+            <p role="status">
+              路径已存在，打开不会覆盖原稿。新建请换个文件名。
+            </p>
+          ) : (
+            newScore &&
+            (exampleError ? (
+              <p role="alert">{exampleError}</p>
+            ) : (
+              <p role="status">
+                {example
+                  ? "以八小节原创乐谱为起点，保存后写入项目。"
+                  : "正在读取内置乐谱…"}
+              </p>
+            ))
+          )}
           <footer>
             <button
-              disabled={!newPath.endsWith(".md")}
+              disabled={
+                !newPath.endsWith(newScore ? ".bmus" : ".md") ||
+                (newScore && !existing && !example)
+              }
               onClick={() => {
-                if (files.includes(newPath) || documents[newPath]) {
+                if (existing) {
                   open(newPath);
                 } else {
                   setReload(null);
@@ -298,14 +441,18 @@ export function DocumentsView({
                     read: null,
                     documents: {
                       ...state.documents,
-                      [newPath]: { path: newPath, text: "", revision: null },
+                      [newPath]: {
+                        path: newPath,
+                        text: newScore ? example! : "",
+                        revision: null,
+                      },
                     },
                   }));
                 }
-                setCreating(false);
+                setCreating(undefined);
               }}
             >
-              创建
+              {existing ? "打开已有文件" : "创建"}
             </button>
           </footer>
         </Dialog>

@@ -18,7 +18,7 @@ use std::{
 
 #[path = "game_export_diagnostics.rs"]
 mod diagnostics;
-use diagnostics::check_stage;
+use diagnostics::{check_stage, require_import_support};
 
 pub struct Target {
     pub name: String,
@@ -126,6 +126,7 @@ pub fn presets(root: &Path) -> Result<Vec<String>> {
 }
 pub struct Prepared {
     workspace: tempfile::TempDir,
+    music: crate::music_runtime::Delivery,
     parent: PathBuf,
     target: Target,
     project: String,
@@ -274,6 +275,8 @@ pub fn prepare_snapshot(
         })
         .transpose()?;
     Ok(Prepared {
+        music: crate::music_runtime::Delivery::freeze(snapshot)
+            .prepare(workspace.path(), chosen.section)?,
         workspace,
         parent,
         startup_exclusion: excluded_entry(&export_config, chosen.section, &chosen.target),
@@ -366,7 +369,10 @@ pub fn execute(mut job: Prepared, godot: &Path, cancelled: &AtomicBool) -> Resul
     if cancelled.load(Ordering::SeqCst) {
         bail!("导出已取消，未写入成功清单");
     }
-    let files = export_bundle::capture(&folder)?;
+    let files = job.music.capture(job.workspace.path(), &folder)?;
+    if cancelled.load(Ordering::SeqCst) {
+        bail!("导出已取消，未写入成功清单");
+    }
     let file = files
         .iter()
         .find(|file| file.path == job.target.entry)
@@ -401,6 +407,7 @@ fn import_project_in_scope(
         let help =
             process::run_cancellable(godot, &["--help"], None, Duration::from_secs(15), cancelled)?;
         require_import_support(help.code, &help.text)?;
+        crate::music_runtime::prepare_host(root)?;
         let root = engine_path(root)?;
         process::run_cancellable(
             godot,
@@ -452,13 +459,6 @@ pub fn delivery_record(result: &std::result::Result<Value, String>) -> Value {
         }
     }
     record
-}
-
-fn require_import_support(code: i32, help: &str) -> Result<()> {
-    if code != 0 || !help.contains("--import") {
-        bail!("当前 Godot 不支持可靠的无界面导入（--import）。请在工具设置中选择支持 --import 的 Godot 4 编辑器（建议 4.4.1 或更新版本），然后重试操作；未通过验证。");
-    }
-    Ok(())
 }
 
 #[cfg(test)]

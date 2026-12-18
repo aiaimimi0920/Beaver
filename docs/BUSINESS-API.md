@@ -156,6 +156,38 @@ failures are not automatically retried. The original deadline remains in force.
 `document.read` returns the revision required for `document.save`. Use a null
 revision only when creating a new document; an outdated revision cannot overwrite
 newer content. Task/project IDs and paths retain existing core validation.
+Native music documents use `.bmus` for score rules and `.btake` for a
+self-contained, versioned control history. No PCM is accepted by either format.
+
+`task.musicComparison` is read-only. Pass exactly `{id, path}`: the task ID
+and a project-relative `.bmus` path from its changes (up to 512 UTF-8 bytes).
+The result is `{id, projectId, path, before, after}`. Each side has `revision`
+(lowercase SHA-256) and `text` (the exact UTF-8 score, no BOM, up to 32 KiB).
+Only a unique modification with two distinct snapshots in a `completed`,
+`rolledBack` or `conflict` task qualifies. The task baseline must match
+`before`; both hashes and both compilations are checked. The caller cannot
+choose blob IDs. Missing or invalid snapshots fail instead of reading the
+workspace or current project. In particular, `after` is the recorded task
+output even if it was never merged or has since been rolled back.
+
+`music.attach` requires `id`, a saved project-relative `path` and the exact non-null
+`revision` from `document.read`. This project write installs the embedded Windows
+x64 Godot extension and replaces the startup binding. The response is a
+journaled task for rollback, not a playback, export or publication receipt.
+Gameplay wiring remains explicit. No binary plugin or audio input is accepted.
+
+- `mode: "score"` (default): bind a `.bmus` for live play, follow later edits,
+  add `*.bmus` to existing Windows export includes.
+- `mode: "take"`: only with explicit consent to include this `.btake` (full
+  score and input timeline) in a game. Bind its SHA-256 for one startup replay,
+  without live control or automatic fallback. Reject a changed take at
+  startup or export until reattached. The path cannot contain commas, wildcards,
+  brackets or surrounding whitespace. Beaver adds the exact path to the
+  selected Windows preset in the export copy only. Existing user filters
+  still apply. Review `BEAVER-MUSIC-RULES.json` before distribution.
+
+Set `upgrade: true` only for an explicitly authorized replacement of an existing
+verified older plugin pair. It is not a force-overwrite option. Omit for new installs.
 
 `asset.import` requires `paths`, a list of 1..100 absolute local file paths.
 `game.importTemplates` requires an explicit archive `path`. External calls never

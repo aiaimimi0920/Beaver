@@ -1,6 +1,10 @@
 import type { Project, Task, Settings, Feature } from "../shared/types";
 import type { WindowCommand, WindowState } from "../shared/window";
 import type { NAccountAction, NAccountStatus } from "./naccount-types";
+import type { Render, RenderEvent } from "./music/audition";
+import type { StreamBridge } from "./music/live-session";
+import type { RainBridge } from "./music/after-rain";
+import type { BattleBridge } from "./music/battle";
 declare global {
   interface Window {
     beaver: {
@@ -8,6 +12,17 @@ declare global {
       onWindowState(listener: (state: WindowState) => void): () => void;
       call(method: string, input?: unknown): Promise<unknown>;
       account?(action: NAccountAction): Promise<NAccountStatus>;
+      music?: {
+        example(example: "harbor" | "rain"): Promise<string>;
+        edit(source: string, edits: unknown[]): Promise<unknown>;
+        render: Render;
+        event: RenderEvent;
+        session: StreamBridge;
+        afterRain?: RainBridge;
+        battle?: BattleBridge;
+        rescore(take: string, source: string): Promise<unknown>;
+        check(source: string, replay?: boolean): Promise<unknown>;
+      };
       subscribe(listener: () => void): () => void;
       onPlanningChange?(
         projectId: string,

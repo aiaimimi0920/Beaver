@@ -39,6 +39,7 @@ struct Input {
 
 pub struct Media {
     root: PathBuf,
+    score_write: tokio::sync::Mutex<()>,
     providers: BTreeMap<String, Option<Provider>>,
     client: Client,
     downloads: Client,
@@ -81,6 +82,7 @@ impl Media {
             .context("Unable to initialize media download client")?;
         Ok(Self {
             root,
+            score_write: tokio::sync::Mutex::new(()),
             providers,
             client,
             downloads,
@@ -88,6 +90,20 @@ impl Media {
     }
 
     pub async fn call(&self, name: &str, raw: Value) -> Result<String> {
+        if name == crate::music_score::guide::NAME {
+            return crate::music_score::guide::call(raw);
+        }
+        if name == crate::music_quality::NAME {
+            return crate::music_quality::call(&self.root, raw).await;
+        }
+        if name == crate::music_runtime::NAME {
+            let _guard = self.score_write.lock().await;
+            return crate::music_runtime::call(&self.root, raw);
+        }
+        if name == crate::music_score::NAME {
+            let _guard = self.score_write.lock().await;
+            return crate::music_score::call(&self.root, raw);
+        }
         if name == crate::code_structure::tool::NAME {
             return crate::code_structure::tool::call(self.root.clone(), raw).await;
         }
@@ -128,6 +144,12 @@ impl Media {
                 .filter(|s| !s.is_empty())
                 .context("Output path required")?;
             let path = safe_path(&self.root, relative)?;
+            ensure!(
+                !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("bmus") || ext.eq_ignore_ascii_case("btake")),
+                "Use beaver_music_score for .bmus; media files cannot be saved as scores or .btake records"
+            );
             if path.try_exists()? {
                 bail!("Output already exists; choose a new asset path");
             }

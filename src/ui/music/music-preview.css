@@ -1,0 +1,117 @@
+@import "./melody-grid.css";
+@import "./after-rain.css";
+@import "./battle.css";
+
+.music-preview {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+.music-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.music-line [aria-pressed="true"] {
+  color: var(--yellow);
+  border-color: var(--yellow);
+}
+.task-music-compare select {
+  min-width: 0;
+  max-width: 100%;
+}
+.music-preview [role="status"] {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.music-preview [role="alert"] {
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+.music-quality {
+  display: grid;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.music-quality summary {
+  cursor: pointer;
+  padding: 3px 0;
+}
+.music-studio summary {
+  cursor: pointer;
+  color: var(--blue);
+  padding: 5px 0;
+}
+.music-parameters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 5px 14px;
+  padding: 8px 0;
+}
+.music-parameters output {
+  float: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.drum-choice .music-parameters {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 208px), 1fr));
+}
+.drum-choice [data-conflict] {
+  color: var(--yellow);
+}
+.drum-choice input {
+  accent-color: var(--blue);
+  vertical-align: middle;
+  margin-right: 5px;
+}
+.music-parameters input[type="range"] {
+  display: block;
+  width: 100%;
+  margin: 3px 0;
+  padding: 0;
+  accent-color: var(--blue);
+}
+.music-quality details > div {
+  margin-left: 1em;
+  color: var(--muted);
+}
+.music-quality ul {
+  color: var(--yellow);
+  max-height: 120px;
+  overflow: auto;
+  margin: 0;
+}
+.music-steps {
+  flex: 1 1 460px;
+  display: grid;
+  gap: 3px;
+  grid-template-columns: repeat(16, minmax(0, 1fr));
+}
+.music-steps button {
+  padding: 5px 0;
+}
+.music-steps button:nth-child(4n + 1) {
+  border-left: 2px solid var(--blue);
+}
+.music-steps [data-hit="."] {
+  color: var(--muted);
+  background: var(--surface);
+}
+.music-steps [data-changed] {
+  box-shadow: inset 0 0 0 2px var(--yellow);
+  color: var(--yellow);
+  opacity: 1;
+}
+.resource-preview > .music-preview {
+  overflow: auto;
+  max-height: 100%;
+}
+.real-documents > section:has(.music-preview) {
+  overflow: auto;
+}
+.real-documents > section:has(.music-preview) .document-source {
+  min-height: 180px;
+}

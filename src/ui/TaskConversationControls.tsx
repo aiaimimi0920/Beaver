@@ -8,6 +8,8 @@ import {
 import type { Task } from "../shared/types";
 import { call, type Run } from "./api";
 import { Dialog } from "./components";
+import { TaskScoreComparison } from "./music/TaskScoreComparison";
+import { comparisons } from "./music/task-comparison";
 import { SupplementWithdrawal } from "./SupplementWithdrawal";
 import {
   matchesTaskRollback,
@@ -118,6 +120,7 @@ export function TaskConversationTabs({
 
 export function TaskConversationFiles({
   task,
+  paneVisible = true,
   keep,
   setKeep,
   currentFilePage,
@@ -125,7 +128,8 @@ export function TaskConversationFiles({
   setFilePage,
   setRollback,
 }: {
-  task: Task;
+  task: Pick<Task, "id" | "projectId" | "status" | "changes" | "conflicts">;
+  paneVisible?: boolean;
   keep: string[];
   setKeep: Dispatch<SetStateAction<string[]>>;
   currentFilePage: number;
@@ -135,35 +139,47 @@ export function TaskConversationFiles({
 }) {
   const currentPaths = new Set(task.changes.map((change) => change.path));
   const missingKeep = keep.filter((path) => !currentPaths.has(path));
+  const page = task.changes.slice(
+    currentFilePage * 5,
+    (currentFilePage + 1) * 5,
+  );
+  const scores =
+    paneVisible && typeof window !== "undefined" && window.beaver?.music
+      ? comparisons(task, page)
+      : [];
   return (
     <div className="conversation-files">
-      {task.changes
-        .slice(currentFilePage * 5, (currentFilePage + 1) * 5)
-        .map((change) => (
-          <label key={change.path} title={change.path}>
-            <input
-              type="checkbox"
-              checked={keep.includes(change.path)}
-              onChange={(e) =>
-                setKeep((old) =>
-                  e.target.checked
-                    ? [...old, change.path]
-                    : old.filter((p) => p !== change.path),
-                )
-              }
-            />
-            <span>{change.path}</span>
-            <small>
-              {task.conflicts.includes(change.path)
-                ? "冲突"
-                : !change.before
-                  ? "新增"
-                  : !change.after
-                    ? "删除"
-                    : "修改"}
-            </small>
-          </label>
-        ))}
+      {page.map((change) => (
+        <label key={change.path} title={change.path}>
+          <input
+            type="checkbox"
+            checked={keep.includes(change.path)}
+            onChange={(e) =>
+              setKeep((old) =>
+                e.target.checked
+                  ? [...old, change.path]
+                  : old.filter((p) => p !== change.path),
+              )
+            }
+          />
+          <span>{change.path}</span>
+          <small>
+            {task.conflicts.includes(change.path)
+              ? "冲突"
+              : !change.before
+                ? "新增"
+                : !change.after
+                  ? "删除"
+                  : "修改"}
+          </small>
+        </label>
+      ))}
+      {scores.length > 0 && (
+        <TaskScoreComparison
+          key={JSON.stringify([task.status, scores])}
+          items={scores}
+        />
+      )}
       {missingKeep.length > 0 && (
         <p role="status">
           有 {missingKeep.length}{" "}

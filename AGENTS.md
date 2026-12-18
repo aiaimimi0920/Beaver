@@ -12,6 +12,12 @@ Run `npm run check:effective-lines` with the relevant tests and formatter before
 delivery. Do not update the baseline to accept a changed oversized file. Give
 concurrent editors disjoint file ownership; keep integration under one owner.
 
+## Music engine
+
+涉及 Beaver 自研音乐引擎、程序化音效或其宿主接入时，先读并遵守
+[音乐引擎设计决策](docs/MUSIC-ENGINE.md)。只保存声音生成规则，零录音采样；
+不得把现有 `generate_music` 或预渲染音频作为实现或回退路径。
+
 ## Vertical-slice-first development
 
 Prioritize a complete, usable capability over isolated helpers or small safety

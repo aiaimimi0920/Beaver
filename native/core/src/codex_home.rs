@@ -218,7 +218,8 @@ pub fn prepare(
             ""
         };
     let agents = format!(
-        "{agents}\n{asset_instructions}\n{}",
+        "{agents}\n{asset_instructions}\n{}\n{}",
+        crate::music_score::INSTRUCTIONS,
         crate::code_structure::INSTRUCTIONS
     );
     let skills = safe_path(&home, "skills")?;

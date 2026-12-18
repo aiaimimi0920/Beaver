@@ -149,6 +149,7 @@ fn finish_task(
                 task["error"] = json!("审查任务修改了文件，未合入原项目。");
             } else {
                 if task["capability"] != "review" {
+                    crate::music_score::check_changes(files, &changes)?;
                     let baseline: Snapshot =
                         serde_json::from_value(task["baseline"].clone()).context("任务基线无效")?;
                     let report = crate::code_structure::check_changes(files, &baseline, &changes)?;

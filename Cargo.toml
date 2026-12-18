@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["native/core", "native/desktop", "native/headless"]
+members = ["native/core", "native/desktop", "native/headless", "native/music", "native/music-godot"]
 
 [profile.release]
 lto = true

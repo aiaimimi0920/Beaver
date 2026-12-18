@@ -11,6 +11,18 @@ const ordinary = { text: "添加小游戏" };
 const review: TaskCreationPreset = { text: "只审查，不改文件", readOnly: true };
 const presets = [visual, ordinary, review];
 
+test("native score composition never inherits a Blender or read-only task", () => {
+  const music = { text: "创作程序化配乐", nativeMusic: true } as const;
+  for (const mode of ["review", "asset", "code"] as const) {
+    const next = applyTaskCreationPreset(mode, "", music, presets);
+    assert.deepEqual(next, { mode: "code", prompt: music.text });
+    assert.deepEqual(taskExecutionForMode(next.mode, false), {
+      capability: "code",
+      decompose: false,
+    });
+  }
+});
+
 test("explicit read-only preset overrides asset mode and does not send asset or split flags as active", () => {
   const next = applyTaskCreationPreset("asset", visual.text, review, presets);
   assert.deepEqual(next, { mode: "review", prompt: review.text });

@@ -1,0 +1,76 @@
+Beaver Music | Engineering source notes | 2026-12-12
+
+This is a technical inventory, not a copyright assignment, a grant of rights
+to game content, a patent search, or an opinion on commercial clearance.
+The host engine, project content, and third-party libraries are separate.
+
+Scores and instruments
+----------------------
+The two examples below were authored as symbolic rules for this repository.
+They are not transcriptions, sampled instruments, or analyses of recordings.
+The catalog identifies exact reference files by SHA-256, not by project path.
+Catalog entries are NOT an indication that the corresponding score is shipped.
+See BEAVER-MUSIC-RULES.json for comparisons against the actual packed rules.
+
+19f74240209228576f3ee552ebca7be7835581560d0c3f8617824dd6d17e60cf  resources/music/harbor.bmus
+Harbor (星港), v1: glass lead, scale degrees, chord roots and drum steps.
+54dfda8d4a4c0f33f920d7106b65faae25d9a05e8bf342e76838be614682c579  resources/music/rain.bmus
+Rain (雨亭), v2: silk, jade and mist are string, bell and FM parameters.
+The weather, early reflections, step, combo and arrival effects are rules.
+The MCP guide adds example bindings and faders to Rain, not a new composition.
+The native Nightbar template also adapts Rain: scripts/lib/nightbar-music.ts
+adds gameplay bindings and mix levels at build time. Its editable score is
+not a third composition; compare its melody and instruments with Rain.
+Scores produced in tasks, edits, takes and gameplay inputs require review
+by their publisher, including the terms of any text model used for authoring.
+
+Implementation and references
+-----------------------------
+Beaver implements its score compiler, harmony, pulse distribution, frame
+clock, event scheduling, grouping, ducking and replay in native/music/src.
+Equal temperament, sinusoids, exponentials, FM, modal vibration, damping,
+equal-power panning and delayed reflections are general techniques, not
+exclusive inventions. The model coefficients and patches are design choices,
+not measured instrument responses. No recording, sound bank, impulse file
+or pre-rendered stem supplies these sounds. The Godot adapter and player
+bridge the core to the host; they are not the godot-rust libraries.
+
+arrangement.rs: The built-in pad, bass and plucked patterns and drum-step
+routing are authored in Beaver. Optional state-specific levels scale these
+notes at compile time. A muted part contributes no notes or recorded audio.
+
+impact.rs: A single contact excites six damped modes plus a brief burst of
+counter noise. Wood, ceramic and metal ratios, losses and contact controls
+are original design parameters for stylized game effects, not measurements,
+impulse recordings, material databases or claims of physical calibration.
+cues.rs: Live strike inputs scale excitation linearly and offset equal-power
+pan per contact. They reuse the compiled modes without recorded variations.
+
+bowed.rs: Beaver's sustained bowed-string approximation uses a finite-slip
+harmonic series, three invented body resonances, integrated pitch modulation,
+and interpolated counter noise from synth.rs for pressure and bow friction.
+The harmonic weights are calculated from pitch and design parameters, not
+recovered from audio. The delay paths use the same analytic response.
+
+synth.rs: noise() offsets its input, applies the lowbias32 integer mixer,
+and converts the result to signed amplitude. Reference: Chris Wellons,
+Hash Function Prospector, lowbias32 (Unlicense, public domain dedication).
+https://github.com/skeeto/hash-prospector/blob/ddb158c3ca12e00baf0fb25b719bf29f236a3c1d/README.md
+https://github.com/skeeto/hash-prospector/blob/ddb158c3ca12e00baf0fb25b719bf29f236a3c1d/UNLICENSE
+performance.rs: pick() uses part of this mixing sequence, not the full
+function. The bar multiplier 0x85ebca6b also appears in Austin Appleby's
+MurmurHash3 fmix32 (public domain dedication in the source header).
+https://github.com/aappleby/smhasher/blob/07bb4de10a63e8cc2e1724865454eba635742383/src/MurmurHash3.cpp
+
+meter.rs: the offline quality estimate implements the 48 kHz coefficients
+and gating in ITU-R BS.1770-5, Annex 1, Tables 1 and 2. This is a normative
+reference, not bundled ITU software, a copy of the standard or certification.
+https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1770-5-202311-I!!PDF-E.pdf
+PDF SHA-256: eefb926f72f72a96b96f251067bfee0650a0f29a26f60661d354162038b041ad
+
+The Windows x64 game plugin statically links the release Microsoft C runtime
+from the build toolchain. This includes math routines, not music or samples.
+The host remains separate. Apply the relevant Microsoft toolchain and SDK
+distribution terms, and rebuild the plugin for runtime servicing updates.
+https://learn.microsoft.com/en-us/cpp/c-runtime-library/crt-library-features
+https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files

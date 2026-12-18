@@ -19,7 +19,7 @@ mod data_dispatch_state;
 #[path = "data_dispatch_tasks.rs"]
 mod data_dispatch_tasks;
 use data_dispatch_projects::{
-    project_document_operation, resolve_project_asset, reveal_project_asset,
+    music_attach_operation, project_document_operation, resolve_project_asset, reveal_project_asset,
 };
 use data_dispatch_state::state_operation;
 use data_dispatch_tasks::{
@@ -168,7 +168,7 @@ pub(crate) fn call(
     }
     if matches!(
         method.as_str(),
-        "task.resources" | "task.resourceText" | "task.resourceBytes"
+        "task.resources" | "task.resourceText" | "task.resourceBytes" | "task.musicComparison"
     ) {
         return task_resource_operation(
             backend.project_storage.as_ref(),
@@ -212,6 +212,15 @@ pub(crate) fn call(
             backend.store.clone(),
             &backend.root,
             &method,
+            input,
+        )
+        .map_err(|error| error.to_string());
+    }
+    if method == "music.attach" {
+        return music_attach_operation(
+            &backend.project_storage,
+            backend.store.clone(),
+            &backend.root,
             input,
         )
         .map_err(|error| error.to_string());

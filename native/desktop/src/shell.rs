@@ -22,7 +22,12 @@ use tauri::{
 fn beaver_window(window: tauri::WebviewWindow, command: String) -> Result<Value, String> {
     let action = match command.as_str() {
         "state" => Ok(()),
-        "minimize" => window.minimize(),
+        "minimize" => {
+            if window.label() == "main" {
+                crate::battle::stop();
+            }
+            window.minimize()
+        }
         "startDragging" => window.start_dragging(),
         "toggleMaximize" => window.is_maximized().and_then(|maximized| {
             if maximized {
@@ -31,7 +36,10 @@ fn beaver_window(window: tauri::WebviewWindow, command: String) -> Result<Value,
                 window.maximize()
             }
         }),
-        "close" if window.label() == "main" => window.hide(),
+        "close" if window.label() == "main" => {
+            crate::battle::stop();
+            window.hide()
+        }
         "close" => {
             window.close().map_err(|e| e.to_string())?;
             return Ok(Value::Null);
@@ -139,6 +147,7 @@ pub(crate) fn run() {
                         show_main(app);
                     }
                     "exit" => {
+                        crate::battle::stop();
                         let backend = app.state::<Arc<Backend>>().inner().clone();
                         if !backend.closing.swap(true, Ordering::SeqCst) {
                             let app = app.clone();
@@ -212,18 +221,34 @@ pub(crate) fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             crate::beaver_call,
+            crate::after_rain::beaver_after_rain,
+            crate::battle::beaver_battle,
+            crate::music_preview::beaver_music_example,
+            crate::music_preview::beaver_music_check,
+            crate::music_preview::beaver_music_edit,
+            crate::music_preview::beaver_music_rescore,
+            crate::music_preview::beaver_music_render,
+            crate::music_preview::beaver_music_event,
+            crate::music_session::beaver_music_session,
             beaver_window,
             crate::naccount::beaver_account
         ])
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                 api.prevent_close();
+                crate::battle::stop();
                 let _ = window.hide();
             }
             tauri::WindowEvent::Destroyed => {
+                if window.label() == "main" {
+                    crate::battle::stop();
+                }
                 crate::asset_task_windows::release(window.app_handle(), window.label());
             }
             tauri::WindowEvent::Resized(_) => {
+                if window.label() == "main" && window.is_minimized().unwrap_or(false) {
+                    crate::battle::stop();
+                }
                 let _ = window.emit(
                     "beaver:window-state",
                     json!({"maximized":window.is_maximized().unwrap_or(false)}),

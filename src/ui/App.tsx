@@ -23,6 +23,8 @@ import type { OverviewDraft } from "../shared/project-overview";
 import { ProjectOverviewView } from "./ProjectOverviewView";
 import { StudioPreview } from "./StudioPreview";
 import { DocumentsView } from "./DocumentsView";
+import { TaskScoreNavigation } from "./music/TaskScoreComparison";
+import { MusicRoom } from "./music/MusicRoom";
 import { TaskBoard } from "./TaskBoard";
 import { ExportGameDialog } from "./ExportGameDialog";
 import { ValidationView } from "./validation/ValidationView";
@@ -57,6 +59,14 @@ export function App() {
   }>();
   const [exporting, setExporting] = useState<{ releaseId?: string }>();
   const [taskFocus, setTaskFocus] = useState("");
+  const [draftFocus, setDraftFocus] = useState<{
+    projectId: string;
+    path: string;
+  }>();
+  useEffect(() => {
+    // DocumentsView consumes the selection only on mount.
+    setDraftFocus(undefined);
+  }, [page, projectId]);
   const [validationFocus, setValidationFocus] = useState<{
     taskId?: string;
     runId?: string;
@@ -229,6 +239,11 @@ export function App() {
               run={run}
               environment={page === "environment"}
             />
+          ) : page === "music" && window.beaver.music?.afterRain ? (
+            <MusicRoom
+              rain={window.beaver.music.afterRain}
+              battle={window.beaver.music.battle}
+            />
           ) : !project && page === "create" ? (
             <TaskBoard
               tasks={[]}
@@ -256,6 +271,11 @@ export function App() {
             <DocumentsView
               key={projectId}
               projectId={projectId}
+              initialDraft={
+                draftFocus?.projectId === projectId
+                  ? draftFocus.path
+                  : undefined
+              }
               run={run}
               addReference={(ref) => {
                 setRefs([ref]);
@@ -319,16 +339,26 @@ export function App() {
               exportGame={(releaseId) => setExporting({ releaseId })}
             />
           ) : page === "tasks" || page === "create" ? (
-            <TasksView
-              key={`${projectId}:${taskFocus}`}
-              projectId={projectId}
-              initialTaskId={taskFocus}
-              openValidation={(taskId) => openValidation({ taskId })}
-              tasks={tasks}
-              refs={refs}
-              clearRefs={() => setRefs([])}
-              run={run}
-            />
+            <TaskScoreNavigation.Provider
+              value={{
+                projectId,
+                open: (path) => {
+                  setDraftFocus({ projectId, path });
+                  setPage("docs");
+                },
+              }}
+            >
+              <TasksView
+                key={`${projectId}:${taskFocus}`}
+                projectId={projectId}
+                initialTaskId={taskFocus}
+                openValidation={(taskId) => openValidation({ taskId })}
+                tasks={tasks}
+                refs={refs}
+                clearRefs={() => setRefs([])}
+                run={run}
+              />
+            </TaskScoreNavigation.Provider>
           ) : (
             <FeaturesView
               key={project.id}

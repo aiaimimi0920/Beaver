@@ -1,0 +1,47 @@
+{
+  "format": "beaver.music/2",
+  "bpm": 108,
+  "tonic": 50,
+  "scale": "minor",
+  "lead": "silk",
+  "studio": {
+    "seed": 2147,
+    "instruments": [
+      { "id": "silk", "model": "string", "attack": 4, "release": 70, "decay": 520, "position": 24, "material": 26, "brightness": 85, "gain": 92, "pan": -12 },
+      { "id": "jade", "model": "bell", "attack": 2, "release": 115, "decay": 290, "position": 18, "material": 82, "brightness": 95, "gain": 78, "pan": 6 },
+      { "id": "mist", "model": "fm", "attack": 42, "release": 90, "decay": 960, "position": 72, "material": 50, "brightness": 63, "gain": 108, "pan": 12 }
+    ],
+    "pickup": { "instrument": "jade", "octave": 2, "tones": [1, 0, 2], "spacing": 48 },
+    "room": { "size": 8, "damping": 62, "mix": 48 },
+    "wind": 16,
+    "rain": 22
+  },
+  "performance": {
+    "intensity": 62,
+    "sections": [
+      { "name": "porch", "bars": 2 },
+      { "name": "courtyard", "bars": 2 },
+      { "name": "clouds", "bars": 4 }
+    ],
+    "tracks": [
+      { "voice": "mist", "section": "all", "layer": "both", "variation": "fixed", "pulses": 2, "rotation": 1, "length": 6, "degrees": [0, 2], "register": 0, "level": 26 },
+      { "voice": "jade", "section": "courtyard", "layer": "explore", "variation": "seeded", "pulses": 3, "rotation": 3, "length": 2, "degrees": [0, 1, 2, 1], "register": 1, "level": 22 },
+      { "voice": "silk", "section": "all", "layer": "tension", "variation": "stream", "pulses": 5, "rotation": 0, "length": 2, "degrees": [0, 1, 2], "register": 1, "level": 33 }
+    ],
+    "cues": [
+      { "event": "step", "voice": "silk", "grid": "now", "degrees": [0, 2, 0], "register": 0, "gap": 8, "level": 52 },
+      { "event": "combo", "voice": "jade", "grid": "beat", "degrees": [0, 1, 2], "register": 2, "gap": 64, "level": 80 },
+      { "event": "arrival", "voice": "mist", "grid": "bar", "degrees": [2, 0, 1], "register": 1, "gap": 27, "level": 90 }
+    ]
+  },
+  "bars": [
+    { "root": 0, "melody": [[0, 7, 5], [6, 4, 2], [9, 2, 4], [14, 3, 2]], "drums": "k.h.s.h...h.s..h" },
+    { "root": 5, "melody": [[0, 4, 6], [7, 7, 1], [8, 9, 5], [14, 8, 2]], "drums": "k...s.h.k.h.s.hh" },
+    { "root": 2, "melody": [[0, 7, 4], [4, 6, 2], [8, 4, 6]], "drums": "k.h.s..h..k.s.h." },
+    { "root": 6, "melody": [[2, 3, 4], [6, 1, 2], [8, 3, 7]], "drums": "k...s.h.k..hs.h." },
+    { "root": 3, "melody": [[0, 7, 5], [6, 4, 2], [9, 3, 4], [14, 5, 2]], "drums": "k.h.s.h.k.h.s..h" },
+    { "root": 5, "melody": [[0, 9, 6], [7, 10, 1], [8, 12, 4], [12, 10, 3]], "drums": "k...s.h.k.h.s.hh" },
+    { "root": 6, "melody": [[0, 8, 6], [6, 6, 2], [9, 4, 3], [12, 3, 4]], "drums": "k.h.s..h..k.s.h." },
+    { "root": 0, "melody": [[0, 2, 6], [6, 1, 2], [8, 0, 7]], "drums": "k...s.h.k..hs..." }
+  ]
+}

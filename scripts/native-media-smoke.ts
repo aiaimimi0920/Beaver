@@ -204,6 +204,10 @@ async function main() {
     };
     assert.deepEqual(list.tools.map((tool) => tool.name).sort(), [
       "beaver_check_code_structure",
+      "beaver_music_check",
+      "beaver_music_guide",
+      "beaver_music_install",
+      "beaver_music_score",
       "beaver_workflow_list",
       "beaver_workflow_run",
       "generate_image",

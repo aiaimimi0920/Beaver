@@ -17,15 +17,15 @@ pub fn project_path(store: &Store, id: &str) -> Result<PathBuf> {
         project["path"].as_str().context("项目路径无效")?,
     ))
 }
-fn document_path(relative: &str) -> Result<()> {
-    if !relative.ends_with(".md")
+pub(crate) fn document_path(relative: &str) -> Result<()> {
+    if !(relative.ends_with(".md") || relative.ends_with(".bmus") || relative.ends_with(".btake"))
         || relative.split('/').any(|part| {
             part.starts_with('.')
                 || ["node_modules", "target", "release", "exports"]
                     .contains(&part.to_lowercase().as_str())
         })
     {
-        bail!("资料仅支持项目内的 Markdown 文件");
+        bail!("资料仅支持项目内的 Markdown、.bmus 乐谱和 .btake 演奏记录");
     }
     Ok(())
 }
@@ -45,9 +45,16 @@ pub fn read_document(root: &Path, relative: &str) -> Result<Value> {
     use sha2::{Digest, Sha256};
     document_path(relative)?;
     let bytes = read_limited(&safe_path(root, relative)?)?;
-    let text = std::str::from_utf8(&bytes)?
-        .strip_prefix('\u{feff}')
-        .unwrap_or(std::str::from_utf8(&bytes)?);
+    let text = if relative.ends_with(".bmus") {
+        crate::music_score::source(&bytes)?
+    } else if relative.ends_with(".btake") {
+        let text = std::str::from_utf8(&bytes)?;
+        beaver_music::Session::replay(text)?;
+        text
+    } else {
+        let text = std::str::from_utf8(&bytes)?;
+        text.strip_prefix('\u{feff}').unwrap_or(text)
+    };
     Ok(json!({"path":relative,"text":text,"revision":format!("{:x}",Sha256::digest(&bytes))}))
 }
 pub fn text(root: &Path, relative: &str) -> Result<String> {
@@ -67,9 +74,8 @@ pub fn assets(root: &Path) -> Result<Vec<Value>> {
             "wav" | "ogg" | "mp3" | "flac" | "m4a" => "audio",
             "glb" | "gltf" | "obj" | "blend" => "model",
             "tscn" | "scn" => "scene",
-            "gd" | "json" | "txt" | "md" | "csv" | "po" | "pot" | "cfg" | "godot" | "tres" => {
-                "text"
-            }
+            "gd" | "json" | "txt" | "md" | "bmus" | "btake" | "csv" | "po" | "pot" | "cfg"
+            | "godot" | "tres" => "text",
             _ => "other",
         };
         let modified: chrono::DateTime<chrono::Utc> = stat.modified()?.into();
@@ -88,9 +94,41 @@ pub fn save_document(
     revision: Option<&str>,
 ) -> Result<Value> {
     document_path(relative)?;
+    if relative.ends_with(".bmus") {
+        beaver_music::Song::compile(text)?;
+    } else if relative.ends_with(".btake") {
+        beaver_music::Session::replay(text)?;
+    }
     if text.len() > 512000 {
         bail!("资料超过 500 KB");
     }
+    edit_project(
+        store,
+        files,
+        project_id,
+        relative,
+        revision,
+        "编辑资料",
+        |workspace| {
+            let file = safe_path(workspace, relative)?;
+            fs::create_dir_all(file.parent().context("没有父目录")?)?;
+            fs::write(file, text.strip_prefix('\u{feff}').unwrap_or(text))?;
+            Ok(())
+        },
+    )
+}
+
+/// Stage user changes against the exact document revision, using the same
+/// rollback journal for a single source edit or a multi-file music install.
+pub(crate) fn edit_project(
+    store: &mut Store,
+    files: &Files,
+    project_id: &str,
+    relative: &str,
+    revision: Option<&str>,
+    action: &str,
+    edit: impl FnOnce(&Path) -> Result<()>,
+) -> Result<Value> {
     if Journal::new(store, files).blocked(project_id)? {
         bail!("项目有尚未恢复的文件操作，禁止继续写入");
     }
@@ -103,12 +141,10 @@ pub fn save_document(
     let id = uuid::Uuid::new_v4().to_string();
     let workspace = files.workspace(&id)?;
     files.restore_copy(&baseline, &workspace)?;
-    let file = safe_path(&workspace, relative)?;
-    fs::create_dir_all(file.parent().context("没有父目录")?)?;
-    fs::write(file, text.strip_prefix('\u{feff}').unwrap_or(text))?;
+    edit(&workspace)?;
     let changes = Files::changes(&baseline, &files.capture(&workspace)?);
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let mut task = json!({"id":id,"projectId":project_id,"title":format!("编辑资料 · {relative}"),"prompt":"人工编辑资料","stopConditions":"","status":"interrupted","createdAt":now,"updatedAt":now,"workspace":files.workspace_location(&id)?,"baseline":baseline,"references":[],"conflicts":[],"maxMinutes":0,"capability":"code","changes":changes,"report":"人工修改等待合入。"});
+    let mut task = json!({"id":id,"projectId":project_id,"title":format!("{action} · {relative}"),"prompt":format!("人工{action}"),"stopConditions":"","status":"interrupted","createdAt":now,"updatedAt":now,"workspace":files.workspace_location(&id)?,"baseline":baseline,"references":[],"conflicts":[],"maxMinutes":0,"capability":"code","changes":changes,"report":"人工修改等待合入。"});
     store.put("task", &id, &task)?;
     task["status"] = json!("completed");
     task["report"] = json!("人工修改已保存。");

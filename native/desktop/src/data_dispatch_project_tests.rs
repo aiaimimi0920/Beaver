@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn music_attach_checks_revision_and_indexes_the_local_task() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (root, host, router, runtime) = open_project(&temp, "project-a")?;
+    fs::write(
+        root.join("project.godot"),
+        "config_version=5\n[application]\n",
+    )?;
+    let path = "theme.bmus";
+    fs::write(
+        root.join(path),
+        include_str!("../../../resources/music/harbor.bmus"),
+    )?;
+    let doc = beaver_core::documents::read_document(&root, path)?;
+    let attach = |revision: Value| {
+        music_attach_operation(
+            &router,
+            host.clone(),
+            &host_root(temp.path()),
+            Some(json!({"id":"project-a","path":path,"revision":revision})),
+        )
+    };
+    assert!(attach(Value::Null).is_err());
+    assert!(attach(json!("0".repeat(64))).is_err());
+    assert!(!root.join("addons").exists());
+    let result = attach(doc["revision"].clone());
+    if include_bytes!("../../../output/music-addon/embedded.bin").is_empty() {
+        assert!(result.unwrap_err().to_string().contains("未内嵌"));
+        return Ok(());
+    }
+    let task = result?;
+    let id = task["id"].as_str().unwrap();
+    assert_eq!(task["status"], "completed");
+    assert_eq!(router.runtime_for_task(id)?.project_id(), "project-a");
+    assert!(host.lock().unwrap().get::<Value>("task", id)?.is_none());
+    assert!(runtime
+        .store()
+        .lock()
+        .unwrap()
+        .get::<Value>("task", id)?
+        .is_some());
+    assert!(root.join("addons/beaver_music/startup.tscn").is_file());
+    Ok(())
+}
+
+#[test]
 fn project_document_reads_use_open_runtime_root() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let (root, host, router, _runtime) = open_project(&temp, "project-a")?;

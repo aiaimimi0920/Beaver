@@ -12,6 +12,7 @@ import { TaskResourceDownload } from "./TaskResourceDownload";
 import { PagedEditor } from "./PagedEditor";
 import { TaskResourceModel } from "./TaskResourceModel";
 import { TaskResourceAudio } from "./TaskResourceAudio";
+import { MusicPreview } from "./music/MusicPreview";
 import { listedObjMtl } from "./model-preview-obj";
 import { saveExactDocument } from "./document-save-receipt";
 import {
@@ -164,7 +165,9 @@ function ScopedTaskResources({
     ? taskResourceVideoPath({ ...scope, revision }, catalog, paneVisible)
     : undefined;
   const audio = /\.(wav|ogg|mp3|flac|m4a)$/i.test(selected);
+  const score = !!window.beaver.music && selected.endsWith(".bmus");
   const readable =
+    score ||
     /\.(md|txt|log|json|gd|tscn|tres|cfg|godot|csv|po|pot)$/i.test(selected);
   const url = assetUrl(`task-${task.id}`, selected, String(revision));
   const textKey =
@@ -356,6 +359,10 @@ function ScopedTaskResources({
           <p role="status">
             {currentCatalog ? "等待读取当前文件…" : "等待当前文件清单…"}
           </p>
+        ) : score && currentText && "content" in currentText ? (
+          paneVisible && (
+            <MusicPreview key={textKey} text={currentText.content} />
+          )
         ) : (
           <PagedText
             key={selected}

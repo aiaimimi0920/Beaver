@@ -187,6 +187,7 @@ fn project_id_for_method(method: &str, input: &Value) -> Option<String> {
                 | "asset.reveal"
                 | "document.read"
                 | "document.save"
+                | "music.attach"
                 | "game.play"
                 | "game.presets"
                 | "game.export"

@@ -16,6 +16,7 @@ export type Page =
   | "environment"
   | "create"
   | "docs"
+  | "music"
   | "objects"
   | "manufacture"
   | "validation";
@@ -23,6 +24,7 @@ const titles = {
   overview: "游戏",
   create: "创作",
   docs: "资料",
+  music: "音乐",
   objects: "对象",
   manufacture: "制造",
   tasks: "任务",
@@ -180,6 +182,7 @@ export function DesktopShell({
               "overview",
             ] as const
           ).map(navigationItem)}
+          {window.beaver.music?.afterRain && navigationItem("music")}
         </nav>
         <nav className="rail-footer" aria-label="应用">
           <button
@@ -309,6 +312,7 @@ export function DesktopShell({
           "overview",
           "create",
           "docs",
+          "music",
           "objects",
           "manufacture",
           "validation",

@@ -1,0 +1,118 @@
+.music-room {
+  width: min(100%, 860px);
+  margin: 0 auto;
+}
+.room-tabs {
+  margin-bottom: 16px;
+}
+.north-wind,
+.north-panel {
+  display: grid;
+  gap: 16px;
+}
+.north-wind p {
+  margin: 0;
+  line-height: 1.6;
+}
+.north-cover,
+.north-panel {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 28px;
+  background: var(--panel);
+}
+.north-cover {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: linear-gradient(110deg, #161316, #492620);
+  color: #fff1de;
+}
+.north-cover svg {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 74%;
+  height: 100%;
+  z-index: -2;
+}
+.north-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    #181417 10%,
+    #1d1517ef 36%,
+    transparent 75%
+  );
+  z-index: -1;
+}
+.north-cover span {
+  letter-spacing: 0.13em;
+  color: #ffb58a;
+}
+.north-cover h1 {
+  font-family: "STZhongsong", "SimSun", serif;
+  font-size: 44px;
+  letter-spacing: 0.18em;
+  margin: 16px 0;
+}
+.north-wind .music-line {
+  gap: 10px;
+}
+.north-panel button {
+  min-height: 36px;
+  min-width: 86px;
+}
+.north-modes button {
+  display: grid;
+  gap: 6px;
+  flex: 1;
+  padding: 13px 10px;
+}
+.north-modes small {
+  color: var(--muted);
+}
+.north-versions > span {
+  color: var(--muted);
+}
+.north-versions button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--yellow) 9%, var(--panel));
+}
+.north-panel button[aria-pressed="true"]:disabled {
+  opacity: 1;
+}
+.north-meter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.north-meter span:last-child {
+  margin-left: auto;
+}
+.north-panel progress {
+  width: 100%;
+  height: 6px;
+  accent-color: #e48050;
+}
+.north-panel label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.north-panel input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+}
+.north-panel [role="alert"] {
+  color: var(--red);
+}
+@media (max-width: 800px) {
+  .north-cover svg {
+    opacity: 0.48;
+  }
+}

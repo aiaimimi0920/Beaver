@@ -210,6 +210,7 @@ impl Players {
             if state.closing {
                 bail!("应用正在退出");
             }
+            crate::music_runtime::prepare_host(project)?;
             let mut command = Command::new(executable);
             command
                 .arg("--path")

@@ -41,6 +41,10 @@ async fn respond(media: Arc<Result<Media, String>>, message: Value) -> Option<Va
             let mut tools = media::tools().as_array().cloned().unwrap_or_default();
             tools.extend(crate::workflows::tools());
             tools.push(crate::code_structure::tool::definition());
+            tools.push(crate::music_score::definition());
+            tools.push(crate::music_score::guide::definition());
+            tools.push(crate::music_quality::definition());
+            tools.push(crate::music_runtime::definition());
             json!({"tools":tools})
         }
         "tools/call" => {
@@ -122,6 +126,96 @@ pub async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, BufReader};
+
+    #[tokio::test]
+    async fn media_provider_never_receives_requests_for_score_or_take_paths() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let config =
+            json!({"music":{"baseUrl":"not a URL","key":"","model":"invalid","route":"/test"}});
+        let media = Media::new(tmp.path().to_path_buf(), &config.to_string())?;
+        for output in ["song.bmus", "record.btake", "RECORD.BTAKE"] {
+            let err = media
+                .call("generate_music", json!({"prompt":"test","output":output}))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("media files cannot be saved"));
+        }
+        assert!(crate::files::list_files(tmp.path())?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn score_discovery_creation_and_validation_without_providers() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let media = Media::new(temp.path().to_owned(), "{}")?;
+        let (client, server) = tokio::io::duplex(4096);
+        let (read, write) = tokio::io::split(server);
+        let server = tokio::spawn(serve(read, write, Ok(media)));
+        let (read, mut write) = tokio::io::split(client);
+        let mut lines = BufReader::new(read).lines();
+        let score: Value =
+            serde_json::from_str(include_str!("../../../resources/music/harbor.bmus"))?;
+        let name = "beaver_music_score";
+        let path = "music/theme.bmus";
+        for (id, params) in [
+            json!(null),
+            json!({"name":name,"arguments":{"path":path,"score":score}}),
+            json!({"name":name,"arguments":{"path":path}}),
+            json!({"name":name,"arguments":{"path":path,"score":score}}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let method = if id == 0 { "tools/list" } else { "tools/call" };
+            let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+            write.write_all(format!("{request}\n").as_bytes()).await?;
+            let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
+                .await??
+                .unwrap();
+            let response: Value = serde_json::from_str(&line)?;
+            assert_eq!(response["id"], id);
+            let result = &response["result"];
+            if id == 0 {
+                for tool_name in [
+                    name,
+                    crate::music_score::guide::NAME,
+                    crate::music_quality::NAME,
+                    crate::music_runtime::NAME,
+                ] {
+                    let tool = result["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|tool| tool["name"] == tool_name)
+                        .unwrap();
+                    if tool_name == name {
+                        assert_eq!(tool["inputSchema"]["properties"]["patch"]["type"], "object");
+                        let scores = &tool["inputSchema"]["properties"]["score"]["oneOf"];
+                        let v2 = &scores[1]["properties"]["performance"]["properties"];
+                        assert!(scores[0]["properties"].get("performance").is_none());
+                        assert_eq!(v2["mixer"]["properties"]["recover"]["minimum"], 50);
+                        assert_eq!(
+                            v2["bindings"]["items"]["properties"]["target"]["enum"],
+                            json!(["music", "ambience", "effects"])
+                        );
+                    }
+                }
+            } else {
+                assert_eq!(result["isError"], id == 3, "{result}");
+                if id != 3 {
+                    let receipt: Value =
+                        serde_json::from_str(result["content"][0]["text"].as_str().unwrap())?;
+                    assert_eq!(receipt["created"], id == 1);
+                    assert_eq!(receipt["bars"], 8);
+                    assert_eq!(receipt["revision"].as_str().unwrap().len(), 64);
+                }
+            }
+        }
+        write.shutdown().await?;
+        server.await??;
+        assert_eq!(crate::files::list_files(temp.path())?, [path]);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn malformed_input_and_invalid_configuration_do_not_break_protocol() -> Result<()> {

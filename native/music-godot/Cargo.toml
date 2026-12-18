@@ -1,0 +1,12 @@
+[package]
+name = "beaver-music-godot"
+version = "0.1.19"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+beaver-music = { path = "../music" }
+godot = { version = "=0.5.6", default-features = false, features = ["api-4-4", "experimental-threads"] }

@@ -61,6 +61,25 @@ if (native && !window.beaver) {
       native.core.invoke("beaver_call", { method, input: input ?? null }),
     account: (action) =>
       native.core.invoke<NAccountStatus>("beaver_account", { action }),
+    music: {
+      example: (example) =>
+        native.core.invoke<string>("beaver_music_example", { example }),
+      check: (source, replay = false) =>
+        native.core.invoke("beaver_music_check", { source, replay }),
+      edit: (source, edits) =>
+        native.core.invoke("beaver_music_edit", { source, edits }),
+      render: (source, bar, part) =>
+        native.core.invoke("beaver_music_render", { source, bar, part }),
+      event: (source, bar, offset, name) =>
+        native.core.invoke("beaver_music_event", { source, bar, offset, name }),
+      session: (request) =>
+        native.core.invoke("beaver_music_session", { request }),
+      afterRain: (request) =>
+        native.core.invoke("beaver_after_rain", { request }),
+      battle: (request) => native.core.invoke("beaver_battle", { request }),
+      rescore: (take, source) =>
+        native.core.invoke("beaver_music_rescore", { take, source }),
+    },
     windowControl: (command) =>
       native.core.invoke<WindowState>("beaver_window", { command }),
     onWindowState: (listener) =>
