@@ -39,6 +39,13 @@ npm run package:native
 # Default destination: release/Beaver-native-0.1.19.5-win32-x64
 ```
 
+`npm run build:native:fast` is Windows development-only. It rejects the release
+channel before building and stamps `<Cargo target>/local-fast/Beaver.exe` after
+checking frontend metadata. It does not select the binary for packaging. Use
+`scripts/start-fresh-native-test.ps1 -Executable <absolute-fast-exe>` without
+`-Build` for an isolated startup check when no other tasks are active. A fast
+build is not release, performance or engine acceptance evidence.
+
 `build:native` stamps the newly compiled Windows executable. A bare `cargo build`
 retains Cargo/Tauri package metadata and is sufficient for compilation checks;
 use `npm run build:native` to produce a versioned development executable.

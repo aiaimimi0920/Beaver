@@ -309,6 +309,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "beaver-structure-check"
+version = "0.1.19"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

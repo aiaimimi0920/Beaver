@@ -1,9 +1,26 @@
 [workspace]
 resolver = "2"
-members = ["native/core", "native/desktop", "native/headless", "native/music", "native/music-godot"]
+members = ["native/core", "native/desktop", "native/headless", "native/music", "native/music-godot", "native/structure-check"]
 
 [profile.release]
 lto = true
 codegen-units = 1
 opt-level = "s"
 strip = true
+
+# Development only; separate linker output and fingerprints from release/.
+[profile.local-fast]
+inherits = "dev"
+debug = 0
+debug-assertions = false
+incremental = true
+lto = false
+codegen-units = 16
+
+[profile.local-fast.package.beaver-core]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.local-fast.package.beaver-desktop]
+opt-level = 1
+debug = "line-tables-only"

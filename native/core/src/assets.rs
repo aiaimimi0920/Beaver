@@ -1,8 +1,8 @@
 use crate::{
-    files::{Files, safe_path},
+    files::{safe_path, Files},
     store::Store,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -426,15 +426,13 @@ mod tests {
             assert_eq!(std::fs::read(safe_path(&root, relative)?)?, bytes);
         }
         assert_eq!(std::fs::read(&source)?, bytes);
-        assert!(
-            import_files(
-                &mut store,
-                &files,
-                &id,
-                &[source, temp.path().join("missing")]
-            )
-            .is_err()
-        );
+        assert!(import_files(
+            &mut store,
+            &files,
+            &id,
+            &[source, temp.path().join("missing")]
+        )
+        .is_err());
         assert_eq!(std::fs::read_dir(root.join("references"))?.count(), 3);
         assert!(import_files(&mut store, &files, "invalid", &[]).is_err());
         assert!(import_files(&mut store, &files, &uuid::Uuid::new_v4().to_string(), &[]).is_err());

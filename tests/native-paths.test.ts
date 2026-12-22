@@ -11,6 +11,10 @@ test("native release executable uses Cargo's configured output directory", () =>
     path.join(target, "release", "Beaver.exe"),
   );
   assert.equal(
+    nativeExecutableFromMetadata(metadata, "win32", "local-fast"),
+    path.join(target, "local-fast", "Beaver.exe"),
+  );
+  assert.equal(
     nativeExecutableFromMetadata(metadata, "linux"),
     path.join(target, "release", "Beaver"),
   );

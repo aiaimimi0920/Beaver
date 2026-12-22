@@ -17,7 +17,11 @@ rtk npm run test:effective-lines
 rtk proxy cargo fmt --all -- --check
 ```
 
-The normal check and native build both run the size gate. The gate needs Rust
+The normal check and native build both run the size gate. The standalone npm
+check uses `native/structure-check`, compiling the same `engine.rs`, CLI and
+reparse-safe resolver as Core, without generating UI or linking Core. Core tests
+and CI still exercise the embedded path. Both native build commands explicitly
+generate the music runtime and frontend before the gate. The gate needs Rust
 for development; installed native Beaver contains the same engine and needs no
 Node.js, npm, Git, Hook checkout or developer configuration to run it.
 

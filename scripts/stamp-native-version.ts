@@ -16,7 +16,11 @@ async function main() {
     version,
     "Rebuild the native frontend with the same version and channel first",
   );
-  const file = nativeExecutable(root);
+  const args = process.argv.slice(2);
+  const fast = args.length === 1 && args[0] === "--local-fast";
+  assert.ok(fast || !args.length, "Unexpected stamp arguments");
+  if (fast) assert.equal(version.channel, "development");
+  const file = nativeExecutable(root, fast ? "local-fast" : "release");
   const original = await fs.readFile(file);
   try {
     verifyWindowsVersion(original, version);

@@ -5,6 +5,7 @@ import path from "node:path";
 export function nativeExecutableFromMetadata(
   metadata: unknown,
   platform = process.platform,
+  profile: "release" | "local-fast" = "release",
 ): string {
   assert.ok(
     typeof metadata === "object" &&
@@ -16,12 +17,15 @@ export function nativeExecutableFromMetadata(
   );
   return path.join(
     metadata.target_directory,
-    "release",
+    profile,
     platform === "win32" ? "Beaver.exe" : "Beaver",
   );
 }
 
-export function nativeExecutable(root: string): string {
+export function nativeExecutable(
+  root: string,
+  profile: "release" | "local-fast" = "release",
+): string {
   const metadata: unknown = JSON.parse(
     execFileSync(
       "cargo",
@@ -36,5 +40,5 @@ export function nativeExecutable(root: string): string {
       { cwd: root, encoding: "utf8", windowsHide: true },
     ),
   );
-  return nativeExecutableFromMetadata(metadata);
+  return nativeExecutableFromMetadata(metadata, process.platform, profile);
 }

@@ -1,0 +1,2609 @@
+{
+  "schema": 1,
+  "style_id": "fluffy_wolf_bob_171",
+  "description": "蓬松层次狼尾中长发（斜交叉空气刘海 + 多层外翘羽毛侧翼 + 锁骨层次狼尾与双色内层深影）",
+  "params": {
+    "crown_loft_m": 0.019,
+    "side_volume": 1.0,
+    "back_length_m": 0.188,
+    "bang_length_m": 0.098,
+    "side_flare": 1.0,
+    "part_offset_m": -0.01,
+    "layer_stagger": 1.0,
+    "ridge_depth": 0.95,
+    "normal_sphere_blend": 0.56,
+    "anisotropy_strength": 1.08,
+    "anisotropy_roughness": 0.18,
+    "anisotropy_shift": -0.16,
+    "silhouette_strength": 0.22,
+    "tip_lighten": 0.16,
+    "root_darken": 0.14,
+    "ahoge_scale": 0.9,
+    "part_length": 0.65,
+    "crown_convergence": 0.6,
+    "ear_reveal_side": 1.0,
+    "group_highlight_align": 0.7,
+    "interior_outline_weight": 0.28,
+    "adaptive_curvature_weight": 0.62
+  },
+  "palette": {
+    "base_rgb": [
+      0.53,
+      0.62,
+      0.69
+    ],
+    "root_rgb": [
+      0.37,
+      0.46,
+      0.56
+    ],
+    "tip_rgb": [
+      0.69,
+      0.77,
+      0.84
+    ],
+    "inner_rgb": [
+      0.21,
+      0.33,
+      0.47
+    ],
+    "highlight_rgb": [
+      0.96,
+      0.98,
+      1.0
+    ],
+    "silhouette_rgb": [
+      0.76,
+      0.84,
+      0.96
+    ],
+    "outline_rgb": [
+      0.15,
+      0.21,
+      0.31
+    ]
+  },
+  "strands": [
+    {
+      "strand_id": "wf_bang_l2",
+      "region": "bangs",
+      "tier": "hero",
+      "dynamic_group": "bang_left",
+      "profile": "bevel",
+      "uv_band": 0,
+      "width_m": 0.023,
+      "thickness_m": 0.0074,
+      "taper_root": 0.44,
+      "taper_tip_power": 1.08,
+      "roll_deg": 15.0,
+      "samples": 18,
+      "clear_ears": false,
+      "scale_width_sv": false,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -46.0,
+          "el": 85.0,
+          "loft_delta": 0.001,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -48.4,
+          "el": 58.0,
+          "loft_delta": 0.0042,
+          "dy": -0.00275,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": -52.0,
+          "el": 26.0,
+          "loft_delta": 0.005,
+          "dy": -0.008579999999999999,
+          "push_face": true,
+          "clearance": 0.0065,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": -54.0,
+          "el": 4.0,
+          "loft_delta": 0.0038,
+          "dy": -0.011,
+          "dz": -0.01904,
+          "push_face": true,
+          "clearance": 0.0075,
+          "clear_ears": false
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.0885,
+          "y": -0.017,
+          "z_ref": "brow",
+          "z_off": -0.056,
+          "scale_sv": false,
+          "y_ref": "forehead",
+          "push_face": true,
+          "clearance": 0.0085,
+          "clear_ears": false
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_bang_l1",
+      "region": "bangs",
+      "tier": "hero",
+      "dynamic_group": "bang_left",
+      "profile": "bevel",
+      "uv_band": 0,
+      "width_m": 0.021,
+      "thickness_m": 0.007,
+      "taper_root": 0.44,
+      "taper_tip_power": 1.08,
+      "roll_deg": 10.0,
+      "samples": 18,
+      "clear_ears": false,
+      "scale_width_sv": false,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -28.0,
+          "el": 85.0,
+          "loft_delta": 0.001,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -30.0,
+          "el": 58.0,
+          "loft_delta": 0.0042,
+          "dy": -0.002875,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": -33.0,
+          "el": 26.0,
+          "loft_delta": 0.005,
+          "dy": -0.00897,
+          "push_face": true,
+          "clearance": 0.0065,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": -35.0,
+          "el": 4.0,
+          "loft_delta": 0.0038,
+          "dy": -0.0115,
+          "dz": -0.01088,
+          "push_face": true,
+          "clearance": 0.0075,
+          "clear_ears": false
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.05425,
+          "y": -0.0175,
+          "z_ref": "brow",
+          "z_off": -0.032,
+          "scale_sv": false,
+          "y_ref": "forehead",
+          "push_face": true,
+          "clearance": 0.0085,
+          "clear_ears": false
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_bang_cl",
+      "region": "bangs",
+      "tier": "hero",
+      "dynamic_group": "bang_center",
+      "profile": "bevel",
+      "uv_band": 0,
+      "width_m": 0.018,
+      "thickness_m": 0.0068,
+      "taper_root": 0.44,
+      "taper_tip_power": 1.08,
+      "roll_deg": 5.0,
+      "samples": 18,
+      "clear_ears": false,
+      "scale_width_sv": false,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -13.0,
+          "el": 85.0,
+          "loft_delta": 0.001,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -14.2,
+          "el": 58.0,
+          "loft_delta": 0.0042,
+          "dy": -0.002875,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": -16.0,
+          "el": 26.0,
+          "loft_delta": 0.005,
+          "dy": -0.00897,
+          "push_face": true,
+          "clearance": 0.0065,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": -17.0,
+          "el": 4.0,
+          "loft_delta": 0.0038,
+          "dy": -0.0115,
+          "dz": -0.0068000000000000005,
+          "push_face": true,
+          "clearance": 0.0075,
+          "clear_ears": false
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.024749999999999998,
+          "y": -0.0175,
+          "z_ref": "brow",
+          "z_off": -0.02,
+          "scale_sv": false,
+          "y_ref": "forehead",
+          "push_face": true,
+          "clearance": 0.0085,
+          "clear_ears": false
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_bang_cr",
+      "region": "bangs",
+      "tier": "hero",
+      "dynamic_group": "bang_right",
+      "profile": "bevel",
+      "uv_band": 0,
+      "width_m": 0.02,
+      "thickness_m": 0.007,
+      "taper_root": 0.44,
+      "taper_tip_power": 1.08,
+      "roll_deg": -8.0,
+      "samples": 18,
+      "clear_ears": false,
+      "scale_width_sv": false,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 7.0,
+          "el": 85.0,
+          "loft_delta": 0.001,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 9.4,
+          "el": 58.0,
+          "loft_delta": 0.0042,
+          "dy": -0.00295,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": 13.0,
+          "el": 26.0,
+          "loft_delta": 0.005,
+          "dy": -0.009204,
+          "push_face": true,
+          "clearance": 0.0065,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": 17.0,
+          "el": 4.0,
+          "loft_delta": 0.0038,
+          "dy": -0.0118,
+          "dz": -0.00748,
+          "push_face": true,
+          "clearance": 0.0075,
+          "clear_ears": false
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.03375,
+          "y": -0.0178,
+          "z_ref": "brow",
+          "z_off": -0.022,
+          "scale_sv": false,
+          "y_ref": "forehead",
+          "push_face": true,
+          "clearance": 0.0085,
+          "clear_ears": false
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_bang_r1",
+      "region": "bangs",
+      "tier": "hero",
+      "dynamic_group": "bang_right",
+      "profile": "bevel",
+      "uv_band": 0,
+      "width_m": 0.022,
+      "thickness_m": 0.0072,
+      "taper_root": 0.44,
+      "taper_tip_power": 1.08,
+      "roll_deg": -12.0,
+      "samples": 18,
+      "clear_ears": false,
+      "scale_width_sv": false,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 24.0,
+          "el": 85.0,
+          "loft_delta": 0.001,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 27.6,
+          "el": 58.0,
+          "loft_delta": 0.0042,
+          "dy": -0.002875,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": 33.0,
+          "el": 26.0,
+          "loft_delta": 0.005,
+          "dy": -0.00897,
+          "push_face": true,
+          "clearance": 0.0065,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": 38.0,
+          "el": 4.0,
+          "loft_delta": 0.0038,
+          "dy": -0.0115,
+          "dz": -0.012920000000000001,
+          "push_face": true,
+          "clearance": 0.0075,
+          "clear_ears": false
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.0635,
+          "y": -0.0175,
+          "z_ref": "brow",
+          "z_off": -0.038,
+          "scale_sv": false,
+          "y_ref": "forehead",
+          "push_face": true,
+          "clearance": 0.0085,
+          "clear_ears": false
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_bang_r2",
+      "region": "bangs",
+      "tier": "hero",
+      "dynamic_group": "bang_right",
+      "profile": "bevel",
+      "uv_band": 0,
+      "width_m": 0.024,
+      "thickness_m": 0.0076,
+      "taper_root": 0.44,
+      "taper_tip_power": 1.08,
+      "roll_deg": -16.0,
+      "samples": 18,
+      "clear_ears": false,
+      "scale_width_sv": false,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 40.0,
+          "el": 85.0,
+          "loft_delta": 0.001,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 43.2,
+          "el": 58.0,
+          "loft_delta": 0.0042,
+          "dy": -0.0028,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": 48.0,
+          "el": 26.0,
+          "loft_delta": 0.005,
+          "dy": -0.008736,
+          "push_face": true,
+          "clearance": 0.0065,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": 52.0,
+          "el": 4.0,
+          "loft_delta": 0.0038,
+          "dy": -0.0112,
+          "dz": -0.01836,
+          "push_face": true,
+          "clearance": 0.0075,
+          "clear_ears": false
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.08600000000000001,
+          "y": -0.0172,
+          "z_ref": "brow",
+          "z_off": -0.054,
+          "scale_sv": false,
+          "y_ref": "forehead",
+          "push_face": true,
+          "clearance": 0.0085,
+          "clear_ears": false
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_diag_hero",
+      "region": "bangs",
+      "tier": "hero",
+      "dynamic_group": "bang_center",
+      "profile": "ridge",
+      "uv_band": 0,
+      "width_m": 0.0155,
+      "thickness_m": 0.0068,
+      "taper_root": 0.44,
+      "taper_tip_power": 1.06,
+      "roll_deg": -12.0,
+      "samples": 18,
+      "clear_ears": false,
+      "scale_width_sv": false,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -14.0,
+          "el": 85.0,
+          "loft_delta": 0.003,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -12.0,
+          "el": 54.0,
+          "loft_delta": 0.0068,
+          "dy": -0.006,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": -5.0,
+          "el": 22.0,
+          "loft_delta": 0.0082,
+          "dy": -0.014,
+          "push_face": true,
+          "clearance": 0.008,
+          "clear_ears": false
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.008,
+          "y": -0.018,
+          "z_ref": "brow",
+          "z_off": -0.022,
+          "scale_sv": false,
+          "y_ref": "forehead",
+          "push_face": true,
+          "clearance": 0.0088,
+          "clear_ears": false
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.022,
+          "y": -0.02,
+          "z_ref": "brow",
+          "z_off": -0.058,
+          "scale_sv": false,
+          "y_ref": "forehead",
+          "push_face": true,
+          "clearance": 0.0092,
+          "clear_ears": false
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_upper_crescent",
+      "region": "bangs",
+      "tier": "accent",
+      "dynamic_group": "bang_right",
+      "profile": "lens",
+      "uv_band": 2,
+      "width_m": 0.0135,
+      "thickness_m": 0.0056,
+      "taper_root": 0.46,
+      "taper_tip_power": 1.04,
+      "roll_deg": -18.0,
+      "samples": 16,
+      "clear_ears": false,
+      "scale_width_sv": false,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -2.0,
+          "el": 85.0,
+          "loft_delta": 0.0042,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 18.0,
+          "el": 62.0,
+          "loft_delta": 0.0088,
+          "dy": -0.008,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": 42.0,
+          "el": 38.0,
+          "loft_delta": 0.0115,
+          "dy": -0.011,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": 64.0,
+          "el": 22.0,
+          "loft_delta": 0.014,
+          "dx": 0.014,
+          "dy": -0.006,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": false
+        },
+        {
+          "mode": "skull",
+          "az": 76.0,
+          "el": 14.0,
+          "loft_delta": 0.016,
+          "dx": 0.028,
+          "dy": 0.002,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": false
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_ccurl_l",
+      "region": "left_side",
+      "tier": "hero",
+      "dynamic_group": "side_left",
+      "profile": "bevel",
+      "uv_band": 0,
+      "width_m": 0.0235,
+      "thickness_m": 0.0082,
+      "taper_root": 0.44,
+      "taper_tip_power": 1.02,
+      "roll_deg": 14.0,
+      "samples": 20,
+      "clear_ears": false,
+      "min_clearance": 0.009,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -56.0,
+          "el": 85.0,
+          "loft_delta": 0.0012,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -60.0,
+          "el": 48.0,
+          "loft_delta": 0.0058,
+          "dx": -0.003,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": false,
+          "scale_sv": true
+        },
+        {
+          "mode": "skull",
+          "az": -65.0,
+          "el": 12.0,
+          "loft_delta": 0.0072,
+          "dx": -0.005,
+          "dy": -0.011,
+          "push_face": true,
+          "clearance": 0.0085,
+          "clear_ears": false,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.092,
+          "y": -0.056,
+          "z_ref": "eye",
+          "z_off": -0.054,
+          "scale_sv": true,
+          "push_face": true,
+          "clearance": 0.009,
+          "clear_ears": false
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.068,
+          "y": -0.048,
+          "z_ref": "chin",
+          "z_off": -0.014,
+          "scale_sv": true,
+          "push_face": true,
+          "clearance": 0.0092,
+          "clear_ears": false
+        }
+      ],
+      "forks": [
+        {
+          "fork_id": "wf_ccurl_l_flick",
+          "split_u": 0.54,
+          "length_ratio": 0.82,
+          "splay_side_m": -0.026,
+          "splay_out_m": 0.006,
+          "width_ratio": 0.46,
+          "uv_band": 2
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_wing_hi_l",
+      "region": "left_side",
+      "tier": "hero",
+      "dynamic_group": "side_left",
+      "profile": "ridge",
+      "uv_band": 2,
+      "width_m": 0.026,
+      "thickness_m": 0.0088,
+      "taper_root": 0.38,
+      "taper_tip_power": 0.86,
+      "roll_deg": -16.0,
+      "samples": 20,
+      "clear_ears": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -72.0,
+          "el": 85.0,
+          "loft_delta": 0.0028,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -78.0,
+          "el": 50.0,
+          "loft_delta": 0.0085,
+          "dx": -0.005,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true,
+          "scale_sv": true
+        },
+        {
+          "mode": "skull",
+          "az": -84.0,
+          "el": 14.0,
+          "loft_delta": 0.012,
+          "dx": -0.01,
+          "push_face": true,
+          "clearance": 0.007,
+          "clear_ears": true,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.13,
+          "y": -0.01,
+          "z_ref": "eye",
+          "z_off": -0.034,
+          "scale_sv": true,
+          "push_face": true,
+          "clearance": 0.006,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.156,
+          "y": -0.006,
+          "z_ref": "eye",
+          "z_off": -0.042,
+          "scale_sv": true,
+          "flare_x": -0.024
+        }
+      ],
+      "forks": [
+        {
+          "fork_id": "wf_wing_hi_l_fork",
+          "split_u": 0.56,
+          "length_ratio": 0.84,
+          "splay_side_m": -0.022,
+          "splay_out_m": 0.012,
+          "drop_z_m": 0.022,
+          "width_ratio": 0.48,
+          "uv_band": 2
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_wing_lo_l",
+      "region": "left_side",
+      "tier": "secondary",
+      "dynamic_group": "side_left",
+      "profile": "bevel",
+      "uv_band": 1,
+      "width_m": 0.0255,
+      "thickness_m": 0.0086,
+      "taper_root": 0.36,
+      "taper_tip_power": 0.96,
+      "roll_deg": -10.0,
+      "samples": 20,
+      "clear_ears": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -90.0,
+          "el": 85.0,
+          "loft_delta": 0.002,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -94.0,
+          "el": 48.0,
+          "loft_delta": 0.0074,
+          "dx": -0.004,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true,
+          "scale_sv": true
+        },
+        {
+          "mode": "skull",
+          "az": -98.0,
+          "el": 10.0,
+          "loft_delta": 0.01,
+          "dx": -0.006,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.122,
+          "y": 0.018,
+          "z_ref": "chin",
+          "z_off": 0.014,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.146,
+          "y": 0.014,
+          "z_ref": "chin",
+          "z_off": -0.026,
+          "scale_sv": true,
+          "flare_x": -0.018
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_collar_l",
+      "region": "left_side",
+      "tier": "hero",
+      "dynamic_group": "drape_left",
+      "profile": "bevel",
+      "uv_band": 1,
+      "width_m": 0.025,
+      "thickness_m": 0.0084,
+      "taper_root": 0.44,
+      "taper_tip_power": 0.92,
+      "roll_deg": 12.0,
+      "samples": 22,
+      "clear_ears": true,
+      "clear_body": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -104.0,
+          "el": 85.0,
+          "loft_delta": -0.001,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -106.0,
+          "el": 36.0,
+          "loft_delta": 0.003,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -108.0,
+          "el": -12.0,
+          "loft_delta": 0.0045,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.108,
+          "y": 0.012,
+          "z_ref": "chin",
+          "z_off": -0.028,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.112,
+          "y": -0.042,
+          "z_ref": "chin",
+          "z_off": -0.108,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.122,
+          "y": -0.064,
+          "z_ref": "chin",
+          "z_off": -0.168,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_ccurl_r",
+      "region": "right_side",
+      "tier": "hero",
+      "dynamic_group": "side_right",
+      "profile": "bevel",
+      "uv_band": 0,
+      "width_m": 0.0235,
+      "thickness_m": 0.0082,
+      "taper_root": 0.44,
+      "taper_tip_power": 1.02,
+      "roll_deg": -14.0,
+      "samples": 20,
+      "clear_ears": false,
+      "min_clearance": 0.009,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 56.0,
+          "el": 85.0,
+          "loft_delta": 0.0012,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 60.0,
+          "el": 48.0,
+          "loft_delta": 0.0058,
+          "dx": 0.003,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": false,
+          "scale_sv": true
+        },
+        {
+          "mode": "skull",
+          "az": 65.0,
+          "el": 12.0,
+          "loft_delta": 0.0072,
+          "dx": 0.005,
+          "dy": -0.011,
+          "push_face": true,
+          "clearance": 0.0085,
+          "clear_ears": false,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.092,
+          "y": -0.056,
+          "z_ref": "eye",
+          "z_off": -0.054,
+          "scale_sv": true,
+          "push_face": true,
+          "clearance": 0.009,
+          "clear_ears": false
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.068,
+          "y": -0.048,
+          "z_ref": "chin",
+          "z_off": -0.014,
+          "scale_sv": true,
+          "push_face": true,
+          "clearance": 0.0092,
+          "clear_ears": false
+        }
+      ],
+      "forks": [
+        {
+          "fork_id": "wf_ccurl_r_flick",
+          "split_u": 0.54,
+          "length_ratio": 0.82,
+          "splay_side_m": 0.026,
+          "splay_out_m": 0.006,
+          "width_ratio": 0.46,
+          "uv_band": 2
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_wing_hi_r",
+      "region": "right_side",
+      "tier": "hero",
+      "dynamic_group": "side_right",
+      "profile": "ridge",
+      "uv_band": 2,
+      "width_m": 0.026,
+      "thickness_m": 0.0088,
+      "taper_root": 0.38,
+      "taper_tip_power": 0.86,
+      "roll_deg": 16.0,
+      "samples": 20,
+      "clear_ears": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 72.0,
+          "el": 85.0,
+          "loft_delta": 0.0028,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 78.0,
+          "el": 50.0,
+          "loft_delta": 0.0085,
+          "dx": 0.005,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true,
+          "scale_sv": true
+        },
+        {
+          "mode": "skull",
+          "az": 84.0,
+          "el": 14.0,
+          "loft_delta": 0.012,
+          "dx": 0.01,
+          "push_face": true,
+          "clearance": 0.007,
+          "clear_ears": true,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.13,
+          "y": -0.01,
+          "z_ref": "eye",
+          "z_off": -0.034,
+          "scale_sv": true,
+          "push_face": true,
+          "clearance": 0.006,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.156,
+          "y": -0.006,
+          "z_ref": "eye",
+          "z_off": -0.042,
+          "scale_sv": true,
+          "flare_x": 0.024
+        }
+      ],
+      "forks": [
+        {
+          "fork_id": "wf_wing_hi_r_fork",
+          "split_u": 0.56,
+          "length_ratio": 0.84,
+          "splay_side_m": 0.022,
+          "splay_out_m": 0.012,
+          "drop_z_m": 0.022,
+          "width_ratio": 0.48,
+          "uv_band": 2
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_wing_lo_r",
+      "region": "right_side",
+      "tier": "secondary",
+      "dynamic_group": "side_right",
+      "profile": "bevel",
+      "uv_band": 1,
+      "width_m": 0.0255,
+      "thickness_m": 0.0086,
+      "taper_root": 0.36,
+      "taper_tip_power": 0.96,
+      "roll_deg": 10.0,
+      "samples": 20,
+      "clear_ears": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 90.0,
+          "el": 85.0,
+          "loft_delta": 0.002,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 94.0,
+          "el": 48.0,
+          "loft_delta": 0.0074,
+          "dx": 0.004,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true,
+          "scale_sv": true
+        },
+        {
+          "mode": "skull",
+          "az": 98.0,
+          "el": 10.0,
+          "loft_delta": 0.01,
+          "dx": 0.006,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.122,
+          "y": 0.018,
+          "z_ref": "chin",
+          "z_off": 0.014,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.146,
+          "y": 0.014,
+          "z_ref": "chin",
+          "z_off": -0.026,
+          "scale_sv": true,
+          "flare_x": 0.018
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_collar_r",
+      "region": "right_side",
+      "tier": "hero",
+      "dynamic_group": "drape_right",
+      "profile": "bevel",
+      "uv_band": 1,
+      "width_m": 0.025,
+      "thickness_m": 0.0084,
+      "taper_root": 0.44,
+      "taper_tip_power": 0.92,
+      "roll_deg": -12.0,
+      "samples": 22,
+      "clear_ears": true,
+      "clear_body": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 104.0,
+          "el": 85.0,
+          "loft_delta": -0.001,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 106.0,
+          "el": 36.0,
+          "loft_delta": 0.003,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 108.0,
+          "el": -12.0,
+          "loft_delta": 0.0045,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.108,
+          "y": 0.012,
+          "z_ref": "chin",
+          "z_off": -0.028,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.112,
+          "y": -0.042,
+          "z_ref": "chin",
+          "z_off": -0.108,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.122,
+          "y": -0.064,
+          "z_ref": "chin",
+          "z_off": -0.168,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_tail_l3",
+      "region": "back",
+      "tier": "hero",
+      "dynamic_group": "wolf_left",
+      "profile": "bevel",
+      "uv_band": 1,
+      "width_m": 0.034,
+      "thickness_m": 0.01,
+      "taper_root": 0.36,
+      "taper_tip_power": 0.94,
+      "roll_deg": -3.6,
+      "samples": 24,
+      "clear_ears": true,
+      "clear_body": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -117.0,
+          "el": 85.0,
+          "loft_delta": -0.0005,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -117.0,
+          "el": 62.0,
+          "loft_delta": 0.0028,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -118.6,
+          "el": 34.0,
+          "loft_delta": 0.0056,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -119.8,
+          "el": 6.0,
+          "loft_delta": 0.0072,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -121.0,
+          "el": -26.0,
+          "loft_delta": 0.0052,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.08057372626599855,
+          "y": 0.06344365519136522,
+          "z_ref": "center",
+          "z_off": -0.14822960000000002,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.10114574148284924,
+          "y": 0.08289479743866685,
+          "z_ref": "center",
+          "z_off": -0.23908000000000001,
+          "scale_sv": true
+        }
+      ],
+      "forks": []
+    },
+    {
+      "strand_id": "wf_tail_l2",
+      "region": "back",
+      "tier": "hero",
+      "dynamic_group": "wolf_left",
+      "profile": "bevel",
+      "uv_band": 1,
+      "width_m": 0.038,
+      "thickness_m": 0.0106,
+      "taper_root": 0.36,
+      "taper_tip_power": 0.94,
+      "roll_deg": 3.15,
+      "samples": 24,
+      "clear_ears": true,
+      "clear_body": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -136.0,
+          "el": 85.0,
+          "loft_delta": -0.0005,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -136.0,
+          "el": 62.0,
+          "loft_delta": 0.0028,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -134.6,
+          "el": 34.0,
+          "loft_delta": 0.0056,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -133.55,
+          "el": 6.0,
+          "loft_delta": 0.0072,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -132.5,
+          "el": -26.0,
+          "loft_delta": 0.0052,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.06930406966015167,
+          "y": 0.07885665993110338,
+          "z_ref": "center",
+          "z_off": -0.1620184,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.0855241710699744,
+          "y": 0.10177318574434187,
+          "z_ref": "center",
+          "z_off": -0.26132,
+          "scale_sv": true
+        }
+      ],
+      "forks": [
+        {
+          "fork_id": "wf_tail_l2_fork",
+          "split_u": 0.64,
+          "length_ratio": 0.9,
+          "splay_side_m": -0.02,
+          "splay_out_m": 0.01,
+          "width_ratio": 0.48,
+          "uv_band": 2
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_tail_l1",
+      "region": "back",
+      "tier": "hero",
+      "dynamic_group": "wolf_center",
+      "profile": "bevel",
+      "uv_band": 1,
+      "width_m": 0.041,
+      "thickness_m": 0.011,
+      "taper_root": 0.36,
+      "taper_tip_power": 0.94,
+      "roll_deg": -2.7,
+      "samples": 24,
+      "clear_ears": true,
+      "clear_body": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -160.0,
+          "el": 85.0,
+          "loft_delta": -0.0005,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -160.0,
+          "el": 62.0,
+          "loft_delta": 0.0028,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -161.2,
+          "el": 34.0,
+          "loft_delta": 0.0056,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -162.1,
+          "el": 6.0,
+          "loft_delta": 0.0072,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -163.0,
+          "el": -26.0,
+          "loft_delta": 0.0052,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.02748294024393724,
+          "y": 0.1058052565724514,
+          "z_ref": "center",
+          "z_off": -0.17236,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.03333037433839198,
+          "y": 0.13466918022749033,
+          "z_ref": "center",
+          "z_off": -0.278,
+          "scale_sv": true
+        }
+      ],
+      "forks": [
+        {
+          "fork_id": "wf_tail_l1_fork",
+          "split_u": 0.64,
+          "length_ratio": 0.9,
+          "splay_side_m": 0.018,
+          "splay_out_m": 0.01,
+          "width_ratio": 0.48,
+          "uv_band": 2
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_tail_c",
+      "region": "back",
+      "tier": "hero",
+      "dynamic_group": "wolf_center",
+      "profile": "bevel",
+      "uv_band": 1,
+      "width_m": 0.038,
+      "thickness_m": 0.011,
+      "taper_root": 0.36,
+      "taper_tip_power": 0.94,
+      "roll_deg": 2.25,
+      "samples": 24,
+      "clear_ears": true,
+      "clear_body": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 180.0,
+          "el": 85.0,
+          "loft_delta": -0.0005,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 180.0,
+          "el": 62.0,
+          "loft_delta": 0.0028,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 181.0,
+          "el": 34.0,
+          "loft_delta": 0.0056,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 181.75,
+          "el": 6.0,
+          "loft_delta": 0.0072,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 182.5,
+          "el": -26.0,
+          "loft_delta": 0.0052,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.004100222412341568,
+          "y": 0.10990862927185835,
+          "z_ref": "center",
+          "z_off": -0.17753080000000002,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.004972610159648285,
+          "y": 0.13988388303298666,
+          "z_ref": "center",
+          "z_off": -0.28634000000000004,
+          "scale_sv": true
+        }
+      ],
+      "forks": []
+    },
+    {
+      "strand_id": "wf_tail_r1",
+      "region": "back",
+      "tier": "hero",
+      "dynamic_group": "wolf_center",
+      "profile": "bevel",
+      "uv_band": 1,
+      "width_m": 0.041,
+      "thickness_m": 0.011,
+      "taper_root": 0.36,
+      "taper_tip_power": 0.94,
+      "roll_deg": -2.7,
+      "samples": 24,
+      "clear_ears": true,
+      "clear_body": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 160.0,
+          "el": 85.0,
+          "loft_delta": -0.0005,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 160.0,
+          "el": 62.0,
+          "loft_delta": 0.0028,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 158.8,
+          "el": 34.0,
+          "loft_delta": 0.0056,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 157.9,
+          "el": 6.0,
+          "loft_delta": 0.0072,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 157.0,
+          "el": -26.0,
+          "loft_delta": 0.0052,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.036728726077991734,
+          "y": 0.10236846593143428,
+          "z_ref": "center",
+          "z_off": -0.17236,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.04454334864777721,
+          "y": 0.1303015921211977,
+          "z_ref": "center",
+          "z_off": -0.278,
+          "scale_sv": true
+        }
+      ],
+      "forks": [
+        {
+          "fork_id": "wf_tail_r1_fork",
+          "split_u": 0.64,
+          "length_ratio": 0.9,
+          "splay_side_m": -0.018,
+          "splay_out_m": 0.01,
+          "width_ratio": 0.48,
+          "uv_band": 2
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_tail_r2",
+      "region": "back",
+      "tier": "hero",
+      "dynamic_group": "wolf_right",
+      "profile": "bevel",
+      "uv_band": 1,
+      "width_m": 0.038,
+      "thickness_m": 0.0106,
+      "taper_root": 0.36,
+      "taper_tip_power": 0.94,
+      "roll_deg": 3.15,
+      "samples": 24,
+      "clear_ears": true,
+      "clear_body": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 136.0,
+          "el": 85.0,
+          "loft_delta": -0.0005,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 136.0,
+          "el": 62.0,
+          "loft_delta": 0.0028,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 137.4,
+          "el": 34.0,
+          "loft_delta": 0.0056,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 138.45,
+          "el": 6.0,
+          "loft_delta": 0.0072,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 139.5,
+          "el": -26.0,
+          "loft_delta": 0.0052,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.061048116543037274,
+          "y": 0.08699897269760297,
+          "z_ref": "center",
+          "z_off": -0.1620184,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.07533597360630132,
+          "y": 0.11229033973440383,
+          "z_ref": "center",
+          "z_off": -0.26132,
+          "scale_sv": true
+        }
+      ],
+      "forks": [
+        {
+          "fork_id": "wf_tail_r2_fork",
+          "split_u": 0.64,
+          "length_ratio": 0.9,
+          "splay_side_m": 0.02,
+          "splay_out_m": 0.01,
+          "width_ratio": 0.48,
+          "uv_band": 2
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_tail_r3",
+      "region": "back",
+      "tier": "hero",
+      "dynamic_group": "wolf_right",
+      "profile": "bevel",
+      "uv_band": 1,
+      "width_m": 0.034,
+      "thickness_m": 0.01,
+      "taper_root": 0.36,
+      "taper_tip_power": 0.94,
+      "roll_deg": 3.6,
+      "samples": 24,
+      "clear_ears": true,
+      "clear_body": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 117.0,
+          "el": 85.0,
+          "loft_delta": -0.0005,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 117.0,
+          "el": 62.0,
+          "loft_delta": 0.0028,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 118.6,
+          "el": 34.0,
+          "loft_delta": 0.0056,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 119.8,
+          "el": 6.0,
+          "loft_delta": 0.0072,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 121.0,
+          "el": -26.0,
+          "loft_delta": 0.0052,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.08057372626599855,
+          "y": 0.06344365519136522,
+          "z_ref": "center",
+          "z_off": -0.14822960000000002,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.10114574148284924,
+          "y": 0.08289479743866685,
+          "z_ref": "center",
+          "z_off": -0.23908000000000001,
+          "scale_sv": true
+        }
+      ],
+      "forks": []
+    },
+    {
+      "strand_id": "wf_up_l3",
+      "region": "back",
+      "tier": "secondary",
+      "dynamic_group": "wolf_left",
+      "profile": "ridge",
+      "uv_band": 2,
+      "width_m": 0.024,
+      "thickness_m": 0.0088,
+      "taper_root": 0.28,
+      "taper_tip_power": 1.0,
+      "roll_deg": -7.0,
+      "samples": 20,
+      "clear_ears": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -110.0,
+          "el": 85.0,
+          "loft_delta": 0.0032,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -111.5,
+          "el": 62.0,
+          "loft_delta": 0.0085,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -113.0,
+          "el": 36.0,
+          "loft_delta": 0.0118,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -114.25,
+          "el": 8.0,
+          "loft_delta": 0.0135,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.1105695500184713,
+          "y": 0.06524990097932812,
+          "z_ref": "center",
+          "z_off": -0.09452000000000002,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.11782001231476451,
+          "y": 0.07232132012021651,
+          "z_ref": "center",
+          "z_off": -0.139,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_up_l2",
+      "region": "back",
+      "tier": "secondary",
+      "dynamic_group": "wolf_left",
+      "profile": "ridge",
+      "uv_band": 2,
+      "width_m": 0.027,
+      "thickness_m": 0.0088,
+      "taper_root": 0.28,
+      "taper_tip_power": 1.0,
+      "roll_deg": 6.3,
+      "samples": 20,
+      "clear_ears": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -128.0,
+          "el": 85.0,
+          "loft_delta": 0.0032,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -126.65,
+          "el": 62.0,
+          "loft_delta": 0.0085,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -125.3,
+          "el": 36.0,
+          "loft_delta": 0.0118,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -124.175,
+          "el": 8.0,
+          "loft_delta": 0.0135,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.09839852700392585,
+          "y": 0.0793363122080711,
+          "z_ref": "center",
+          "z_off": -0.11342400000000001,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.1050696135804632,
+          "y": 0.0879595560318158,
+          "z_ref": "center",
+          "z_off": -0.1668,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_up_l1",
+      "region": "back",
+      "tier": "secondary",
+      "dynamic_group": "wolf_left",
+      "profile": "bevel",
+      "uv_band": 1,
+      "width_m": 0.028,
+      "thickness_m": 0.0088,
+      "taper_root": 0.28,
+      "taper_tip_power": 1.0,
+      "roll_deg": -5.6,
+      "samples": 20,
+      "clear_ears": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -150.0,
+          "el": 85.0,
+          "loft_delta": 0.0032,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -151.2,
+          "el": 62.0,
+          "loft_delta": 0.0085,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -152.4,
+          "el": 36.0,
+          "loft_delta": 0.0118,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -153.4,
+          "el": 8.0,
+          "loft_delta": 0.0135,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.05085105302753296,
+          "y": 0.11985528555590004,
+          "z_ref": "center",
+          "z_off": -0.10208160000000002,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.05435802220184558,
+          "y": 0.13264081411149006,
+          "z_ref": "center",
+          "z_off": -0.15012000000000003,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_up_cl",
+      "region": "back",
+      "tier": "secondary",
+      "dynamic_group": "wolf_center",
+      "profile": "ridge",
+      "uv_band": 2,
+      "width_m": 0.027,
+      "thickness_m": 0.0088,
+      "taper_root": 0.28,
+      "taper_tip_power": 1.0,
+      "roll_deg": 4.8999999999999995,
+      "samples": 20,
+      "clear_ears": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -170.0,
+          "el": 85.0,
+          "loft_delta": 0.0032,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -168.95,
+          "el": 62.0,
+          "loft_delta": 0.0085,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -167.9,
+          "el": 36.0,
+          "loft_delta": 0.0118,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": -167.025,
+          "el": 8.0,
+          "loft_delta": 0.0135,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.026145880751861417,
+          "y": 0.12479491076613047,
+          "z_ref": "center",
+          "z_off": -0.12098560000000003,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.02801344366270866,
+          "y": 0.1384633498109026,
+          "z_ref": "center",
+          "z_off": -0.17792000000000002,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_up_cr",
+      "region": "back",
+      "tier": "secondary",
+      "dynamic_group": "wolf_center",
+      "profile": "bevel",
+      "uv_band": 1,
+      "width_m": 0.028,
+      "thickness_m": 0.0088,
+      "taper_root": 0.28,
+      "taper_tip_power": 1.0,
+      "roll_deg": -4.8999999999999995,
+      "samples": 20,
+      "clear_ears": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 170.0,
+          "el": 85.0,
+          "loft_delta": 0.0032,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 168.95,
+          "el": 62.0,
+          "loft_delta": 0.0085,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 167.9,
+          "el": 36.0,
+          "loft_delta": 0.0118,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 167.025,
+          "el": 8.0,
+          "loft_delta": 0.0135,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.02661277147957323,
+          "y": 0.12673965060692582,
+          "z_ref": "center",
+          "z_off": -0.10964320000000001,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.028480334390420473,
+          "y": 0.14040808965169796,
+          "z_ref": "center",
+          "z_off": -0.16124,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_up_r1",
+      "region": "back",
+      "tier": "secondary",
+      "dynamic_group": "wolf_right",
+      "profile": "ridge",
+      "uv_band": 2,
+      "width_m": 0.027,
+      "thickness_m": 0.0088,
+      "taper_root": 0.28,
+      "taper_tip_power": 1.0,
+      "roll_deg": 5.6,
+      "samples": 20,
+      "clear_ears": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 150.0,
+          "el": 85.0,
+          "loft_delta": 0.0032,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 151.2,
+          "el": 62.0,
+          "loft_delta": 0.0085,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 152.4,
+          "el": 36.0,
+          "loft_delta": 0.0118,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 153.4,
+          "el": 8.0,
+          "loft_delta": 0.0135,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.05085105302753296,
+          "y": 0.11985528555590004,
+          "z_ref": "center",
+          "z_off": -0.12098560000000003,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.05435802220184558,
+          "y": 0.13264081411149006,
+          "z_ref": "center",
+          "z_off": -0.17792000000000002,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_up_r2",
+      "region": "back",
+      "tier": "secondary",
+      "dynamic_group": "wolf_right",
+      "profile": "ridge",
+      "uv_band": 2,
+      "width_m": 0.026,
+      "thickness_m": 0.0088,
+      "taper_root": 0.28,
+      "taper_tip_power": 1.0,
+      "roll_deg": -6.3,
+      "samples": 20,
+      "clear_ears": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 128.0,
+          "el": 85.0,
+          "loft_delta": 0.0032,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 126.65,
+          "el": 62.0,
+          "loft_delta": 0.0085,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 125.3,
+          "el": 36.0,
+          "loft_delta": 0.0118,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 124.175,
+          "el": 8.0,
+          "loft_delta": 0.0135,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.10006629864806019,
+          "y": 0.08044018617869521,
+          "z_ref": "center",
+          "z_off": -0.09830080000000002,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.10673738522459754,
+          "y": 0.08906343000243991,
+          "z_ref": "center",
+          "z_off": -0.14456000000000002,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_up_r3",
+      "region": "back",
+      "tier": "secondary",
+      "dynamic_group": "wolf_right",
+      "profile": "ridge",
+      "uv_band": 2,
+      "width_m": 0.024,
+      "thickness_m": 0.0088,
+      "taper_root": 0.28,
+      "taper_tip_power": 1.0,
+      "roll_deg": 7.0,
+      "samples": 20,
+      "clear_ears": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 110.0,
+          "el": 85.0,
+          "loft_delta": 0.0032,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": 111.5,
+          "el": 62.0,
+          "loft_delta": 0.0085,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 113.0,
+          "el": 36.0,
+          "loft_delta": 0.0118,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "skull",
+          "az": 114.25,
+          "el": 8.0,
+          "loft_delta": 0.0135,
+          "push_face": true,
+          "clearance": 0.0055,
+          "clear_ears": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.1105695500184713,
+          "y": 0.06524990097932812,
+          "z_ref": "center",
+          "z_off": -0.10586240000000004,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.11782001231476451,
+          "y": 0.07232132012021651,
+          "z_ref": "center",
+          "z_off": -0.15568000000000004,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_inner_0",
+      "region": "back",
+      "tier": "inner",
+      "dynamic_group": "wolf_center",
+      "profile": "lens",
+      "uv_band": 3,
+      "width_m": 0.036,
+      "thickness_m": 0.0076,
+      "taper_root": 0.7,
+      "taper_tip_power": 0.84,
+      "normal_blend": 0.78,
+      "samples": 12,
+      "clear_ears": false,
+      "clear_body": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -134.0,
+          "el": 14.0,
+          "loft_delta": -0.004
+        },
+        {
+          "mode": "skull",
+          "az": -134.0,
+          "el": -28.0,
+          "loft_delta": -0.003
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.05898586362776939,
+          "y": 0.07374061985947378,
+          "z_ref": "center",
+          "z_off": -0.17,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.0676179412318332,
+          "y": 0.08407652030498175,
+          "z_ref": "center",
+          "z_off": -0.24,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_inner_1",
+      "region": "back",
+      "tier": "inner",
+      "dynamic_group": "wolf_center",
+      "profile": "lens",
+      "uv_band": 3,
+      "width_m": 0.036,
+      "thickness_m": 0.0076,
+      "taper_root": 0.7,
+      "taper_tip_power": 0.84,
+      "normal_blend": 0.78,
+      "samples": 12,
+      "clear_ears": false,
+      "clear_body": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -162.0,
+          "el": 14.0,
+          "loft_delta": -0.004
+        },
+        {
+          "mode": "skull",
+          "az": -162.0,
+          "el": -28.0,
+          "loft_delta": -0.003
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.025339393538745696,
+          "y": 0.0957908604013832,
+          "z_ref": "center",
+          "z_off": -0.17,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": -0.029047597471245065,
+          "y": 0.10920353859692505,
+          "z_ref": "center",
+          "z_off": -0.24,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_inner_2",
+      "region": "back",
+      "tier": "inner",
+      "dynamic_group": "wolf_center",
+      "profile": "lens",
+      "uv_band": 3,
+      "width_m": 0.036,
+      "thickness_m": 0.0076,
+      "taper_root": 0.7,
+      "taper_tip_power": 0.84,
+      "normal_blend": 0.78,
+      "samples": 12,
+      "clear_ears": false,
+      "clear_body": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 162.0,
+          "el": 14.0,
+          "loft_delta": -0.004
+        },
+        {
+          "mode": "skull",
+          "az": 162.0,
+          "el": -28.0,
+          "loft_delta": -0.003
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.025339393538745696,
+          "y": 0.0957908604013832,
+          "z_ref": "center",
+          "z_off": -0.17,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.029047597471245065,
+          "y": 0.10920353859692505,
+          "z_ref": "center",
+          "z_off": -0.24,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_inner_3",
+      "region": "back",
+      "tier": "inner",
+      "dynamic_group": "wolf_center",
+      "profile": "lens",
+      "uv_band": 3,
+      "width_m": 0.036,
+      "thickness_m": 0.0076,
+      "taper_root": 0.7,
+      "taper_tip_power": 0.84,
+      "normal_blend": 0.78,
+      "samples": 12,
+      "clear_ears": false,
+      "clear_body": true,
+      "points": [
+        {
+          "mode": "skull",
+          "az": 134.0,
+          "el": 14.0,
+          "loft_delta": -0.004
+        },
+        {
+          "mode": "skull",
+          "az": 134.0,
+          "el": -28.0,
+          "loft_delta": -0.003
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.05898586362776939,
+          "y": 0.07374061985947378,
+          "z_ref": "center",
+          "z_off": -0.17,
+          "scale_sv": true
+        },
+        {
+          "mode": "abs_rel",
+          "x": 0.0676179412318332,
+          "y": 0.08407652030498175,
+          "z_ref": "center",
+          "z_off": -0.24,
+          "scale_sv": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_ahoge_1",
+      "region": "ahoge",
+      "tier": "accent",
+      "dynamic_group": "ahoge",
+      "profile": "lens",
+      "uv_band": 2,
+      "width_m": 0.008,
+      "thickness_m": 0.0042,
+      "taper_root": 0.46,
+      "taper_tip_power": 0.98,
+      "normal_blend": 0.45,
+      "samples": 12,
+      "clear_ears": false,
+      "scale_width_sv": false,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -8.0,
+          "el": 86.0,
+          "loft_delta": 0.003,
+          "dz": -0.004,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -8.0,
+          "el": 86.0,
+          "loft_delta": 0.003,
+          "dx": 0.014,
+          "dy": -0.004,
+          "dz": 0.016,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -8.0,
+          "el": 86.0,
+          "loft_delta": 0.003,
+          "dx": 0.03808,
+          "dy": -0.007,
+          "dz": 0.03,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -8.0,
+          "el": 86.0,
+          "loft_delta": 0.003,
+          "dx": 0.056,
+          "dy": -0.008,
+          "dz": 0.0264,
+          "crown_root": true
+        }
+      ]
+    },
+    {
+      "strand_id": "wf_ahoge_2",
+      "region": "ahoge",
+      "tier": "accent",
+      "dynamic_group": "ahoge",
+      "profile": "lens",
+      "uv_band": 2,
+      "width_m": 0.0064,
+      "thickness_m": 0.0042,
+      "taper_root": 0.46,
+      "taper_tip_power": 0.98,
+      "normal_blend": 0.45,
+      "samples": 12,
+      "clear_ears": false,
+      "scale_width_sv": false,
+      "points": [
+        {
+          "mode": "skull",
+          "az": -8.0,
+          "el": 86.0,
+          "loft_delta": 0.003,
+          "dz": -0.004,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -8.0,
+          "el": 86.0,
+          "loft_delta": 0.003,
+          "dx": -0.009,
+          "dy": -0.004,
+          "dz": 0.012,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -8.0,
+          "el": 86.0,
+          "loft_delta": 0.003,
+          "dx": -0.02448,
+          "dy": -0.007,
+          "dz": 0.02,
+          "crown_root": true
+        },
+        {
+          "mode": "skull",
+          "az": -8.0,
+          "el": 86.0,
+          "loft_delta": 0.003,
+          "dx": -0.036,
+          "dy": -0.008,
+          "dz": 0.0176,
+          "crown_root": true
+        }
+      ]
+    }
+  ],
+  "overrides": {}
+}

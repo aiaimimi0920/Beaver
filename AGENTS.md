@@ -109,3 +109,9 @@ channel; `BEAVER_CHANNEL=release` explicitly selects the public product version.
 Build metadata, executable version strings and package manifests must agree.
 See [versioning commands](docs/VERSIONING.md). Existing release records remain
 immutable. Selecting a channel does not itself run acceptance or publish.
+
+
+## Fast local iteration by changed surface
+
+- For generator-only Blender/Godot model work, start with the changed generator and a focused real export/pose/render comparison in an isolated candidate. Reuse the existing verified native Beaver executable and matching unchanged assets; do not rebuild the Rust host or package the entire desktop solely to inspect changed geometry. Retain all required holdout poses, topology/skin and real-render evidence, and do not adopt candidates based on synthetic checks alone.
+- For native UI/Rust changes, use `npm run check:native` and targeted tests first. `npm run check:effective-lines` now scans sources without building UI. `npm run build:native:fast` is for development hand-testing only. It retains music, UI, structure checks and version stamping but writes to the `local-fast` Cargo profile. Keep `npm run build:native` for release-like handoff and native acceptance. Never substitute a local build for a required release, real engine validation or package gate.
